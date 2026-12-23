@@ -67,7 +67,7 @@ every workspace, so the ids inside an address are what the checks compare.
 Memory database (check ``memory-archive``) and rewrite an entity's page whole (``subject-page-rewrite``,
 ``history-line-edit``); a session's own calls never carry it.
 
-``context["stubs"]`` maps a page id to ``{"wording", "size"}`` when the session's latest fetch of that
+``context["stubs"]`` maps a page id to ``{"wording", "size", "read"}`` when the session's latest fetch of that
 page came back as Claude Code's "saved to a file" stub (``lib/session.py``): only a preview was
 read, so an edit of its text, and a page created under it, are refused (check ``stub-page``); its
 properties are judged as before.
@@ -2236,6 +2236,12 @@ UNSEEN_PAGE = ("the page %s was not read in this session, so the guard cannot te
 STUB_REASON = ("%s is too long to read in one fetch: this session's latest notion-fetch of it came back saved to a file (%s, over Claude "
                "Code's output limit), so only a preview of it was read, and an edit copies its exact text from a read. Nothing is written to "
                "it in this turn: the last message names it, with its link, as not written. A later fetch that returns it whole lifts this")
+STUB_ENTITY_REASON = ("%s is too long to read in one fetch: this session's latest notion-fetch of it came back saved to a file (%s, over "
+                      "Claude Code's output limit), so only a preview of it was read. Its compiled truth alone may be rewritten: read that "
+                      "section in the file the fetch names (JSON whose text key holds the page), then send one update_content with one update, "
+                      "old_str its heading and its whole text exactly as the page has them, new_str the same heading and the new text. "
+                      "Nothing else of its text is written in this turn. When the section cannot be read, the last message names the page, "
+                      "with its link, as not written")
 STUB_PARENT_REASON = ("%s is too long to read in one fetch: this session's latest notion-fetch of it came back saved to a file (%s, over Claude "
                       "Code's output limit), so only a preview of it was read, and a page created under it lands in its text unseen (what "
                       "it holds is not known). Nothing is written to it or under it in this "
@@ -2639,6 +2645,19 @@ def apply_to_compiled_truth(current: Optional[str], tool_input: dict, pack: Opti
         elif isinstance(result, str) and old.strip() and old.strip() in result:
             result, changed = result.replace(old.strip(), new.strip(), 1), True
     return result if changed else None
+
+
+def rewrites_compiled_truth_alone(current: Any, tool_input: dict, pack: Optional[dict] = None) -> bool:
+    """Whether an update_content is one update from the compiled truth's heading and whole text, exactly as ``current`` has it, to
+    the same heading and a new text: whoever sends it has read the section, and nothing else of the page changes."""
+    updates = tool_input.get("content_updates")
+    if tool_input.get("command") != "update_content" or not isinstance(updates, list) or len(updates) != 1 or not isinstance(updates[0], dict):
+        return False
+    if not isinstance(current, str) or not current.strip() or updates[0].get("replace_all_matches"):
+        return False
+    old, new = (str(updates[0].get(k) or "").strip().split("\n", 1) for k in ("old_str", "new_str"))
+    return (len(old) == 2 and len(new) == 2 and old[0] == new[0] and old[1].strip() == current.strip()
+            and all(compiled_truth_text("\n".join(side), pack) == side[1].strip() for side in (old, new)))
 
 
 def _compiled_truth_findings(tool_input: dict, pack: dict, known: Optional[dict], label: str, content: Optional[str] = None) -> List[Finding]:
@@ -3257,8 +3276,11 @@ def _update_page(connection: str, tool_input: dict, binding: dict, pack: dict, c
                 break
     stub = _stub_seen(context, page_id)
     if stub is not None and tool_input.get("command") in CONTENT_COMMANDS:
-        # Seen as a stub: a preview was read, not the page. Its properties stay judged below.
-        return [Finding(DENY, "stub-page", STUB_REASON % (_page_named(known, pack, tool_input), stub.get("size") or "over the limit"))]
+        # Seen as a stub: a preview was read, not the page. Its properties stay judged below, and so is a rewrite of its compiled
+        # truth that quotes it whole, as the saved file holds it (the hook read it back at that fetch).
+        current = known.get("compiled_truth") if stub.get("read") else None
+        if not rewrites_compiled_truth_alone(current, tool_input, pack):
+            return [Finding(DENY, "stub-page", (STUB_ENTITY_REASON if current else STUB_REASON) % (_page_named(known, pack, tool_input), stub.get("size") or "over the limit"))]
     if not known and context.get("page_seen") is False and tool_input.get("command") in CONTENT_COMMANDS:
         # As for a create under an unread parent: the text of a page the session never
         # read is not rewritten on trust.

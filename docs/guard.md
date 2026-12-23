@@ -23,7 +23,7 @@ Reading and searching are never restricted.
 |---|---|
 | The session loaded neither `ingest` nor `remember`, and no abrain command that writes was typed | Load the skill, follow its steps, send the call again |
 | It rewrites, moves or deletes a page this session never read, or adds a page under one | Fetch it first |
-| The last fetch was cut because the page is too long | Nothing is written there until a fetch returns it whole |
+| The last fetch was cut because the page is too long | Claude saw only its first lines. The compiled truth of an entity page is the one exception: Claude can read it in the file the fetch was saved to, and rewrite it by quoting it whole |
 | The row is in the Trash | A person restores it |
 | The write goes to a database the binding does not know, or carries an id of the other workspace | Use the right connection |
 | A page with no parent | Name where it goes |

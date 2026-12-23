@@ -990,7 +990,7 @@ class TestAPageSeenOnlyAsAStub(HookCase):
     hook gets the tool's own output (https://code.claude.com/docs/en/hooks#posttoolbatch-input): the
     token-limit wording as text, the "Output too large" one as the whole result, over 50,000
     characters. Reading the saved file back feeds the
-    guard's other checks; it is never a read of the page."""
+    guard's other checks; it is never a read of the page, whose compiled truth alone is rewritten, quoted whole."""
 
     TITLE = "History — Example shop (1)"
     PROJECT = {"Name": "Example shop", "Kind": "Client project", "Status": "Active", "Access": json.dumps([OWNER])}
@@ -1083,6 +1083,55 @@ class TestAPageSeenOnlyAsAStub(HookCase):
         outcome, reason = self.guard(COMPANY, "notion-update-page", dict(self.EDIT, page_id=never))
         self.assertEqual(outcome, "deny")
         self.assertIn("too long to read in one fetch", reason)              # not "fetch it first": a fetch gives the stub again
+
+    def rewrite(self, old="## ① Current state\nSigned.", new="## ① Current state\nDelivered on 3 July 2026.", **update):
+        return {"page_id": ROW, "command": "update_content", "content_updates": [dict({"old_str": old, "new_str": new}, **update)]}
+
+    def test_the_compiled_truth_of_a_page_too_long_is_rewritten_from_the_saved_file(self):
+        """Quoted whole, as the file holds it, it was read: that section alone is rewritten, and again after a first time."""
+        for response in (self.token_limit(self.saved(self.entity())), self.too_large(self.saved(self.entity()), self.entity()), self.entity(size=52000)):
+            with self.subTest(response[:40]):
+                self.post_fetch(ROW, response)
+                self.assertIsNotNone(self.stub())
+                self.assertEqual(self.guard(COMPANY, "notion-update-page", self.rewrite()), ("allow", ""))
+                self.assertEqual(self.guard(COMPANY, "notion-update-page", self.EDIT)[0], "deny")
+        self.post(COMPANY, "notion-update-page", self.rewrite(), as_mcp_content(json.dumps({"page_id": ROW})))
+        self.assertEqual(self.guard(COMPANY, "notion-update-page", self.rewrite())[0], "deny")      # no longer the text it holds
+        self.assertEqual(self.guard(COMPANY, "notion-update-page", self.rewrite(
+            old="## ① Current state\nDelivered on 3 July 2026.", new="## ① Current state\nInvoiced.")), ("allow", ""))
+
+    def test_nothing_else_of_a_page_too_long_is_written(self):
+        self.post_fetch(ROW, self.token_limit(self.saved(self.entity())))
+        head = "## ① Current state\n"
+        two = self.rewrite()
+        two["content_updates"].append({"old_str": "Old text.", "new_str": "New text."})
+        for name, call in (("a part of it", self.rewrite(old="Signed.", new="Delivered.")),
+                           ("its heading alone", self.rewrite(old=head)),
+                           ("another text", self.rewrite(old=head + "Signed and paid.")),
+                           ("past its end", self.rewrite(old=head + "Signed.\n## ② Knowledge", new=head + "Delivered.\n## ② Knowledge")),
+                           ("before its start", self.rewrite(old="A line.\n" + head + "Signed.")),
+                           ("a new section with it", self.rewrite(new=head + "Delivered.\n## Notes\nMore.")),
+                           ("a block with it", self.rewrite(new=head + "Delivered.\n<database url=\"x\"></database>")),
+                           ("text before it", self.rewrite(new="A line.\n" + head + "Delivered.")),
+                           ("its heading dropped", self.rewrite(new="Delivered.")),
+                           ("everywhere it stands", self.rewrite(replace_all_matches=True)),
+                           ("a second edit", two),
+                           ("an insert", {"page_id": ROW, "command": "insert_content", "content": "More."}),
+                           ("the whole page", {"page_id": ROW, "command": "replace_content", "new_str": head + "Delivered."})):
+            with self.subTest(name):
+                outcome, reason = self.guard(COMPANY, "notion-update-page", call)
+                self.assertEqual(outcome, "deny")
+                self.assertIn("Its compiled truth alone may be rewritten", reason)
+        outcome, reason = self.guard(COMPANY, "notion-update-page", self.rewrite(new=head + "x" * 2100))  # the other rules hold
+        self.assertEqual(outcome, "deny")
+        self.assertIn("cut at least 52 bytes", reason)
+
+    def test_a_file_that_was_not_read_back_opens_nothing(self):
+        self.post_fetch(ROW, as_mcp_content(self.entity()))
+        self.post_fetch(ROW, self.token_limit(self.results / "gone.txt"))
+        outcome, reason = self.guard(COMPANY, "notion-update-page", self.rewrite())   # the text of an earlier read
+        self.assertEqual(outcome, "deny")
+        self.assertNotIn("may be rewritten", reason)
 
     def test_the_preview_is_never_a_read(self):
         """The 2 KB preview of a short history page holds its head and a few lines: they are never

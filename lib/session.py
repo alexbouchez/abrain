@@ -1033,8 +1033,9 @@ def remember_fetch_seen(session_id: str, connection: str, tool_input: dict, tool
     record = {"connection": connection, "stub": bool(seen), "at": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
     if seen:
         record.update(wording=seen["wording"], size=seen["size"])
-    for page_id in _fetched_ids(tool_input, read):
-        _write_json(_stub_file(session_id, page_id, env), record)
+    held = {page_id for page_id, _found in parse_fetch(read)} if seen and read is not None else set()
+    for page_id in _fetched_ids(tool_input, read):  # ``read``: the hook read that page's whole text, though the model did not
+        _write_json(_stub_file(session_id, page_id, env), dict(record, read=page_id in held))
     # A database fetched whole: the rows' cache keeps pages only, so the
     # guard learns here that the session read it, by its id, its data sources' and the id the fetch named.
     database = None if seen else notionread.parse_database(read if read is not None else tool_response)
@@ -1057,14 +1058,14 @@ def database_read(session_id: str, connection: str, ident: Any, env: Optional[Di
 
 
 def stub_of(session_id: str, connection: str, page_id: Any, env: Optional[Dict[str, str]] = None) -> Optional[dict]:
-    """{"wording", "size"} when this session's latest fetch of the page came back as a stub, else None."""
+    """{"wording", "size", "read"} when this session's latest fetch of the page came back as a stub, else None."""
     ident = checks.normalize_id(str(page_id or ""))
     if not ident:
         return None
     record = _read_json(_stub_file(session_id, ident, env))
     if not isinstance(record, dict) or record.get("connection") != connection or record.get("stub") is not True:
         return None
-    return {"wording": record.get("wording"), "size": record.get("size")}
+    return {"wording": record.get("wording"), "size": record.get("size"), "read": record.get("read") is True}
 
 
 def known_row(session_id: str, connection: str, page_id: Any, env: Optional[Dict[str, str]] = None) -> Optional[dict]:

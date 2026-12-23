@@ -8,6 +8,7 @@ Three things are called Confidence: Facts & Beliefs' Confidence, a number from 0
 
 - **The older blocks.** An older entity page's leftover ② and ④ headings stay as they are: nothing is written under them.
 - **How it is sent.** `update_content`: `old_str` the heading and its text as the fetch gave it, ending where the text ends, before the first block (the Log evidence button, its line « The Log evidence button adds … » and the views are the template's, made in the app, and stay; the guard refuses an edit that drops one); `new_str` the same heading and the new text. GBrain's rule is "REWRITE means rewrite, not append" (https://github.com/garrytan/gbrain/blob/555ccfb/docs/guides/compiled-truth.md?plain=1#L103-L106).
+- **A page too long for one fetch.** Its fetch was saved to a file, a JSON object whose `text` holds the page. Read the section there, from its heading to the next heading or block (a short script prints it; the page is not needed whole), then send the same edit, as one update: `old_str` the heading and the whole text, character for character. The guard takes that edit alone on such a page.
 - **Compiled? (step 7).** `update_properties` with `Compiled?` true, on each Timeline / Evidence row the compiled truth now carries.
 
 ## The conversation's Sources row (step 2)
