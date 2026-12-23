@@ -15,7 +15,11 @@
 - PostToolUse on ``notion-update-page``: the update merged into the row already cached, or, when
   it ran in the background, the properties it wrote forgotten until the next fetch.
 
-Prints nothing. An error is reported on stderr with a non-zero exit, which Claude Code shows
+- After a fetch of an entity page, or an edit of its compiled truth, one line of context says how much of
+  the section's size is used (``session.compiled_truth_room``;
+  https://code.claude.com/docs/en/hooks#add-context-for-claude).
+
+Prints nothing else. An error is reported on stderr with a non-zero exit, which Claude Code shows
 as a non-blocking hook error: the tool call has already run.
 """
 
@@ -88,10 +92,17 @@ def main() -> int:
             session.remember_fetch_seen(session_id, connection, tool_input, hook_input.get("tool_response"), response)
         if response is None:
             return 0
-        session.remember_read(session_id, connection, tool, tool_input, response, bindings, packs)
+        kept = session.remember_read(session_id, connection, tool, tool_input, response, bindings, packs)
+        page = kept[0] if kept and tool == "notion-fetch" else None
     elif tool == "notion-update-page":
-        session.remember_write(session_id, connection, tool_input, packs, bindings,
-                               tool_response=hook_input.get("tool_response"))
+        changed = session.remember_write(session_id, connection, tool_input, packs, bindings,
+                                         tool_response=hook_input.get("tool_response"))
+        page = tool_input.get("page_id") if changed and tool_input.get("command") == "update_content" else None
+    else:
+        return 0
+    room = session.compiled_truth_room(session_id, connection, page, bindings, packs) if page else ""
+    if room:
+        sys.stdout.write(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": room}}))
     return 0
 
 

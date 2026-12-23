@@ -902,6 +902,17 @@ def _compiled_after_edit(session_id: str, connection: str, tool_input: dict, pac
     return True
 
 
+def compiled_truth_room(session_id: str, connection: str, page_id: Any, bindings: Dict[str, dict], packs: Optional[Dict[str, dict]],
+                        env: Optional[Dict[str, str]] = None) -> str:
+    """« compiled truth: 1,900 of 2,048 bytes » for an entity page whose section the cache holds, measured as the guard measures
+    it; "" for any other page. A session cannot count it: the cap is in UTF-8 bytes, and a partial edit does not show the rest."""
+    text = (known_row(session_id, connection, page_id, env) or {}).get("compiled_truth")
+    spec = (_resolved_of(packs, bindings.get(connection)) or {}).get("compiled_truth")
+    if not isinstance(text, str) or not spec:
+        return ""
+    return "compiled truth: {:,} of {:,} bytes".format(checks.compiled_truth_bytes(text), int(spec["max_bytes"]))
+
+
 def created_rows(session_id: str, connection: str, env: Optional[Dict[str, str]] = None) -> List[dict]:
     """The pack rows this session created through that connection, as the guard reads them (``context["created_rows"]``):
     {"page_id", "database", "properties"}. A create that ran in the background recorded none (``created_ids``)."""

@@ -124,7 +124,12 @@ class HookCase(unittest.TestCase):
         payload = {"hook_event_name": "PostToolUse", "tool_name": "mcp__%s__%s" % (connection, tool),
                    "tool_input": tool_input, "tool_response": tool_response}
         code, out, err = self.run_hook("observe.py", payload)
-        self.assertEqual((code, out), (0, ""), err)
+        self.assertEqual(code, 0, err)
+        if not out:
+            return ""
+        found = json.loads(out)["hookSpecificOutput"]
+        self.assertEqual(found["hookEventName"], "PostToolUse")
+        return found["additionalContext"]
 
     def fetch(self, connection, page_id, database, properties):
         ds = (self.company if connection == COMPANY else self.personal)["databases"][database]["data_source_id"]
@@ -947,8 +952,8 @@ class TestAPageSeenOnlyAsAStub(HookCase):
         payload = {"hook_event_name": "PostToolUse", "tool_name": "mcp__%s__notion-fetch" % COMPANY,
                    "tool_input": {"id": "https://app.notion.com/p/%s" % page_id.replace("-", "")},
                    "tool_response": response, "transcript_path": str(self.transcript)}
-        code, out, err = self.run_hook("observe.py", payload)
-        self.assertEqual((code, out), (0, ""), err)
+        code, _out, err = self.run_hook("observe.py", payload)
+        self.assertEqual(code, 0, err)
 
     def stub(self, page_id=ROW):
         return session.stub_of(self.session_id, COMPANY, page_id, self.env())
@@ -1546,7 +1551,7 @@ class TestV3GuardThroughTheHooks(HookCase):
         entry = self.company["databases"][database]
         row = {"data_source_id": entry["data_source_id"], "database": database, "database_id": entry["database_id"],
                "properties": properties, "title": "", "content": content}
-        self.post(COMPANY, "notion-fetch", {"id": "https://app.notion.com/p/%s" % page_id.replace("-", "")},
+        return self.post(COMPANY, "notion-fetch", {"id": "https://app.notion.com/p/%s" % page_id.replace("-", "")},
                   fake_notion_mcp.row_text(page_id, row))
 
     def test_an_edit_inside_the_compiled_truth_is_measured_on_what_was_read(self):
@@ -1562,6 +1567,33 @@ class TestV3GuardThroughTheHooks(HookCase):
         outcome, reason = self.guard(COMPANY, "notion-update-page", big)
         self.assertEqual(outcome, "deny")
         self.assertIn("over its 2048", reason)
+
+    def test_the_room_left_in_a_compiled_truth_is_said_after_a_read_and_an_edit(self):
+        page = new_id("c7c8")
+        text = "Le café est livré. " + "é" * 940                      # 1 character, 2 bytes: 1,901 in all
+        self.assertEqual(self.fetch_row(page, "Projects", {"Name": "Example shop"}, "## Compiled truth\n%s\n## ③ Related\n" % text),
+                         "compiled truth: 1,901 of 2,048 bytes")
+        edit = lambda old, new, **more: dict({"page_id": page, "command": "update_content", "content_updates": [{"old_str": old, "new_str": new}]}, **more)  # noqa: E731
+        done = as_mcp_content(json.dumps({"page_id": page}))
+        self.assertEqual(self.post(COMPANY, "notion-update-page", edit("Le café est livré.", "Le café est fermé, pour travaux."), done),
+                         "compiled truth: 1,915 of 2,048 bytes")
+        # The number is the guard's own, and the difference it gives, once cut, lets the same edit pass.
+        new = "Le café est fermé, pour travaux. " + "à" * 100
+        outcome, reason = self.guard(COMPANY, "notion-update-page", edit("Le café est fermé, pour travaux.", new))
+        self.assertEqual(outcome, "deny")
+        self.assertIn("would hold 2116 bytes of text, over its 2048: cut at least 68 bytes", reason)
+        self.assertEqual(self.guard(COMPANY, "notion-update-page", edit("Le café est fermé, pour travaux.", new[:-34])), ("allow", ""))
+        self.assertEqual(self.guard(COMPANY, "notion-update-page", edit("Le café est fermé, pour travaux.", new[:-33]))[0], "deny")
+        # Nothing after an edit elsewhere on the page, nor one that runs in the background.
+        self.assertEqual(self.post(COMPANY, "notion-update-page", edit("## ③ Related", "## Related"), done), "")
+        self.assertEqual(self.post(COMPANY, "notion-update-page", edit("est fermé", "est ouvert", allow_async=True),
+                                   as_mcp_content(json.dumps({"async_task": {"id": new_id("7a5c"), "status": "queued"}}))), "")
+
+    def test_no_room_is_said_of_a_row_or_a_page_without_a_compiled_truth(self):
+        text = "## Compiled truth\nThe day rate is 640 EUR."
+        self.assertEqual(self.fetch_row(new_id("fa0e"), "Facts & Beliefs", {"Statement": "The day rate is 640 EUR."}, text), "")
+        self.assertEqual(self.post(COMPANY, "notion-fetch", {"id": "x"}, as_mcp_content(page_envelope(new_id("aa0e"), "How we bill", text))), "")
+        self.assertEqual(self.fetch_row(new_id("c7c9"), "Projects", {"Name": "Example shop"}, "Notes."), "")
 
     def test_a_fact_is_superseded_once_its_successor_is_written(self):
         old = new_id("fa0f")

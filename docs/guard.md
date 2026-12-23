@@ -37,7 +37,7 @@ A subagent writes with the skills its parent session loaded.
 | Refused | Why |
 |---|---|
 | Replacing the whole page | Its layout and views would go with it. Only the compiled truth is rewritten |
-| A compiled truth over 2,048 bytes | It has to stay readable at a glance |
+| A compiled truth over 2,048 bytes | It has to stay readable at a glance. The refusal says how many bytes to cut, and each read or edit of the section says how much room is left |
 | Moving the page, or sending it to the Trash | Its history would be lost. A page is retired, not deleted |
 | Restoring an old version, accepting a suggested edit, turning the page into a Notion skill | These change the text without passing through the guard |
 

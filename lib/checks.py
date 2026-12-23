@@ -2659,10 +2659,10 @@ def _compiled_truth_findings(tool_input: dict, pack: dict, known: Optional[dict]
     over = [compiled_truth_bytes(t) for t in texts if compiled_truth_bytes(t) > cap]
     if not over:
         return []
-    return [Finding(DENY, "compiled-truth-size", "%s's compiled truth would hold %d bytes of text, over its %d: it says "
+    return [Finding(DENY, "compiled-truth-size", "%s's compiled truth would hold %d bytes of text, over its %d: cut at least %d bytes. It says "
                     "where the entity stands today in plain Markdown, one screen at most, and the detail goes to its wiki page, linked "
                     "from it. Rewrite it shorter, as one section: old_str its heading and its whole text, new_str the heading and the new "
-                    "text" % (label, max(over), cap))]
+                    "text" % (label, max(over), cap, max(over) - cap))]
 
 
 HISTORY_MARKS = (" · source: ", " · by: ")  # the fixed words of a ④ line after its first part (packs: page_structure.history_line); one form only
