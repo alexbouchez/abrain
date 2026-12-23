@@ -66,7 +66,7 @@ A refusal always gives its reason. Claude usually corrects itself. When it does 
 | You see | Why |
 |---|---|
 | Claude rewrites its answer once | The second look found a mismatch, or a number in the reply did not match the rows it links |
-| "the reply's second look did not run" | The check took more than 110 seconds, or `claude` could not start. The reply went through unchecked |
+| "the reply's second look did not run" | The check took more than 110 seconds, or `claude` could not start. The reply went through unchecked. After two failures in a row, the check is left out for 30 minutes in that session. Why each one failed is in `verify.jsonl`, in the session's folder of the [state folder](privacy.md) |
 | Each turn takes longer | The second look runs after a turn that touched Notion. `ABRAIN_VERIFY=off` turns it off |
 
 ## Things to say to Claude

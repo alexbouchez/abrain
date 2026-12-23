@@ -21,7 +21,7 @@ Every call uses your own Notion sign-in. Claude can read what you can read, and 
 | Binding files | `~/.config/abrain/<connection>.json` | The workspace's name and perimeter, the ids of its databases, pages and views, your Notion user id and name, the agents and their rights |
 | Search sign-in | The macOS Keychain, item `abrain-notion-search` | The Notion tokens for search. Never written to a file, never printed |
 | Entity names | `reflex/` in the state folder | The names, aliases and links of your entities, for the pointer line. Sensitive rows are left out |
-| Session files | `sessions/<session id>/` in the state folder | What the guard needs to judge the next write: the properties and compiled truths of the rows this session read, the skills it loaded, the words that matched an entity, the result of each second look |
+| Session files | `sessions/<session id>/` in the state folder | What the guard needs to judge the next write: the properties and compiled truths of the rows this session read, the skills it loaded, the words that matched an entity, the result of each second look and, when it could not run, how long it took, the size of what it was given, your `claude` version and the start of its error |
 
 The **state folder** is `abrain-<your user id>` in the system's temporary folder, or the folder named by `ABRAIN_STATE_DIR`. Only your account can open it. It holds text from your workspace, so treat it as you treat Claude Code's own transcripts. The plugin does not clean it up: delete it whenever you like, then type `/abrain:connect` to rebuild the entity names. Delete it between sessions, not during one.
 

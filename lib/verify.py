@@ -18,7 +18,8 @@ How it runs (``hooks/reply.py``, the Stop hook, https://code.claude.com/docs/en/
   a stop that a stop hook already continued (``stop_hook_active``) is never blocked again, and a wrong flag is answered by the previous
   answer sent again as it was, so it costs a re-read, never a rewrite, and the last message still carries the whole answer;
 - it fails open: a verifier that cannot run, times out or answers out of form blocks nothing, the person is told in one line, and
-  the session's state folder keeps each outcome (``verify.jsonl``: skipped, passed, blocked, failed).
+  the session's state folder keeps each outcome (``verify.jsonl``: skipped, passed, blocked, failed, a failure with what helps find
+  its cause); after two failures in a row the look is skipped for 30 minutes in that session, since each may take ``TIMEOUT``.
 
 Why a command hook and not a prompt or agent hook (read on 18-12-2026): a ``prompt`` hook receives only the hook's input (the
 last message and the transcript's path), so it cannot compare a claim with what was fetched
@@ -49,6 +50,7 @@ COMMAND = "ABRAIN_VERIFY_COMMAND"   # the verifier's command line, for tests; el
 SENTINEL = "ABRAIN_VERIFYING"       # set in the verifier's environment: abrain's Stop hook does nothing there
 MODEL = "sonnet"                     # the verifier's model
 TIMEOUT = 110                        # seconds; the Stop hook's own timeout is above it (hooks/hooks.json)
+FAILURES, PAUSE = 2, 1800             # after that many failures in a row, no look for that many seconds in the session
 MATERIAL_LIMIT = 100000              # characters of material at most (``material`` says what enters first)
 REPLY_CAP = 40000                    # of which the reply, at most
 
@@ -347,22 +349,31 @@ def checks_json_objects(text: str):
         index = end
 
 
+class VerifierFailed(RuntimeError):
+    """Why the verifier gave no verdict, with the start of what it printed on stderr."""
+
+    def __init__(self, why: str, stderr: Any = None):
+        super().__init__(why)
+        text = stderr.decode("utf-8", "replace") if isinstance(stderr, bytes) else str(stderr or "")
+        self.stderr = text.strip()[:200]
+
+
 def run_verifier(prompt: str, env: Optional[Dict[str, str]] = None,
                  runner: Callable[..., Any] = subprocess.run) -> dict:
-    """The verifier's five items; raises RuntimeError with why when it cannot run or answers out of form."""
+    """The verifier's five items; raises VerifierFailed with why when it cannot run or answers out of form."""
     env = dict(os.environ if env is None else env)
     command = verifier_command(env)
     if not command:
-        raise RuntimeError("no claude command on the PATH")
+        raise VerifierFailed("no claude command on the PATH")
     env[SENTINEL] = "1"
     try:
         proc = runner(command, input=prompt, capture_output=True, text=True, timeout=TIMEOUT, env=env)
-    except subprocess.TimeoutExpired:
-        raise RuntimeError("the verifier took over %d seconds" % TIMEOUT)
+    except subprocess.TimeoutExpired as error:
+        raise VerifierFailed("the verifier took over %d seconds" % TIMEOUT, error.stderr)
     except OSError as error:
-        raise RuntimeError("the verifier could not start (%s)" % error)
+        raise VerifierFailed("the verifier could not start (%s)" % error)
     if proc.returncode != 0:
-        raise RuntimeError("the verifier ended with code %s (%s)" % (proc.returncode, (proc.stderr or proc.stdout or "")[:200].strip()))
+        raise VerifierFailed("the verifier ended with code %s (%s)" % (proc.returncode, (proc.stderr or proc.stdout or "")[:200].strip()), proc.stderr)
     out = (proc.stdout or "").strip()
     try:
         wrapper = json.loads(out)
@@ -371,7 +382,7 @@ def run_verifier(prompt: str, env: Optional[Dict[str, str]] = None,
         text = out
     found = _json_in(text)
     if not found:
-        raise RuntimeError("the verifier's answer holds no verdict on the five items")
+        raise VerifierFailed("the verifier's answer holds no verdict on the five items", proc.stderr)
     return found
 
 
@@ -416,10 +427,39 @@ def record(folder: Path, outcome: str, why: str = "", extra: Optional[dict] = No
         pass
 
 
-def check(hook_input: dict, folder: Path, env: Optional[Dict[str, str]] = None,
-          runner: Callable[..., Any] = subprocess.run) -> Tuple[Optional[str], Optional[str]]:
+def _failures(folder: Path) -> Tuple[int, float]:
+    """(the failures in a row, when the last one was) of the session's look."""
+    try:
+        kept = json.loads((folder / "verify-failures.json").read_text(encoding="utf-8"))
+        return int(kept["count"]), float(kept["at"])
+    except (OSError, ValueError, TypeError, KeyError):
+        return 0, 0.0
+
+
+def _keep_failures(folder: Path, count: int, at: float) -> None:
+    try:
+        folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+        (folder / "verify-failures.json").write_text(json.dumps({"count": count, "at": at}), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def _claude_version(env: Dict[str, str], runner: Callable[..., Any]) -> str:
+    """What ``claude --version`` prints, asked on a failure only; "" when it does not say, or when a test's command stands in."""
+    binary = None if str(env.get(COMMAND) or "").strip() else shutil.which("claude", path=env.get("PATH"))
+    if not binary:
+        return ""
+    try:
+        return str(runner([binary, "--version"], capture_output=True, text=True, timeout=5, env=dict(env, **{SENTINEL: "1"})).stdout or "").strip()[:60]
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def check(hook_input: dict, folder: Path, env: Optional[Dict[str, str]] = None, runner: Callable[..., Any] = subprocess.run,
+          clock: Callable[[], float] = time.time) -> Tuple[Optional[str], Optional[str]]:
     """(the reason that blocks the stop, a one-line notice for the person), either None. Never raises."""
     env = os.environ if env is None else env
+    prompt, started = "", clock()
     try:
         if str(env.get(SWITCH) or "").strip().lower() in ("off", "0", "false", "no"):
             record(folder, "skipped", "%s is off" % SWITCH)
@@ -436,16 +476,25 @@ def check(hook_input: dict, folder: Path, env: Optional[Dict[str, str]] = None,
             # Once per turn, even when a repair that called tools ends with a stop the hook input does not mark as continued.
             record(folder, "skipped", "this turn was flagged already")
             return None, None
-        events = session_events(read_transcript(hook_input.get("transcript_path")))
-        verdict = run_verifier(prompt_for(events, reply), env, runner)
+        count, at = _failures(folder)
+        if count >= FAILURES and 0 <= started - at < PAUSE:
+            record(folder, "skipped", "failing")
+            return None, None
+        prompt = prompt_for(session_events(read_transcript(hook_input.get("transcript_path"))), reply)
+        verdict = run_verifier(prompt, env, runner)
+        if count:
+            _keep_failures(folder, 0, 0.0)
         found = flags(verdict)
         record(folder, "blocked" if found else "passed", why, {"flags": [f[:300] for f in found]})
         if found and key:
             _write_blocked(folder, key)
         return block_reason(found), None
-    except RuntimeError as error:
-        record(folder, "failed", str(error))
-        return None, "abrain: the reply's second look did not run (%s); the reply is not verified." % error
     except Exception as error:  # noqa: BLE001  (a check that breaks never stops the turn)
-        record(folder, "failed", "%s: %s" % (type(error).__name__, error))
-        return None, "abrain: the reply's second look did not run (%s); the reply is not verified." % type(error).__name__
+        ended, known = clock(), isinstance(error, VerifierFailed)
+        count = _failures(folder)[0] + 1
+        _keep_failures(folder, count, ended)
+        record(folder, "failed", str(error) if known else "%s: %s" % (type(error).__name__, error), {
+            "prompt_chars": len(prompt), "seconds": round(ended - started), "claude": _claude_version(env, runner), "stderr": getattr(error, "stderr", "")})
+        return None, "abrain: the reply's second look did not run (%s); the reply is not verified.%s" % (
+            error if known else type(error).__name__,
+            " It failed %d times in a row: it is not tried again for %d minutes in this session." % (count, PAUSE // 60) if count >= FAILURES else "")

@@ -3,6 +3,7 @@ its answer is in ``test_hooks.py`` (``TestVerifyBeforeReporting``)."""
 
 import json
 import re
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -150,6 +151,85 @@ class TestWhatElseItIsShown(unittest.TestCase):
     def test_the_verifier_is_told_what_the_plugin_prescribes(self):
         self.assertIn("(ii) no doubt, hunch or impression, outside a quotation,", verify.CHECKLIST)
         self.assertIn("\"Written by\" is Person on a row that names no agent", verify.INSTRUCTIONS)
+
+
+class TestALookThatKeepsFailing(unittest.TestCase):
+    """After two failures in a row the look is skipped for 30 minutes in that session, and each failure's log line says enough to
+    find its cause."""
+
+    REPLY = "The Tidewater review is on 3 August 2026."
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        base = Path(folder.name)
+        self.state, self.now, self.started, self.works = base / "session", 1000000.0, 0, False
+        (base / "bin").mkdir()
+        (base / "bin" / "claude").write_text("#!/bin/sh\n", encoding="utf-8")
+        (base / "bin" / "claude").chmod(0o755)
+        self.env = {"PATH": str(base / "bin")}
+        self.transcript = base / "transcript.jsonl"
+        self.transcript.write_text("\n".join(json.dumps(e) for e in (
+            {"type": "user", "uuid": "u1", "message": {"role": "user", "content": "When is the Tidewater review?"}},
+            {"type": "assistant", "message": {"role": "assistant", "content": [
+                {"type": "tool_use", "id": "t1", "name": "mcp__c__notion-fetch", "input": {"id": "a-page"}}]}})), encoding="utf-8")
+
+    def runner(self, command, **kwargs):
+        if command[1:] == ["--version"]:
+            return subprocess.CompletedProcess(command, 0, "9.9.9 (Claude Code)\n", "")
+        self.started += 1
+        if self.works:
+            return subprocess.CompletedProcess(command, 0, json.dumps({k: {"verdict": "ok"} for k in verify.ITEMS}), "")
+        self.now += kwargs["timeout"]
+        raise subprocess.TimeoutExpired(command, kwargs["timeout"], output=None, stderr=b"overloaded, retrying " + b"." * 500)
+
+    def stop(self):
+        self.now += 60
+        return verify.check({"last_assistant_message": self.REPLY, "transcript_path": str(self.transcript)}, self.state, self.env,
+                            self.runner, lambda: self.now)
+
+    def log(self):
+        return [json.loads(line) for line in (self.state / "verify.jsonl").read_text(encoding="utf-8").splitlines()]
+
+    def test_five_stops_start_it_twice_and_the_person_is_told_once_of_the_pause(self):
+        notices = [self.stop() for _ in range(5)]
+        self.assertEqual(self.started, 2)
+        self.assertTrue(all(block is None for block, _ in notices))
+        self.assertIn("did not run", notices[0][1])
+        self.assertNotIn("30 minutes", notices[0][1])
+        self.assertIn("not tried again for 30 minutes in this session", notices[1][1])
+        self.assertEqual([n for _, n in notices[2:]], [None, None, None])
+        self.assertEqual([(l["outcome"], l["why"]) for l in self.log()[2:]], [("skipped", "failing")] * 3)
+
+    def test_it_is_tried_again_after_30_minutes_and_a_success_resets_the_count(self):
+        self.stop(), self.stop()
+        self.now += verify.PAUSE
+        self.stop()                                                              # a third failure: paused again
+        self.stop()
+        self.assertEqual(self.started, 3)
+        self.now += verify.PAUSE
+        self.works = True
+        self.assertEqual(self.stop(), (None, None))
+        self.works = False
+        self.stop(), self.stop(), self.stop()
+        self.assertEqual(self.started, 6)                                        # the count started again: two more, then the pause
+
+    def test_the_log_line_of_a_timeout_says_why_and_holds_nothing_of_the_prompt(self):
+        self.stop()
+        line = self.log()[0]
+        self.assertEqual((line["outcome"], line["seconds"], line["claude"]), ("failed", verify.TIMEOUT, "9.9.9 (Claude Code)"))
+        self.assertGreater(line["prompt_chars"], len(verify.INSTRUCTIONS))
+        self.assertTrue(line["stderr"].startswith("overloaded, retrying"))
+        self.assertLessEqual(len(line["stderr"]), 200)
+        self.assertNotIn("Tidewater", json.dumps(line))
+
+    def test_a_version_that_cannot_be_read_hides_no_failure(self):
+        def runner(command, **kwargs):
+            raise OSError("no such file")
+        block, notice = verify.check({"last_assistant_message": self.REPLY, "transcript_path": str(self.transcript)}, self.state, self.env, runner)
+        self.assertIsNone(block)
+        self.assertIn("could not start", notice)
+        self.assertEqual((self.log()[0]["claude"], self.log()[0]["stderr"]), ("", ""))
 
 
 if __name__ == "__main__":
