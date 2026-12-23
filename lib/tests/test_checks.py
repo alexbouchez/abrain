@@ -329,6 +329,8 @@ class TestSecretShapes(Base):
         "prose about tokens": "The MCP token test is the owner's step; token: none here.",
         "date and amount": "On 2026-12-02 the quote was 12 500 EUR.",
         "pin a version": "pin the version 2.1 in the manifest",
+        "a version pin, then a year": "dependency pin: 2024 is the last supported line",
+        "a pin and a number": "with the new pin 1200 tests pass",
         "French social-security shape with a wrong key": "1 85 05 78 006 084 36",
     }
 
@@ -337,6 +339,53 @@ class TestSecretShapes(Base):
             with self.subTest(label):
                 self.assertTrue(checks.find_secret_shapes(text), label)
                 self.assertDenied(create(COMPANY, "Memory", memory(), content=text), "secret-shape")
+
+    def test_a_pin_is_a_code_when_it_says_so(self):
+        for text in ("PIN 4821", "PIN: 4821", "PIN=4821", "code pin : 4821", "Code PIN 4821", "pin code 4821", "PIN code: 4821",
+                     "door code 4821", "digicode 48b21"):
+            with self.subTest(text):
+                self.assertEqual(checks.find_secret_shapes(text), ["access code"])
+
+    # The value of each positive above, every part of which stays out of a refusal.
+    VALUES = {
+        "password": "Hunter22!", "mot de passe": "Tr0ub4dor&3", "key assignment": "9f8e7d6c5b4a39281706f5e4", "card": "4111 1111 1111 1111",
+        "IBAN": "FR76 3000 6000 0112 3456 7890 189", "account number": "0012 3456 7890", "French social-security number": "1 85 05 78 006 084 91",
+        "US social-security number": "123-45-6789", "tax-reference number": "1234567890123", "access code": "4821B",
+    }
+
+    def test_the_refusal_names_the_field_and_the_words_and_never_the_value(self):
+        near = {"password": "« password: •••• »", "mot de passe": "« Mot de passe : •••• »", "API token": "« Use •••• »",
+                "Notion token": "« is •••• »", "private key": "text: ", "key assignment": "« api_key = •••• »", "card": "« Card •••• »",
+                "IBAN": "« to •••• »", "account number": "« numéro de compte : •••• »", "French social-security number": "« NIR •••• »",
+                "US social-security number": "« SSN •••• »", "tax-reference number": "« numéro fiscal •••• »", "access code": "« Digicode : •••• »"}
+        for label, text in self.POSITIVES.items():
+            value = self.VALUES.get(label) or text.split("\n")[0].split(" ", 0 if label == "private key" else 1)[-1]
+            parts = [w for w in re.split(r"[\s-]+", value) if len(w) > 3 and any(c.isdigit() for c in w)] or [value]
+            for field, verdict in (("text", create(COMPANY, "Memory", memory(), content=text)),
+                                   ("Title", create(COMPANY, "Memory", memory(Title=text)))):
+                with self.subTest(label, field=field):
+                    self.assertDenied(verdict, "secret-shape")
+                    self.assertIn("is in the write: %s" % field, verdict.reason)
+                    self.assertIn(near.get(label, "").replace("text: ", ""), verdict.reason)
+                    for part in parts:
+                        self.assertNotIn(part, verdict.reason)
+
+    def test_another_refusal_of_the_same_call_does_not_print_it_either(self):
+        """A row is named by its title in the other refusals."""
+        row = {"Title": "Shop door code 4821, maybe", "Action": "Fact", "date:Date:start": "2026-12-02", "Evidence sources": [SOURCE],
+               "Projects": [PROJECT], "Access": [OWNER], "Sensitive": "None", "Author": [OWNER], "Written by": "Person"}
+        verdict = create(COMPANY, "Timeline / Evidence", row)
+        self.assertDenied(verdict, "doubt-as-evidence")
+        self.assertIn("Title, near « door code •••• »", verdict.reason)
+        self.assertNotIn("4821", verdict.reason)
+
+    def test_a_secret_beside_another_is_not_the_word_quoted(self):
+        verdict = create(COMPANY, "Memory", memory(), content="password: Correcthorse ghp_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8")
+        self.assertNotIn("Correcthorse", verdict.reason)
+        verdict = create(COMPANY, "Memory", memory(), content="mdp: lettersonly ghp_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8")
+        self.assertNotIn("lettersonly", verdict.reason)
+        verdict = create(COMPANY, "Memory", memory(), content="account number AB/1234 5678 9012")
+        self.assertNotIn("AB", verdict.reason)
 
     def test_negatives_pass(self):
         for label, text in self.NEGATIVES.items():

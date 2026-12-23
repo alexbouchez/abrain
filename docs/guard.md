@@ -98,7 +98,9 @@ These shapes are refused wherever they appear in a write:
 - private keys, API tokens, JSON web tokens, and anything written like `api_key: ...` or `password: ...`;
 - card numbers, IBANs and account numbers;
 - French and US social security numbers, tax reference numbers;
-- door codes and PINs.
+- door codes, and a number that follows `PIN code`, `code PIN` or `PIN` in capitals.
+
+The refusal names the field and the word beside the match, with the value masked: `text, near « door code •••• »`. It never prints the value.
 
 It recognises shapes, not meaning. A secret written in an unusual way gets through.
 

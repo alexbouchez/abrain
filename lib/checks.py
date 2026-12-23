@@ -391,9 +391,13 @@ def _verdict(findings: List[Finding]) -> Verdict:
         chosen = [f for f in findings if f.outcome == outcome]
         if chosen:
             reasons = []
+            secret = any(f.check == "secret-shape" for f in chosen)
             for f in chosen:
-                if f.reason not in reasons:
-                    reasons.append(f.reason)
+                reason = f.reason
+                if secret and f.check != "secret-shape":  # it may name the row by the title that holds the secret
+                    reason = _masked(reason, [m for m in _secret_matches(reason) if m[4]])
+                if reason not in reasons:
+                    reasons.append(reason)
             prefix = "abrain guard refused this write: " if outcome == DENY else "abrain guard: a person must confirm: "
             return Verdict(outcome, prefix + " | ".join(reasons), findings)
     return Verdict(ALLOW, "", findings)
@@ -1309,6 +1313,7 @@ _SCRUB = re.compile(
     r"space_permission_group-[0-9A-Fa-f-]+|" + _UUID.pattern
 )
 
+# In a pattern that names what it looks for, ``at`` is that word and ``value`` the secret; elsewhere the whole match is the secret.
 _SECRET_PATTERNS: List[Tuple[str, "re.Pattern", Any]] = [
     ("private key", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"), None),
     ("API token", re.compile(
@@ -1317,21 +1322,23 @@ _SECRET_PATTERNS: List[Tuple[str, "re.Pattern", Any]] = [
         r"secret_[A-Za-z0-9]{30,}|glpat-[A-Za-z0-9_\-]{20,}|(?:sk|rk)_live_[A-Za-z0-9]{16,})"), None),
     ("token (JWT)", re.compile(r"eyJ[A-Za-z0-9_\-]{8,}\.eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}"), None),
     ("key or token", re.compile(
-        r"(?i)\b(?:api[_ -]?key|secret[_ -]?key|client[_ -]?secret|access[_ -]?key|auth[_ -]?token|access[_ -]?token|bearer|token|secret)"
-        r"\s*[:=]\s*[\"']?([A-Za-z0-9_\-./+=]{16,})"), "mixed"),
-    ("password", re.compile(r"(?i)\b(?:password|passwd|pwd|passcode|mot de passe|mdp)\s*[:=]\s*(\S{6,})"), "password"),
+        r"(?i)\b(?P<at>api[_ -]?key|secret[_ -]?key|client[_ -]?secret|access[_ -]?key|auth[_ -]?token|access[_ -]?token|bearer|token|secret)"
+        r"\s*[:=]\s*[\"']?(?P<value>[A-Za-z0-9_\-./+=]{16,})"), "mixed"),
+    ("password", re.compile(r"(?i)\b(?P<at>password|passwd|pwd|passcode|mot de passe|mdp)\s*[:=]\s*(?P<value>\S{6,})"), "password"),
     ("card number", re.compile(r"(?<![\w-])(\d(?:[ -]?\d){14,15})(?![\w-])"), "card"),
     ("account number (IBAN)", re.compile(r"(?<![A-Za-z0-9])([A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){2,7}(?: ?[A-Z0-9]{1,4})?)(?![A-Za-z0-9])"), "iban"),
     ("account number", re.compile(
-        r"(?i)\b(?:account (?:number|no\.?|#)|num[ée]ro de compte|n[°o] de compte|compte n[°o]|RIB)\b\D{0,15}?([A-Z0-9](?:[ -]?[A-Z0-9]){7,33})"), "digits8"),
+        r"(?i)\b(?P<at>account (?:number|no\.?|#)|num[ée]ro de compte|n[°o] de compte|compte n[°o]|RIB)\b\D{0,15}?(?P<value>[A-Z0-9](?:[ -]?[A-Z0-9]){7,33})"), "digits8"),
     ("social-security number", re.compile(
         r"(?<![\w])([12]) ?(\d{2}) ?(\d{2}) ?(\d{2}|2[ABab]) ?(\d{3}) ?(\d{3}) ?(\d{2})(?![\w])"), "nir"),
     ("social-security number", re.compile(r"(?<![\w-])(?!000|666|9\d\d)\d{3}-(?!00)\d{2}-(?!0000)\d{4}(?![\w-])"), None),
     ("tax-reference number", re.compile(
-        r"(?i)\b(?:num[ée]ro fiscal|n[°o] fiscal|identifiant fiscal|r[ée]f[ée]rence fiscale|tax reference|tax id|taxpayer id|SPI|NIF|TIN)\b"
-        r"\D{0,20}?([0-3](?: ?\d){12})(?!\d)"), None),
+        r"(?i)\b(?P<at>num[ée]ro fiscal|n[°o] fiscal|identifiant fiscal|r[ée]f[ée]rence fiscale|tax reference|tax id|taxpayer id|SPI|NIF|TIN)\b"
+        r"\D{0,20}?(?P<value>[0-3](?: ?\d){12})(?!\d)"), None),
+    # « PIN » alone is a code in capitals only: « the pin: 2024 » is a version pin, then a year.
     ("access code", re.compile(
-        r"(?i)\b(?:digicode|code d['’]acc[eè]s|code (?:de la )?porte|access code|door code|code pin|pin(?: code)?)\b\s*[:=]?\s*([0-9A-Z#*]{4,10})\b"), "code"),
+        r"\b(?P<at>(?i:digicode|code d['’]acc[eè]s|code (?:de la )?porte|access code|door code|code pin|pin code)|PIN)\b"
+        r"\s*[:=]?\s*(?P<value>[0-9A-Za-z#*]{4,10})\b"), "code"),
 ]
 
 _PASSWORD_SYMBOLS = set("!@#$%^&*()-_=+[]{};:<>/?|~`\\")
@@ -1340,7 +1347,7 @@ _PASSWORD_SYMBOLS = set("!@#$%^&*()-_=+[]{};:<>/?|~`\\")
 def _accept(kind: Any, match: "re.Match") -> bool:
     if kind is None:
         return True
-    value = match.group(1) if match.groups() else match.group(0)
+    value = match.group("value") if "value" in match.re.groupindex else match.group(0)
     if kind == "mixed":
         return bool(re.search(r"[A-Za-z]", value) and re.search(r"\d", value))
     if kind == "password":
@@ -1365,20 +1372,57 @@ def _accept(kind: Any, match: "re.Match") -> bool:
     return True
 
 
-def find_secret_shapes(text: str) -> List[str]:
-    """The kinds of secret or identifier shapes found in text, Notion ids and
-    Notion URLs left out."""
+_MASK = "••••"
+_WORD_BEFORE = re.compile(r"(?<![\w•])([^\W\d_]{1,30}[\s:=(«\"']+)$")
+
+
+def _secret_matches(text: str) -> List[Tuple[str, "re.Match", int, int, bool]]:
+    """(label, match, the secret's start and end, accepted) of every shape in text. The end is carried to the next space, so
+    that nothing of a secret longer than its shape is left out."""
+    found = []
+    for label, pattern, kind in _SECRET_PATTERNS:
+        for match in pattern.finditer(text):
+            start, end = match.span("value") if "value" in pattern.groupindex else match.span()
+            rest = re.compile(r"\S*").match(text, end)
+            found.append((label, match, start, len(text) if label == "private key" else rest.end() if rest else end, _accept(kind, match)))
+    return found
+
+
+def _masked(text: str, matches: Iterable[Tuple[str, "re.Match", int, int, bool]]) -> str:
+    """text with what each shape holds masked, a shape the checks let through included."""
+    out, at = "", 0
+    for start, end in sorted((m[2], m[3]) for m in matches):
+        if start >= at:
+            out += text[at:start] + _MASK
+        at = max(at, end)
+    return out + text[at:]
+
+
+def find_secrets(text: str) -> List[Tuple[str, str]]:
+    """[(the kind of secret or identifier shape, where it is)] in text, each kind once, Notion ids and Notion URLs left out.
+    Where: the shape's own word, or the word before it, then the value masked (« door code •••• »); "" when no word tells."""
     if not text:
         return []
     clean = _SCRUB.sub(" ", text)
-    found: List[str] = []
-    for label, pattern, kind in _SECRET_PATTERNS:
-        for match in pattern.finditer(clean):
-            if _accept(kind, match):
-                if label not in found:
-                    found.append(label)
-                break
-    return found
+    matches = _secret_matches(clean)
+    found: Dict[str, str] = {}
+    for label, match, start, _end, accepted in matches:
+        if not accepted or label in found:
+            continue
+        if "at" in match.re.groupindex:
+            between = clean[match.end("at"):start]
+            before = match.group("at") + (between if re.fullmatch(r"\s*[:=]?\s*", between) else " ")
+        else:
+            word = _WORD_BEFORE.search(_masked(clean[:start], [m for m in matches if m[3] <= start]))
+            before = word.group(1) if word and not any(m[2] < start < m[3] for m in matches) else ""
+        found[label] = "« %s%s »" % (" ".join(before.split()) + (" " if before[-1:].isspace() else ""), _MASK) if before else ""
+    return list(found.items())
+
+
+def find_secret_shapes(text: str) -> List[str]:
+    """The kinds of secret or identifier shapes found in text, Notion ids and
+    Notion URLs left out."""
+    return [label for label, _where in find_secrets(text)]
 
 
 _PHONE_PATTERNS = [
@@ -1594,20 +1638,24 @@ def _text_values(props: Dict[str, Any], db: Optional[dict]) -> List[str]:
 
 
 def _secret_findings(props: Dict[str, Any], content: str, db: Optional[dict]) -> List[Finding]:
-    texts = [content] if content else []
+    texts = [("text", content)] if content else []
     for name, value in props.items():
         spec = (db or {}).get("properties", {}).get(name) if db else None
         if spec is not None and spec["type"] in ("relation", "people", "files"):
             continue
-        texts.extend(str(v) for v in _as_list(value) if isinstance(v, (str, int, float)))
-    found: List[str] = []
-    for text in texts:
-        for label in find_secret_shapes(text):
-            if label not in found:
-                found.append(label)
-    if found:
-        return [Finding(DENY, "secret-shape", "a %s shape is in the write: secrets and identifiers that open an account are never written in Notion: "
-                        "remove it and send the write again; the page may say where it is kept" % " and a ".join(found))]
+        texts.extend((name, str(v)) for v in _as_list(value) if isinstance(v, (str, int, float)))
+    kinds: List[str] = []
+    places: List[str] = []
+    for field, text in texts:
+        for label, where in find_secrets(text):
+            if label not in kinds:
+                kinds.append(label)
+            place = "%s, near %s" % (field, where) if where else field
+            if place not in places:
+                places.append(place)
+    if kinds:
+        return [Finding(DENY, "secret-shape", "a %s shape is in the write: %s. Secrets and identifiers that open an account are never written in "
+                        "Notion: remove it and send the write again; the page may say where it is kept" % (" and a ".join(kinds), "; ".join(places)))]
     return []
 
 
