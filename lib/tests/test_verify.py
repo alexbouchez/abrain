@@ -150,7 +150,8 @@ class TestWhatElseItIsShown(unittest.TestCase):
 
     def test_the_verifier_is_told_what_the_plugin_prescribes(self):
         self.assertIn("(ii) no doubt, hunch or impression, outside a quotation,", verify.CHECKLIST)
-        self.assertIn("\"Written by\" is Person on a row that names no agent", verify.INSTRUCTIONS)
+        self.assertIn("\"Written by\" is Agent on every page the assistant creates, also for a person's words", verify.INSTRUCTIONS)
+        self.assertIn("Person is a mark a person sets, never the assistant", verify.INSTRUCTIONS)
 
 
 class TestALookThatKeepsFailing(unittest.TestCase):

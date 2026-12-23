@@ -18,6 +18,6 @@ Impressions, Reactions, Comments, Reposts, Views and Leads are entered exactly a
 
 ## A brand asset
 
-One Brand Kit row per asset: Name, Kind, Status, Shows, Usage, Formats, Rights; internal. A new asset enters Status `To validate`; a person's word moves it to `Charter` or `Legacy`. File holds the asset when small and finished, Drive file the original when heavy, Figma the file or frame. Rule points to the company wiki page that governs it.
+One Brand Kit row per asset: Name, Kind, Status, Shows, Usage, Formats, Rights, Written by `Agent`; internal. A new asset enters Status `To validate`; a person's word moves it to `Charter` or `Legacy`. File holds the asset when small and finished, Drive file the original when heavy, Figma the file or frame. Rule points to the company wiki page that governs it.
 
 A writing rule that changes after a piece (a channel's playbook, a call to action) is an edit of the page that holds it: the main wiki's (`company-wiki.md`), or in a personal workspace the page of the dossier it serves in the main wiki (`knowledge.md`).

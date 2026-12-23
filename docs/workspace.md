@@ -6,6 +6,7 @@ What `/abrain:build-workspace` makes, and what each part is for.
 - [The entity page](#the-entity-page)
 - [Databases](#databases)
 - [The rows that hold evidence](#the-rows-that-hold-evidence)
+- [Who wrote a page](#who-wrote-a-page)
 - [Wikis](#wikis)
 - [Modules](#modules)
 - [Who sees a row](#who-sees-a-row)
@@ -89,6 +90,23 @@ A row outside the Confidential register never links to it, so nobody learns from
 
 **Agent Memory.** A lesson enters as `To validate`. A person sets it to `Active`, and other agents then follow it.
 
+## Who wrote a page
+
+An AI should not read a page it wrote itself the way it reads yours. So a page can say who made it, in `Written by`:
+
+| `Written by` | Meaning | How Claude reads it |
+|---|---|---|
+| `Agent` | Claude made it, also when it reports your words. The row's source, `Author`, `Decided by` or `Holder` says whose they are | A claim to check against its source, never proof of itself |
+| `Person` | A person marked it as theirs. Only a person sets it, in Notion | Your word: not rewritten or contradicted silently |
+| `Import` | The script that brought an earlier system in | History |
+| empty | Nobody said. Since abrain 0.3.2 Claude always marks its pages, so a newer page is a person's. An older one is unknown | Not rewritten or contradicted silently |
+
+**One exception.** Before abrain 0.3.2, Claude itself wrote `Person` on some rows. On a row older than your update, Claude reads `Person` as `Agent`, until a person corrects or confirms it. This never concerns an entity page, Brand Kit or the Confidential register: nothing could write the mark there before. Claude can see when a row was created, but nothing in the workspace records the day you updated. So it takes a row created before 24 December 2026, the day of 0.3.2, as older, and asks you about a later one when it matters. Confirming an older row leaves nothing on it, so tell Claude when it matters.
+
+`Written by` is a property of every database but the Agents registry. On a wiki page it is the last line of the text, `Written by: Agent` or `Written by: Person`, because Notion sets no property of a wiki page when it is created under another page, and shows none when it is read.
+
+The mark says who made the page, not who wrote each sentence since. Notion's version history tells.
+
 ## Wikis
 
 An entity page says where things stand. A wiki says how things are done, and has room for it.
@@ -114,7 +132,7 @@ For a company, the build makes the main wiki's page. You make the other wikis in
 
 A client's page tree is found through its `Organization` or `Project` relation, so set it on the first page of the tree.
 
-Every wiki page ends with a `Sources` section. The guard refuses a page without one. A page that is out of date is set to `Archived`, never deleted.
+Every wiki page ends with a `Sources` section, and a page Claude makes then says [who wrote it](#who-wrote-a-page). The guard refuses a page without them. A page that is out of date is set to `Archived`, never deleted.
 
 > [!NOTE]
 > A wiki page is read by everyone who reads that wiki, whatever the access of the client it describes. Keep private matters in the private wiki.

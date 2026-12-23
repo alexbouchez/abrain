@@ -48,7 +48,7 @@ A page states how things are today: how a thing is done, what is signed, who doe
 
 ## Sources
 
-The last section, titled `Sources`, lists each row the page rests on (Meetings, Sources, Timeline / Evidence, Decisions or Facts & Beliefs), as a Notion mention or an address; add the row behind this change. A person's memory is never listed: it is context, not evidence. The guard refuses a new page, and a rewrite of one, without this section; a page that only lists the pages beneath it writes there "None: this page lists the pages beneath it."
+The last section, titled `Sources`, lists each row the page rests on (Meetings, Sources, Timeline / Evidence, Decisions or Facts & Beliefs), as a Notion mention or an address; add the row behind this change. A person's memory is never listed: it is context, not evidence. The guard refuses a new page, and a rewrite of one, without this section; a page that only lists the pages beneath it writes there "None: this page lists the pages beneath it." Under it, the page's last line says who wrote it, `Written by: Agent` (`writes.md`, "Who wrote it"): the guard refuses a new page without it.
 
 ## Agents and tools
 

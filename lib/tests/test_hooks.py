@@ -269,7 +269,7 @@ class TestGuardHook(HookCase):
         self.post(COMPANY, "notion-fetch", {"id": top}, as_mcp_content(page_envelope(top, "Marlow Bakery", "The root.")))
         parent = top
         for name in ("Billing", "Late invoices"):
-            create = {"parent": {"page_id": parent}, "pages": [{"properties": {"title": name}, "content": "Text.\n## Sources\n- https://example.org/x"}]}
+            create = {"parent": {"page_id": parent}, "pages": [{"properties": {"title": name}, "content": "Text.\n## Sources\n- https://example.org/x\nWritten by: Agent"}]}
             self.assertEqual(self.guard(COMPANY, "notion-create-pages", create), ("allow", ""))
             parent = new_id("abc5")
             self.post(COMPANY, "notion-create-pages", create, as_mcp_content(json.dumps({"pages": [{"id": parent}]})))
@@ -288,7 +288,7 @@ class TestGuardHook(HookCase):
                   as_mcp_content(json.dumps({"results": [{"url": "https://app.notion.com/p/%s" % listed.replace("-", ""), "Page": "x"}], "has_more": False})))
         self.post(COMPANY, "notion-create-pages", {"parent": {"page_id": new_id("7777")}, "pages": [{"properties": {"title": "Notes"}}]},
                   as_mcp_content(json.dumps({"pages": [{"id": made}]})))
-        sourced = "Text.\n## Sources\n- https://example.org/x"
+        sourced = "Text.\n## Sources\n- https://example.org/x\nWritten by: Agent"
         for page in (listed, made):
             for tool, call in (("notion-update-page", {"page_id": page, "command": "insert_content", "content": sourced}),
                                ("notion-update-page", {"page_id": page, "command": "replace_content", "new_str": sourced}),
@@ -399,7 +399,7 @@ class TestGuardHook(HookCase):
         outcome, reason = self.guard(COMPANY, "notion-create-pages", page)
         self.assertEqual(outcome, "deny")
         self.assertIn("Sources", reason)
-        page["pages"][0]["content"] += "\n## Sources\n- <mention-page url=\"https://app.notion.com/p/abc\"/>"
+        page["pages"][0]["content"] += "\n## Sources\n- <mention-page url=\"https://app.notion.com/p/abc\"/>\nWritten by: Agent"
         self.assertEqual(self.guard(COMPANY, "notion-create-pages", page), ("allow", ""))
 
     def test_a_page_under_a_row_the_session_never_fetched_is_refused_until_it_is(self):
@@ -436,7 +436,7 @@ class TestGuardHook(HookCase):
         outcome, reason = self.guard(COMPANY, "notion-create-pages", under)
         self.assertEqual(outcome, "deny")
         self.assertIn("Sources", reason)
-        under["pages"][0]["content"] += "\n## Sources\n- https://example.org/contract"
+        under["pages"][0]["content"] += "\n## Sources\n- https://example.org/contract\nWritten by: Agent"
         self.assertEqual(self.guard(COMPANY, "notion-create-pages", under), ("allow", ""))
         rewrite = {"page_id": root, "command": "replace_content", "new_str": "The root, rewritten with no sources."}
         self.assertEqual(self.guard(COMPANY, "notion-update-page", rewrite)[0], "deny")
@@ -461,7 +461,7 @@ class TestGuardHook(HookCase):
         self.write_binding(self.company)
         root = self.wiki_root_fetched_by_its_database_address(delivery, wiki_page)
         made = new_id("abcd")
-        create = {"parent": {"page_id": root}, "pages": [{"properties": {"title": "Billing"}, "content": "Invoices.\n## Sources\n- https://example.org/x"}]}
+        create = {"parent": {"page_id": root}, "pages": [{"properties": {"title": "Billing"}, "content": "Invoices.\n## Sources\n- https://example.org/x\nWritten by: Agent"}]}
         self.assertEqual(self.guard(COMPANY, "notion-create-pages", create), ("allow", ""))
         self.post(COMPANY, "notion-create-pages", create, json.dumps({"pages": [{"id": made, "url": "https://app.notion.com/p/" + made.replace("-", "")}]}))
         values = {"page_id": made, "command": "update_properties", "properties": {"Status": "Active", "Confidence": "Confirmed"}}
@@ -484,10 +484,10 @@ class TestGuardHook(HookCase):
         self.assertEqual(self.guard(COMPANY, "notion-create-pages", deeper)[0], "deny")
         rewrite = {"page_id": child, "command": "replace_content", "new_str": "The page, rewritten with no sources."}
         self.assertEqual(self.guard(COMPANY, "notion-update-page", rewrite)[0], "deny")
-        rewrite["new_str"] += "\n## Sources\n- https://example.org/contract"
+        rewrite["new_str"] += "\n## Sources\n- https://example.org/contract\nWritten by: Agent"
         self.assertEqual(self.guard(COMPANY, "notion-update-page", rewrite), ("allow", ""))
         made = new_id("abcd")
-        good = {"parent": {"page_id": ROW}, "pages": [{"properties": {"title": "Billing"}, "content": "Text.\n## Sources\n- https://example.org/x"}]}
+        good = {"parent": {"page_id": ROW}, "pages": [{"properties": {"title": "Billing"}, "content": "Text.\n## Sources\n- https://example.org/x\nWritten by: Agent"}]}
         self.post(COMPANY, "notion-create-pages", good, json.dumps({"pages": [{"id": made, "url": "https://app.notion.com/p/" + made.replace("-", "")}]}))
         under_made = {"parent": {"page_id": made}, "pages": [{"properties": {"title": "Detail"}, "content": "No sources."}]}
         self.assertEqual(self.guard(COMPANY, "notion-create-pages", under_made)[0], "deny")
@@ -1722,7 +1722,7 @@ class TestV3GuardThroughTheHooks(HookCase):
     def test_a_fact_is_superseded_once_its_successor_is_written(self):
         old = new_id("fa0f")
         fact_row = {"Statement": "The day rate is 640 EUR.", "Kind": "Fact", "Status": "Active", "Projects": [PROJECT],
-                    "Access": [OWNER], "Sensitive": "None", "Author": [OWNER], "Written by": "Person"}
+                    "Access": [OWNER], "Sensitive": "None", "Author": [OWNER], "Written by": "Agent"}
         self.fetch_row(old, "Facts & Beliefs", fact_row, "")
         supersede = self.update(COMPANY, old, {"Status": "Superseded"})
         outcome, reason = self.guard(COMPANY, "notion-update-page", supersede)
@@ -1752,7 +1752,7 @@ class TestADecisionJustWritten(HookCase):
     def row(self, **over):
         row = {"Title": "Marlow Bakery's invoices go out on the first working day.", "Status": "Accepted", "Scope": "This entity",
                "Why": "The person said so: « from January on ».", "Date": "2026-07-01", "Projects": [PROJECT], "Access": [OWNER], "Sensitive": "None",
-               "Author": [OWNER], "Written by": "Person"}
+               "Author": [OWNER], "Written by": "Agent"}
         return dict(row, **over)
 
     def create(self, ident, **over):
@@ -1815,7 +1815,7 @@ class TestOneTimelineRowThroughTheHooks(HookCase):
 
     def row(self, title, action="Fact"):
         return {"Title": title, "date:Date:start": "2026-12-10", "Action": action, "Projects": [PROJECT], "Access": [OWNER],
-                "Sensitive": "None", "Author": [OWNER], "Written by": "Person", "Evidence meeting": [self.MEETING]}
+                "Sensitive": "None", "Author": [OWNER], "Written by": "Agent", "Evidence meeting": [self.MEETING]}
 
     def create(self, row):
         return {"parent": {"data_source_id": self.company["databases"]["Memory"]["data_source_id"]},
@@ -1848,7 +1848,7 @@ class TestOneTimelineRowThroughTheHooks(HookCase):
         conversation = new_id("ee14")
         sources = {"parent": {"data_source_id": self.company["databases"]["Sources"]["data_source_id"]},
                    "pages": [{"properties": {"Title": "Claude conversation 18-12-2026 — Example shop", "Channel": "Chat", "Projects": [PROJECT],
-                                             "Access": [OWNER], "Sensitive": "None", "Author": [OWNER], "Written by": "Person"},
+                                             "Access": [OWNER], "Sensitive": "None", "Author": [OWNER], "Written by": "Agent"},
                               "content": "The person said two things."}]}
         self.post(COMPANY, "notion-create-pages", sources, as_mcp_content(json.dumps({"pages": [{"id": conversation, "url": "https://app.notion.com/p/" + conversation.replace("-", "")}]})))
         self.assertEqual(session.chat_sources(self.session_id, COMPANY, self.env()), [conversation.replace("-", "")])

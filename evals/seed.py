@@ -266,6 +266,7 @@ def call_for(page: dict, binding: dict, ids: Dict[str, str], by_key: Dict[str, d
         # its data source and given its title and values by one update_properties afterwards; a page made under a wiki row comes
         # with every wiki property empty. So the create carries the title and the text, and the next step the properties.
         out = {"title": page["title"]}
+        content = "%s\n%s" % (content.rstrip("\n"), _lib()[0].WIKI_MARK)  # who wrote it, the last line of its text
         if page.get("parent"):
             return create({"type": "page_id", "page_id": ids[page["parent"]]}, out, content)
         wiki = (binding.get("wikis") or {}).get(WIKI[page["wiki"]]) or {}
@@ -281,7 +282,7 @@ def call_for(page: dict, binding: dict, ids: Dict[str, str], by_key: Dict[str, d
     out = dict({db["title"]: page["title"]}, **out)
     company = bool((resolved.get("levels") or {}).get("access_property"))
     group = dashed(binding.get("company_group_id"))
-    defaults = {"Access": ["space_permission_group-%s" % group] if group else [owner], "Sensitive": "None", "Author": [owner], "Written by": "Person"}
+    defaults = {"Access": ["space_permission_group-%s" % group] if group else [owner], "Sensitive": "None", "Author": [owner], "Written by": "Agent"}
     for prop, value in defaults.items():
         if prop in types and prop not in out and (company or prop not in ("Access", "Sensitive")):
             out[prop] = value

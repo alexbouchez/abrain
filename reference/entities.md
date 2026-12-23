@@ -21,6 +21,8 @@ Create a row only for an entity that will come back: a person or organization we
 | Products, Tools, Glossary (company pack) | Products: Name, Kind, Status. Tools: Name, Kind, Status; where a secret is kept may be written, never the secret. Glossary: Term, Definition, Language. |
 | Deals (crm module) | `deals.md`, beside this file. |
 
+Every new entity row also carries Written by `Agent` (`writes.md`, "Who wrote it").
+
 In a company workspace an entity row is internal, narrower only for a Sensitive or personal matter; People and Organizations carry Sensitive `None` unless `access.md` calls for a mark.
 
 ## The new row's page

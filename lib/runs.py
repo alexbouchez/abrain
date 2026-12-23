@@ -2434,7 +2434,7 @@ def _pages_step(state: dict, store: Store, env: Optional[dict]) -> str:
     if catch and not (state["catch"] or {}).get("page_id"):
         ds = (state["ids"].get(catch["database"]) or {}).get("data_source_id")
         props = {resolved["databases"][catch["database"]]["title"]: catch["row"], "Kind": catch.get("kind"), "Status": "Active",
-                 "date:Last reviewed:start": workspace.today(), "date:Last reviewed:is_datetime": 0}
+                 "date:Last reviewed:start": workspace.today(), "date:Last reviewed:is_datetime": 0, checks.WRITTEN_BY: "Agent"}
         if resolved["levels"].get("access_property"):
             _name, group_id = _group(state)
             props["Access"] = [checks.group_value(group_id) if group_id else checks.person_value((state["self"] or {}).get("user_id"))]

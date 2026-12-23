@@ -91,7 +91,7 @@ class TestWrongConnection(Base):
             self.assertAllowed(call(COMPANY, "notion-create-pages", {"parent": parent, "pages": [{"properties": memory()}]}, context=IMPORT))
 
     def test_wiki_data_source_is_bound(self):
-        tool_input = {"parent": {"data_source_id": COMPANY_WIKI_DS}, "pages": [{"properties": {"title": "Voice"}, "content": "Our voice.\n## Sources\n- https://example.org/brand-workshop"}]}
+        tool_input = {"parent": {"data_source_id": COMPANY_WIKI_DS}, "pages": [{"properties": {"title": "Voice"}, "content": "Our voice.\n## Sources\n- https://example.org/brand-workshop\nWritten by: Agent"}]}
         self.assertAllowed(call(COMPANY, "notion-create-pages", tool_input))
 
 
@@ -272,11 +272,11 @@ class TestClosedSelect(Base):
                                                              "Status": "Active", "Sensitive": "None"}), "closed-select")
 
     def test_json_list_strings_are_read(self):
-        org = {"Name": "Example Corp", "Relationship": '["Customer", "Partner"]', "Status": "Active", "Sensitive": "None"}
+        org = {"Name": "Example Corp", "Relationship": '["Customer", "Partner"]', "Status": "Active", "Sensitive": "None", "Written by": "Agent"}
         self.assertAllowed(create(COMPANY, "Organizations", org))
 
     def test_open_select(self):
-        org = {"Name": "Example Corp", "Relationship": ["Supplier"], "Status": "Active", "Sector": "Any sector", "Sensitive": "None"}
+        org = {"Name": "Example Corp", "Relationship": ["Supplier"], "Status": "Active", "Sector": "Any sector", "Sensitive": "None", "Written by": "Agent"}
         self.assertAllowed(create(COMPANY, "Organizations", org))
 
     def test_values_from_databases(self):
@@ -288,7 +288,7 @@ class TestClosedSelect(Base):
 
     def test_personal_values_differ(self):
         self.assertDenied(create(PERSONAL, "People", {"Name": "A. Example", "Relationship": "Client contact", "Status": "Active"}), "closed-select")
-        self.assertAllowed(create(PERSONAL, "People", {"Name": "A. Example", "Relationship": "Mission contact", "Status": "Active"}))
+        self.assertAllowed(create(PERSONAL, "People", {"Name": "A. Example", "Relationship": "Mission contact", "Status": "Active", "Written by": "Agent"}))
 
     def test_update_of_an_unknown_row(self):
         self.assertDenied(update(COMPANY, {"Status": "Won"}), "closed-select")
@@ -373,7 +373,7 @@ class TestSecretShapes(Base):
     def test_another_refusal_of_the_same_call_does_not_print_it_either(self):
         """A row is named by its title in the other refusals."""
         row = {"Title": "Shop door code 4821, maybe", "Action": "Fact", "date:Date:start": "2026-12-02", "Evidence sources": [SOURCE],
-               "Projects": [PROJECT], "Access": [OWNER], "Sensitive": "None", "Author": [OWNER], "Written by": "Person"}
+               "Projects": [PROJECT], "Access": [OWNER], "Sensitive": "None", "Author": [OWNER], "Written by": "Agent"}
         verdict = create(COMPANY, "Timeline / Evidence", row)
         self.assertDenied(verdict, "doubt-as-evidence")
         self.assertIn("Title, near « door code •••• »", verdict.reason)
@@ -656,7 +656,7 @@ class TestPagesOfThePack(Base):
                                        bindings(company=binding) if binding else bindings(), PACKS, **kw)
 
     def test_wiki_page(self):
-        page = "Our voice is plain.\n## Sources\n%s" % self.MENTION
+        page = "Our voice is plain.\n## Sources\n%s\nWritten by: Agent" % self.MENTION
         self.assertAllowed(self.write(page))
         self.assertDenied(self.write("Our voice is plain."), "wiki-sources")
         self.assertDenied(self.write("password: Hunter22!\n## Sources\n%s" % self.MENTION), "secret-shape")
@@ -843,10 +843,112 @@ class TestPackRules(Base):
         self.assertDenied(create(COMPANY, "Memory", decision(Title="First line\nsecond line")), "pack-rule")
         self.assertDenied(create(COMPANY, "Tasks", task(**{"Delegated to": [REGISTRY_ROW]})), "pack-rule")
         self.assertAllowed(create(COMPANY, "Tasks", task(Status="In progress", **{"Delegated to": [REGISTRY_ROW]})))
-        self.assertDenied(create(COMPANY, "Tasks", task(**{"Written by": "Agent", "Agent": None})), "required")
-        self.assertAllowed(create(COMPANY, "Memory", memory(Agent=None)))  # Written by is not required on the archive
+        self.assertAllowed(create(COMPANY, "Memory", memory(Agent=None)))
         # Packs 3.0.0 declare the archive's carried Written by (the governance cockpit reads it); an undeclared name is still refused.
         self.assertDenied(create(COMPANY, "Memory", memory(**{"Assignee": [OWNER]})), "undeclared-property")
+
+
+class TestWhoWroteIt(Base):
+    """A page a session creates says an AI wrote it: « Written by » Agent on a row, a line in the text of a wiki page. GBrain keeps
+    what an agent writes agent_written, also when it reports the person's words
+    (https://github.com/garrytan/gbrain/blob/555ccfb/docs/guides/memory-trust.md)."""
+    ENTITY = [("Projects", project), ("People", person), ("Deals", deal)]
+    WIKI = {"pack_row": False, "wiki": True, "properties": {}}
+    LINE = "Written by: Agent"
+
+    def test_a_session_writes_agent_registered_or_not(self):
+        for context in ({}, {"agent_id": AGENT_OK}):
+            for value in ("Person", "Import", None):
+                with self.subTest(value=value, context=context):
+                    self.assertDenied(create(COMPANY, "Tasks", task(**{"Written by": value}), context=context), "written-by")
+        self.assertAllowed(create(COMPANY, "Tasks", task(Agent=None)))  # no registry row to name: Agent stays empty
+        self.assertAllowed(create(COMPANY, "Tasks", task(**{"Written by": "Import"}), context={"run": "import"}))
+        self.assertIn("also when it reports a person's words", create(COMPANY, "Tasks", task(**{"Written by": "Person"})).reason)
+
+    def test_the_timeline_is_marked_too(self):
+        self.assertAllowed(_create_row(COMPANY, "Timeline / Evidence", _timeline_row()))
+        self.assertDenied(_create_row(COMPANY, "Timeline / Evidence", _timeline_row(**{"Written by": None})), "written-by")
+
+    def test_a_registered_agent_is_named(self):
+        agents = {AGENT_OK: {"enabled": True, "may_write": ["Tasks"], "highest_level": "internal", "page_id": REGISTRY_ROW}}
+        known = bindings(company=company_binding(agents=agents))
+        self.assertAllowed(create(COMPANY, "Tasks", task(), context={"agent_id": AGENT_OK}, all_bindings=known))
+        verdict = create(COMPANY, "Tasks", task(Agent=None), context={"agent_id": AGENT_OK}, all_bindings=known)
+        self.assertDenied(verdict, "written-by")
+        self.assertIn(REGISTRY_ROW, verdict.reason)
+
+    def test_an_entity_page_is_marked_even_from_a_template(self):
+        for database, row in self.ENTITY:
+            with self.subTest(database):
+                self.assertAllowed(create(COMPANY, database, row()))
+                self.assertDenied(create(COMPANY, database, row(**{"Written by": None})), "written-by")
+                self.assertEqual(create(COMPANY, database, row(**{"Written by": "Person"})).checks, {"written-by"})  # a value of the pack, a person's to set
+        self.assertAllowed(create(PERSONAL, "Dossiers", dossier()))
+        self.assertDenied(create(PERSONAL, "Dossiers", dossier(**{"Written by": None})), "written-by")
+        ds = bindings()[COMPANY]["databases"]["Projects"]["data_source_id"]
+        page = {"properties": project(**{"Written by": None}), "template_id": ROW}
+        made = lambda page: call(COMPANY, "notion-create-pages", {"parent": {"data_source_id": ds}, "pages": [page]})  # noqa: E731
+        self.assertDenied(made(page), "written-by")
+        self.assertAllowed(made({"properties": project(**{"Written by": None}), "as_template": True}))  # a template is no page of the brain
+
+    def test_a_workspace_not_rebuilt_yet_has_no_mark_on_its_entity_pages(self):
+        for version, check in (("3.0.7", None), ("3.0.8", "written-by")):
+            built = bindings(company=company_binding(pack_version=version))
+            verdict = create(COMPANY, "Projects", project(**{"Written by": None}), all_bindings=built)
+            self.assertDenied(verdict, check) if check else self.assertAllowed(verdict)
+            self.assertDenied(create(COMPANY, "Tasks", task(**{"Written by": None}), all_bindings=built), "written-by")  # there since 3.0.0
+        unmarked = dossier(**{"Written by": None})  # the personal pack's own version
+        self.assertAllowed(create(PERSONAL, "Dossiers", unmarked, all_bindings=bindings(personal=personal_binding(pack_version="3.0.8"))))
+        self.assertDenied(create(PERSONAL, "Dossiers", unmarked, all_bindings=bindings(personal=personal_binding(pack_version="3.0.9"))), "written-by")
+
+    def test_the_mark_does_not_change_after_the_create(self):
+        made = {"pages": {ROW: {"database": "Projects", "properties": project(**{"Written by": None}), "complete": True, "created": True}}}
+        mark = {"page_id": ROW, "command": "update_properties", "properties": {"Written by": "Agent"}}
+        self.assertAllowed(call(COMPANY, "notion-update-page", mark, made))                                       # its own page, left unmarked
+        self.assertAllowed(update(COMPANY, {"Written by": "Agent"}, database="Projects", state=project()))        # the same value again
+        for before in (None, "Import", "Person"):  # nobody said, or a person marked it theirs: no session changes it
+            for after in ("Agent", "Person", None):
+                with self.subTest(before=before, after=after):
+                    verdict = update(COMPANY, {"Written by": after}, database="Projects", state=project(**{"Written by": before}))
+                    self.assertDenied(verdict, "written-by")
+                    self.assertIn("Person is a person's own mark", verdict.reason)
+        self.assertDenied(update(COMPANY, {"Written by": None}, database="Projects", state=project()), "written-by")
+        self.assertDenied(update(COMPANY, {"Written by": "Person"}, database="Tasks", state=task()), "written-by")
+        self.assertDenied(update(COMPANY, {"Name": "Harbor Studio", "Written by": "Agent"}), "written-by")        # a row it never read
+        for mark in (None, "Person"):
+            self.assertAllowed(update(COMPANY, {"Status": "On hold"}, database="Projects", state=project(**{"Written by": mark})))
+
+    def under(self, content):
+        return call(COMPANY, "notion-create-pages", {"parent": {"data_source_id": COMPANY_WIKI_DS}, "pages": [{"properties": {"title": "Invoicing"}, "content": content}]})
+
+    def test_a_wiki_page_says_it_in_its_text(self):
+        """A page made under a wiki page takes no property at its create, and its fetch shows none: its text carries the mark."""
+        text = "Invoices go out on the first working day.\n## Sources\n- https://example.org/contract.pdf"
+        self.assertDenied(self.under(text), "written-by")
+        for line in ("Written by: Person", self.LINE + "\nWritten by: Person"):
+            self.assertDenied(self.under(text + "\n" + line), "written-by")
+        for line in (self.LINE, "- " + self.LINE, "**Written by:** Agent", "**Written by**: Agent", "*Written by: Agent*"):
+            with self.subTest(line):
+                self.assertAllowed(self.under(text + "\n" + line))
+        self.assertAllowed(self.under("The pages beneath.\n## Sources\nNone: this page lists the pages beneath it.\n" + self.LINE))
+
+    def edit(self, **tool_input):
+        return call(COMPANY, "notion-update-page", dict(tool_input, page_id=ROW), {"pages": {ROW: self.WIKI}})
+
+    def test_an_edit_neither_drops_nor_adds_the_line(self):
+        text = "Invoices go out on the first working day.\n## Sources\n- https://example.org/contract.pdf"
+        self.assertDenied(self.edit(command="replace_content", new_str=text), "written-by")  # the whole text is the session's now
+        self.assertAllowed(self.edit(command="replace_content", new_str=text + "\n" + self.LINE))
+        swap = lambda old, new: self.edit(command="update_content", content_updates=[{"old_str": old, "new_str": new}])  # noqa: E731
+        self.assertDenied(swap("- the contract\n" + self.LINE, "- the contract"), "written-by")
+        self.assertAllowed(swap("- the contract\n" + self.LINE, "- the contract\n- the call\n" + self.LINE))
+        self.assertDenied(swap("- the contract", "- the contract\n" + self.LINE), "written-by")  # a page without it may be a person's
+        self.assertDenied(self.edit(command="insert_content", content=self.LINE), "written-by")
+        for before, after in ((self.LINE, "Written by: Person"), ("Written by: Person", self.LINE), ("Written by: Person", ""), ("- the call", "Written by: Person")):
+            with self.subTest(before=before, after=after):  # the line a person wrote on their page is theirs
+                self.assertDenied(swap(before, after), "written-by")
+        self.assertAllowed(swap("- the contract\nWritten by: Person", "- the contract\n- the call\nWritten by: Person"))
+        self.assertDenied(self.edit(command="insert_content", content="Written by: Person"), "written-by")
 
 
 class TestInputShapes(Base):
@@ -857,7 +959,7 @@ class TestInputShapes(Base):
                                                         "date:Due:start": "2026-12-01", "date:Due:is_datetime": 0}),
                          {"URL": "https://example.com", "ID": 3, "Due": "2026-12-01"})
         # Packs 3.0.0: Tools is emptied into Concepts, which carries its URL; 3.0.6: as « Imported URL » once the contract is applied.
-        tool = {"Term": "Repo host", "Kind": "Tool", "Status": "In use", "Imported URL": "https://example.com", "Access": [COMPANY_GROUP]}
+        tool = {"Term": "Repo host", "Kind": "Tool", "Status": "In use", "Imported URL": "https://example.com", "Access": [COMPANY_GROUP], "Written by": "Agent"}
         self.assertAllowed(create(COMPANY, "Concepts", tool))
         self.assertDenied(create(COMPANY, "Concepts", dict(tool, Kind="Spreadsheet")), "closed-select")
 
@@ -1049,7 +1151,7 @@ class TestMemorySource(Base):
     def test_a_row_made_from_a_template_is_held_to_it_too(self):
         self.assertDenied(create(COMPANY, "Memory", memory(**self.BARE), template_id=ROW), "source-missing")
         self.assertDenied(create(COMPANY, "Memory", {"Title": "x"}, template_id=ROW), "required")
-        self.assertAllowed(create(COMPANY, "Tasks", {"Kind": "Deadline"}, template_id=ROW))  # another database: its template fills the row
+        self.assertAllowed(create(COMPANY, "Tasks", {"Kind": "Deadline", "Written by": "Agent"}, template_id=ROW))  # another database: its template fills the row
 
     def rewrite(self, state, **tool_input):
         context = {"pages": {ROW: {"database": "Memory", "properties": state, "complete": True}}}
@@ -1094,7 +1196,7 @@ class TestWikiSources(Base):
     read, or under a page the session knows as a wiki page, ends with its sources section, which
     mentions at least one page or address; an edit of a known wiki page keeps it."""
 
-    LEAF = "## How we invoice\nInvoices go out on the first working day.\n## Sources\n- <mention-page url=\"https://app.notion.com/p/abc\"/>"
+    LEAF = "## How we invoice\nInvoices go out on the first working day.\n## Sources\n- <mention-page url=\"https://app.notion.com/p/abc\"/>\nWritten by: Agent"
 
     def under(self, parent, content, context=None):
         tool_input = {"parent": {"type": "page_id", "page_id": parent}, "pages": [{"properties": {"title": "Invoicing"}, "content": content}]}
@@ -1111,8 +1213,8 @@ class TestWikiSources(Base):
         self.assertDenied(tool("## How we invoice\nText.\n## Sources\n"), "wiki-sources")
         self.assertDenied(tool("## How we invoice\nText.\n## Sources\nn/a"), "wiki-sources")          # a word is no mention
         self.assertDenied(tool("## How we invoice\nText.\n## Sources\n- the signature"), "wiki-sources")
-        self.assertAllowed(tool("## How we invoice\nText.\n## Sources\n- https://example.org/contract.pdf"))
-        self.assertAllowed(tool("The pages beneath this one.\n## Sources\nNone: this page lists the pages beneath it."))
+        self.assertAllowed(tool("## How we invoice\nText.\n## Sources\n- https://example.org/contract.pdf\nWritten by: Agent"))
+        self.assertAllowed(tool("The pages beneath this one.\n## Sources\nNone: this page lists the pages beneath it.\nWritten by: Agent"))
 
     def test_under_a_wiki_root_that_is_a_notion_wiki(self):
         """A root turned into a wiki in the app: its pages are created in its one data source."""
@@ -1438,7 +1540,7 @@ class TestHistoryPages(Base):
             '<mention-page url="https://app.notion.com/p/%s"/>' % ("a" * 32, "b" * 32))
     TITLE = "History — Website redesign (2)"
     SUBJECT = {"database": "Projects", "properties": project(), "complete": True}
-    LEAF = "## How we invoice\nInvoices go out on the first working day.\n## Sources\n- <mention-page url=\"https://app.notion.com/p/abc\"/>"
+    LEAF = "## How we invoice\nInvoices go out on the first working day.\n## Sources\n- <mention-page url=\"https://app.notion.com/p/abc\"/>\nWritten by: Agent"
 
     def lines(self, n):
         return "\n".join([self.LINE] * n)
@@ -1880,15 +1982,15 @@ class TestHostedTools(Base):
 # The guard's write rules (checks.WRITE_RULES), each with its offline cases.
 
 def _v3_record(**over):
-    """A back-office row written by a person's session: no agent, so no Agent relation needed."""
-    row = {"Projects": [PROJECT], "Access": [OWNER], "Sensitive": "None", "Author": [OWNER], "Written by": "Person"}
+    """A back-office row written from a repository with no registry row: Written by Agent, its Agent relation empty."""
+    row = {"Projects": [PROJECT], "Access": [OWNER], "Sensitive": "None", "Author": [OWNER], "Written by": "Agent"}
     row.update(over)
     return {k: v for k, v in row.items() if v is not None}
 
 
 def _timeline_row(**over):
     row = {"Projects": [PROJECT], "Access": [OWNER], "Sensitive": "None", "Title": "The client signed the renewal",
-           "date:Date:start": "2026-12-14", "Action": "Fact", "Evidence sources": [SOURCE]}
+           "date:Date:start": "2026-12-14", "Action": "Fact", "Evidence sources": [SOURCE], "Written by": "Agent"}
     row.update(over)
     return {k: v for k, v in row.items() if v is not None}
 
@@ -2127,7 +2229,7 @@ class TestV3AgentMemory(Base):
         self.assertAllowed(_create_row(PERSONAL, "Agent Memory", {k: v for k, v in self.row().items() if k not in ("Access", "Sensitive")}))
 
     def test_its_agent_its_scope_and_to_validate(self):
-        for over, words in (({"Agent": None, "Written by": "Person"}, "Agent missing"), ({"Status": "Active"}, "Status To validate")):
+        for over, words in (({"Agent": None}, "Agent missing"), ({"Status": "Active"}, "Status To validate")):
             with self.subTest(over):
                 verdict = _create_row(COMPANY, "Agent Memory", self.row(**over))
                 self.assertDenied(verdict, "write-rule")
@@ -2234,7 +2336,7 @@ class TestV3BetResolution(Base):
 
     def test_confidence_and_holder_organization_on_a_new_row(self):
         self.assertAllowed(_create_row(COMPANY, "Facts & Beliefs", _fact_row(Kind="Take", Confidence=0.8, Weight=0.7, **{"Holder organization": [ORG]})))
-        self.assertAllowed(_create_row(PERSONAL, "Facts & Beliefs", {"Dossiers": [DOSSIER], "Author": [OWNER], "Written by": "Person",
+        self.assertAllowed(_create_row(PERSONAL, "Facts & Beliefs", {"Dossiers": [DOSSIER], "Author": [OWNER], "Written by": "Agent",
                                                                     "Statement": "The lease ends in June.", "Kind": "Fact", "Status": "Active",
                                                                     "Confidence": 1, "date:Valid from:start": "2026-12-14"}))
         self.assertDenied(_create_row(COMPANY, "Facts & Beliefs", _fact_row(Confidence=1.2)), "pack-rule")
@@ -2309,7 +2411,7 @@ class TestRefusalsGiveTheirFix(Base):
 
     def test_no_internal_label_in_a_reason(self):
         verdicts = [_create_row(COMPANY, "Products", {"Name": "A thing"}),
-                    _create_row(COMPANY, "Facts & Beliefs", _fact_row(**{"Written by": "Agent"}))]
+                    _create_row(COMPANY, "Facts & Beliefs", _fact_row(**{"Written by": "Person"}))]
         long_truth = "## Compiled truth\n" + "x" * 2100
         verdicts.append(call(COMPANY, "notion-update-page", {"page_id": ROW, "command": "update_content",
                                                              "content_updates": [{"old_str": "## Compiled truth\nOld.", "new_str": long_truth}]},
@@ -2462,7 +2564,7 @@ class TestV3OneTimelineRowPerSource(Base):
         self.assertAllowed(_timeline_create((mail, ""), (_timeline_row(**{"Evidence sources": None, "Source URL": "https://example.org/mail/2"}), "")))
 
     def test_both_workspaces_and_not_the_import(self):
-        personal = _timeline_row(Projects=None, Dossiers=[DOSSIER], Access=None, Sensitive=None, Author=[OWNER], **{"Written by": "Person"})
+        personal = _timeline_row(Projects=None, Dossiers=[DOSSIER], Access=None, Sensitive=None, Author=[OWNER])
         verdict = _timeline_create((personal, ""), (dict(personal, Title="Another line"), ""), connection=PERSONAL)
         self.assertDenied(verdict, "one-row-per-source")
         imported = memory(**{"Evidence sources": None, "Evidence meeting": [MEETING]})
@@ -2519,7 +2621,7 @@ class TestV3NoDoubtAsEvidence(Base):
     def test_the_fix_is_reachable_a_hunch_needs_no_timeline_row(self):
         hunch = _fact_row(Kind="Hunch", Statement="The client might want a gift-card option.", Weight=0.3, Confidence=0.5, Holder=[OWNER])
         self.assertAllowed(_create_row(COMPANY, "Facts & Beliefs", hunch))
-        self.assertAllowed(_create_row(PERSONAL, "Facts & Beliefs", {"Dossiers": [DOSSIER], "Author": [OWNER], "Written by": "Person",
+        self.assertAllowed(_create_row(PERSONAL, "Facts & Beliefs", {"Dossiers": [DOSSIER], "Author": [OWNER], "Written by": "Agent",
                                                                     "Statement": "Maybe the lease is renewed.", "Kind": "Hunch", "Status": "Active",
                                                                     "Weight": 0.3, "date:Valid from:start": "2026-12-14"}))
 

@@ -81,7 +81,7 @@ INSTRUCTIONS = (
     "final reply. You have no access to Notion or to any tool: judge only from this material. The assistant also read the plugin's "
     "own files and its binding file, which are not shown: an id, a data source or a person's id that comes from there is not an "
     "error. A fetch of a page below a wiki root shows none of its wiki properties (its Status among them): that is no evidence a "
-    "property is missing. \"Written by\" is Person on a row that names no agent. What the plugin told it about the workspace's layout, context for reading the rows and never a source of a value: "
+    "property is missing. \"Written by\" is Agent on every page the assistant creates, also for a person's words, with an empty Agent field when its repository has no row in the registry; Person is a mark a person sets, never the assistant. What the plugin told it about the workspace's layout, context for reading the rows and never a source of a value: "
     "%s\n"
     "Go through this checklist. Answer per item: \"ok\", or \"error\" with the evidence (quote the exact words and where they come "
     "from in the material) and the repair you would make before the reply is sent.\n\n"

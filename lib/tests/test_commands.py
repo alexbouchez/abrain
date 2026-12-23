@@ -23,7 +23,7 @@ from pathlib import Path
 from fixtures import (  # noqa: F401  (fixtures puts lib/ on the path)
     ARCHIVE, current_names_only,
     AGENT_OK, COLLEAGUE, COMPANY, COMPANY_GROUP, EMPLOYEE, OWNER, PACKS, PERSONAL, PROJECT, PROJECT_GROUP, bindings, checks, company_binding,
-    memory, new_id, personal_binding, sent_input, task,
+    memory, new_id, personal_binding, project, sent_input, task,
 )
 import fake_notion_mcp  # noqa: E402
 import notionread  # noqa: E402
@@ -419,6 +419,20 @@ class TestDiffAgainstALiveFixture(unittest.TestCase):
         self.assertIn(("relation-target", "Projects"), found)
         self.assertIn(("one-way", "Blocked by"), found)
 
+    def test_a_workspace_built_before_the_mark_is_offered_its_property_alone(self):
+        """An entity database of an earlier pack gains Written by, and no row's value is touched; a record database, whose
+        property is there, gets nothing sent."""
+        for name in ("Projects", "Brand Kit"):
+            db = self.resolved["databases"][name]
+            schema = live_schema(db, self.ids, self.binding["pages"])
+            del schema["Written by"]
+            live = notionread.parse_schema(as_mcp(fake_notion_mcp.data_source_text(self.ids[name]["data_source_id"], name, schema)))
+            found = workspace.diff_database(db, live, self.ids, self.binding["pages"])
+            self.assertEqual([(f["kind"], f["property"]) for f in found], [("missing", "Written by")], name)
+            self.assertEqual(found[0]["statement"], "ADD COLUMN \"Written by\" SELECT('Person':default, 'Agent':default, 'Import':default)")
+            report = runs._check_schema(COMPANY, self.binding, self.resolved, dict(live, data_source_id=checks.normalize_id(self.ids[name]["data_source_id"])))
+            self.assertIn("(fix: ADD COLUMN \"Written by\"", report)
+
     def test_ddl_carries_the_pack(self):
         for pack in ("company", "personal"):
             resolved = workspace.resolved_pack(pack, workspace.default_modules(pack, PACKS), PACKS)
@@ -450,6 +464,11 @@ class TestDiffAgainstALiveFixture(unittest.TestCase):
         self.assertIn("Date", found["required"][0])
         self.assertEqual(len(found["sensitive_open"]), 1)
         self.assertEqual(len(found["catch_all"]), 4)  # every fixture memory links the project used as catch-all here
+
+    def test_audit_rows_takes_any_mark_and_none(self):
+        """A person's entity page, marked Person or not marked, misses nothing."""
+        rows = [(new_id("aaaa"), project(**{"Written by": mark})) for mark in ("Person", "Agent", None)]
+        self.assertEqual(workspace.audit_rows(self.resolved, "Projects", rows, self.binding)["required"], [])
 
     def test_audit_rows_client_confidence_with_the_project_people(self):
         """A matter the client restricts goes to the project's people,
@@ -1022,7 +1041,7 @@ class TestTheWikisInTheBinding(CommandCase):
         verdict = checks.check_tool_call("mcp__%s__notion-create-pages" % PERSONAL, tool, {PERSONAL: binding}, PACKS, {})
         self.assertEqual(verdict.outcome, checks.DENY)
         self.assertIn("wiki-sources", verdict.checks)
-        tool["pages"][0]["content"] = "The tax return is filed in May.\n## Sources\n- https://example.org/tax-notice"
+        tool["pages"][0]["content"] = "The tax return is filed in May.\n## Sources\n- https://example.org/tax-notice\nWritten by: Agent"
         self.assertEqual(checks.check_tool_call("mcp__%s__notion-create-pages" % PERSONAL, tool, {PERSONAL: binding}, PACKS, {}).outcome, checks.ALLOW)
 
     def test_build_workspace_takes_the_wikis_to_record(self):
@@ -2031,14 +2050,14 @@ class TestGuardAgreesWithThePlans(unittest.TestCase):
     def test_catch_all_rows_and_pages(self):
         resolved = workspace.resolved_pack("company", self.company["modules"], PACKS)
         props = {"Name": "General", "Kind": "Standing", "Status": "Active", "date:Last reviewed:start": workspace.today(),
-                 "Access": [checks.group_value(COMPANY_GROUP)]}
+                 "Access": [checks.group_value(COMPANY_GROUP)], "Written by": "Agent"}
         ds = self.company["databases"]["Projects"]["data_source_id"]
         verdict = self.call("notion-create-pages", {"parent": {"data_source_id": ds}, "pages": [{"properties": props}]})
         self.assertEqual(verdict.outcome, "allow", verdict.reason)
         personal = personal_binding()
         pds = personal["databases"]["Dossiers"]["data_source_id"]
         verdict = checks.check_tool_call("mcp__%s__notion-create-pages" % PERSONAL, {"parent": {"data_source_id": pds}, "pages": [{"properties": {
-            "Name": "Administrative", "Kind": "Standing", "Status": "Active", "date:Last reviewed:start": workspace.today()}}]},
+            "Name": "Administrative", "Kind": "Standing", "Status": "Active", "date:Last reviewed:start": workspace.today(), "Written by": "Agent"}}]},
             bindings(self.company, personal), PACKS, {})
         self.assertEqual(verdict.outcome, "allow", verdict.reason)
         for title, content in ((workspace.README_TITLE, "Generated from GitHub; edit it there."), ("Example", "")):

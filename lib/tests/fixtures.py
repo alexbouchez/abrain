@@ -253,9 +253,9 @@ def contracted_row(row: dict) -> dict:
 
 
 def _memory_row(record, fields: dict, over: dict) -> dict:
-    """A Memory row: the record's links and plumbing without Author and Written by, which the
-    Memory database does not carry, a source, then the fields of its Type."""
-    row = {k: v for k, v in record().items() if k not in ("Author", "Written by")}
+    """A Memory row: the record's links and plumbing without Author, which the Memory database
+    does not ask for, a source, then the fields of its Type."""
+    row = {k: v for k, v in record().items() if k != "Author"}
     row["Evidence sources"] = [SOURCE]
     row.update(fields)
     row.update(over)
@@ -286,25 +286,25 @@ def decision(record=company_record, **over) -> dict:
 
 def project(**over) -> dict:
     row = {"Name": "Website redesign", "Kind": "Internal project", "Status": "Active", "Lead": [OWNER],
-           "date:Last reviewed:start": "2026-12-01", "Access": [COMPANY_GROUP]}
+           "date:Last reviewed:start": "2026-12-01", "Access": [COMPANY_GROUP], "Written by": "Agent"}
     row.update(over)
     return {k: v for k, v in row.items() if v is not None}
 
 
 def person(**over) -> dict:
     row = {"Name": "Jane Example (Example Corp)", "Relationship": "Client contact", "Status": "Active",
-           "Access": [COMPANY_GROUP], "Sensitive": "None"}
+           "Access": [COMPANY_GROUP], "Sensitive": "None", "Written by": "Agent"}
     row.update(over)
     return {k: v for k, v in row.items() if v is not None}
 
 
 def deal(**over) -> dict:
-    row = {"Name": "Example Corp, audit", "Stage": "Qualified", "Organization": [ORG]}
+    row = {"Name": "Example Corp, audit", "Stage": "Qualified", "Organization": [ORG], "Written by": "Agent"}
     row.update(over)
     return {k: v for k, v in row.items() if v is not None}
 
 
 def dossier(**over) -> dict:
-    row = {"Name": "Tax return 2027 (income 2026)", "Kind": "Tax year", "Status": "Active", "Parent dossier": [DOSSIER]}
+    row = {"Name": "Tax return 2027 (income 2026)", "Kind": "Tax year", "Status": "Active", "Parent dossier": [DOSSIER], "Written by": "Agent"}
     row.update(over)
     return {k: v for k, v in row.items() if v is not None}

@@ -24,10 +24,10 @@ RECORDS = {"Tasks", ARCHIVE, "Meetings", "Sources", "Content"}  # the record dat
 NEW = {"company": {"Decisions", "Facts & Beliefs", "Agent Memory", "Confidential register", "Générations"},
        "personal": {"Decisions", "Facts & Beliefs", "Agent Memory"}}
 HUBS = {"company": {"Projects", "People", "Organizations", "Deals", "Concepts"}, "personal": {"Dossiers", "People", "Organizations"}}
-COMPANY_COUNTS = {"databases": 17, "fields": 401, "relations": 126, "two_way_relations": 56, "inverse_properties": 54,
-                  "closed_selects": 81, "required_fields": 99, "rules": 24, "views": 81}
-PERSONAL_COUNTS = {"databases": 12, "fields": 256, "relations": 70, "two_way_relations": 26, "inverse_properties": 26,
-                   "closed_selects": 52, "required_fields": 59, "rules": 23, "views": 47}
+COMPANY_COUNTS = {"databases": 17, "fields": 408, "relations": 126, "two_way_relations": 56, "inverse_properties": 54,
+                  "closed_selects": 88, "required_fields": 92, "rules": 16, "views": 81}
+PERSONAL_COUNTS = {"databases": 12, "fields": 259, "relations": 70, "two_way_relations": 26, "inverse_properties": 26,
+                   "closed_selects": 55, "required_fields": 53, "rules": 15, "views": 47}
 SENSITIVE_VALUES = ["None", "HR and pay", "Health", "Personal data", "Money and legal", "Client confidence"]
 # GBrain's base pack link types at 555ccfb (src/core/schema-pack/base/gbrain-base-v2.yaml L425-L467) and its takes kinds (L50-L54).
 GBRAIN_LINK_TYPES = ["partner_of", "relates_to", "mentions", "discusses", "owes_to", "awaiting_reply_from", "founded", "works_at",
@@ -50,7 +50,7 @@ def resolved_with_structure(name, modules=None, as_declared=True):
     return workspace.resolved_pack(name, modules, PACKS, as_declared=as_declared)
 
 
-VERSIONS = {"company": "3.0.7", "personal": "3.0.8"}
+VERSIONS = {"company": "3.0.8", "personal": "3.0.9"}
 
 
 class TestBothPacks(unittest.TestCase):
@@ -68,6 +68,21 @@ class TestBothPacks(unittest.TestCase):
         """A change to a pack changes these numbers on purpose."""
         self.assertEqual(checks.pack_counts(PACKS["company"]), COMPANY_COUNTS)
         self.assertEqual(checks.pack_counts(PACKS["personal"]), PERSONAL_COUNTS)
+
+    def test_every_page_a_session_creates_says_who_wrote_it(self):
+        """Written by on every database but the agents' registry; never required, an empty one saying nothing. The same three
+        values everywhere, so that a person can mark any page theirs. The ones that gain it say since which pack, so the guard waits for the workspace to be built again."""
+        for name in PACKS:
+            for db in resolved(name)["databases"].values():
+                with self.subTest("%s, %s" % (name, db["name"])):
+                    spec = db["properties"].get("Written by")
+                    if db["kind"] == "registry":
+                        self.assertIsNone(spec)
+                        continue
+                    self.assertFalse(spec.get("required"))
+                    self.assertEqual(spec["values"], ["Person", "Agent", "Import"])
+                    gained = db["kind"] != "record" or db["name"] == "Confidential register"
+                    self.assertEqual(spec.get("since"), VERSIONS[name] if gained else None)
 
     def test_no_review_anywhere(self):
         """No record waits for a person's review: the only Review is the
@@ -562,10 +577,10 @@ class TestTheZonesAndTheBases(unittest.TestCase):
         self.assertEqual(pack["databases"]["Projects"]["properties"]["Products"]["to"], "Concepts")
 
     def test_the_confidential_register(self):
-        """One isolated base in Direction, HR & Legal, created empty: Title, Kind, Date, Access, Sensitive."""
+        """One isolated base in Direction, HR & Legal, created empty: Title, Kind, Date, Access, Sensitive, Written by (3.0.8)."""
         db = resolved_with_structure("company")["databases"]["Confidential register"]
         self.assertEqual((db["zone"], db["fate"], db["teamspace"]), ("confidential", "new", "Direction, HR & Legal"))
-        self.assertEqual(set(db["properties"]), {"Title", "Kind", "Date", "Access", "Sensitive"})
+        self.assertEqual(set(db["properties"]), {"Title", "Kind", "Date", "Access", "Sensitive", "Written by"})
         self.assertEqual(db["properties"]["Kind"]["values"], ["Meeting", "Fact", "Decision"])
 
     def test_the_kept_bases(self):

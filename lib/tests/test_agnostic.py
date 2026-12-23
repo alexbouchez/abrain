@@ -245,8 +245,11 @@ class TestWhatLoadsInEverySession(unittest.TestCase):
                         self.assertIn(prop["name"], writes)
         every = writes[writes.index("## Every write"):writes.index("## Reading an entity's timeline")]
         self.assertIn("**Every record row**", every)
-        for words in ("Author", "Written by", "`Person`", "`Agent`"):
+        for words in ("Author", "Written by `Agent`", "whether the repository's agent is registered or not", "`Written by: Agent`", "`Person` is a person's own mark",
+                      "A session never writes it"):
             self.assertIn(words, every)
+        self.assertNotIn("else `Person`", writes)
+        self.assertIn('"Source URL", "Written by"]', writes)  # the timeline query returns the mark
         ingest = (ROOT / "skills" / "ingest" / "SKILL.md").read_text(encoding="utf-8")
         self.assertIn("Read `${CLAUDE_PLUGIN_ROOT}/reference/writes.md` before the first write of the session, for Access, Sensitive, Author, Written by and Agent", ingest)
         meetings = (ROOT / "reference" / "meetings.md").read_text(encoding="utf-8")

@@ -434,6 +434,8 @@ class TestFirstBuildReplay(Replay):
         catch = self.resolved["catch_all"]
         catch_rows = [p for p, r in self.notion.rows.items() if r.get("database") == catch["database"] and r.get("title") == catch["row"]]
         self.assertEqual([checks.normalize_id(p) for p in catch_rows], [checks.normalize_id(settings["catch_all"]["page_id"])])
+        sent = [p["properties"] for t, a in self.calls if t == "notion-create-pages" for p in a["pages"] if catch["row"] in p["properties"].values()]
+        self.assertEqual([p.get("Written by") for p in sent], ["Agent"])
         for name in order:
             ds_id, entry = next((d, e) for d, e in self.notion.schemas.items() if e["name"] == name)
             self.assertEqual(settings["databases"][name]["data_source_id"], checks.normalize_id(ds_id), name)
@@ -882,6 +884,44 @@ class TestIcons(Replay):
         self.assertNotIn("difference", text)
         self.assertNotIn("the pack gives", text)
         self.assertNotIn("this plugin carries", text)
+
+
+    def test_the_update_path_from_3_0_8_adds_the_mark_and_touches_no_row(self):
+        """The entity databases gain Written by (personal pack 3.0.9): one ADD COLUMN each, with its three values, and the settings
+        page's version. No row changes; an entity page its person then marks Person passes the check and a build typed again."""
+        self.build(self.typed("build-workspace", self.build_args()))
+        self.connect()
+        gain = [n for n, db in self.resolved["databases"].items() if db["kind"] == "entity"]
+        for entry in self.notion.schemas.values():
+            entry["icon"] = self.resolved["databases"][entry["name"]]["icon"]  # the REST call's work
+            if entry["name"] in gain:
+                del entry["schema"]["Written by"]
+        settings_row = next(r for r in self.notion.rows.values() if r.get("title") == workspace.SETTINGS_TITLE)
+        settings_row["content"] = settings_row["content"].replace('"pack_version":"%s"' % self.resolved["version"], '"pack_version":"3.0.8"')
+        self.connect()
+        rows = lambda: {p: copy.deepcopy(r) for p, r in self.notion.rows.items() if r.get("title") != workspace.SETTINGS_TITLE}  # noqa: E731
+        before = rows()
+        self.calls = []
+        self.session_id = "replay-mark-" + os.urandom(4).hex()
+        self.build(self.typed("build-workspace", self.build_args()))
+        writes = [(tool, args) for tool, args in self.calls if tool.split(" ")[0] in WRITES]
+        self.assertEqual([a["statements"] for t, a in writes if t == "notion-update-data-source"],
+                         ["ADD COLUMN \"Written by\" SELECT('Person':default, 'Agent':default, 'Import':default)"] * len(gain))
+        self.assertEqual([(t, a.get("command")) for t, a in writes if t != "notion-update-data-source"], [("notion-update-page", "replace_content")])
+        for entry in self.notion.schemas.values():
+            self.assertEqual("Written by" in entry["schema"], entry["name"] != "Agents registry", entry["name"])
+        self.assertEqual(rows(), before)
+        catch = next(r for r in self.notion.rows.values() if r.get("title") == self.resolved["catch_all"]["row"])
+        catch["properties"]["Written by"] = "Person"  # by hand, in Notion
+        before = rows()
+        self.connect()
+        self.hand_steps()
+        _first, notes = self.check()
+        for word in ("difference", "missing a required field"):
+            self.assertNotIn(word, "\n".join(notes))
+        self.session_id = "replay-mark-" + os.urandom(4).hex()
+        self.build(self.typed("build-workspace", self.build_args()))
+        self.assertEqual(rows(), before)
 
 
 class TestTheUpdateFromAnEarlierPack(Replay):

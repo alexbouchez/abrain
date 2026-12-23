@@ -29,6 +29,8 @@ Reading and searching are never restricted.
 | A page with no parent | Name where it goes |
 | A required field is missing, or a row links to no entity | Fill it. The catch-all row takes what has no home |
 | A value that is not in a closed list, or a property the pack does not declare | Use a declared one |
+| A new row or entity page whose `Written by` is not `Agent` | Set `Agent`, also when the page reports your words. A registered agent names itself in `Agent` too. See [who wrote a page](workspace.md#who-wrote-a-page) |
+| Writing `Written by: Person`, or changing `Written by` on a page that exists | Leave it. `Person` is your own mark: you set it, or correct a wrong one, in Notion |
 
 A subagent writes with the skills its parent session loaded.
 
@@ -61,6 +63,8 @@ A subagent writes with the skills its parent session loaded.
 | Refused | Why |
 |---|---|
 | Creating or rewriting a page without a `Sources` section that links something | Lasting knowledge has to be checkable |
+| Creating or rewriting a page without the line `Written by: Agent` | It says who wrote the page, where a wiki page can say it |
+| An edit that removes, changes or adds a `Written by` line, or writes `Written by: Person` | The line may be yours |
 
 This covers the company's main wiki, the wikis recorded in the binding, and pages under an entity page.
 
@@ -125,6 +129,7 @@ Two writes are put to you, with the reason:
 - **Other AI tools**, and Claude Code sessions where the plugin is off.
 - **Notion's Custom Agents.** Claude can start one, and that agent then writes inside Notion with its own rights. The guard does not see it.
 - **Comments, attachments, folders, favourites, calendar events.** They do not change a page's text, so they pass.
+- **Who wrote a page outside this structure.** Claude is told to end it with the line `Written by: Agent`; nothing checks it.
 - **Whether a sentence is true.** It checks shape, sources and access. The [second look](how-it-works.md#the-second-look) compares the reply with what was read, and can miss things too.
 - **Who can really open a page.** It reads the `Access` property. Notion's sharing settings decide.
 

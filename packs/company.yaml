@@ -58,7 +58,7 @@
 
 api_version: abrain-pack-v1
 name: company
-version: 3.0.7
+version: 3.0.8
 description: What a company workspace holds - hubs (projects, people, organizations, deals, concepts) each read in thirty seconds from its properties and a compiled truth under 2 KB, with its wiki pages, decisions, facts and timeline as views; the back office of evidence (Timeline / Evidence, Facts & Beliefs, Decisions, Meetings, Sources) in a container page; the agents' Agent Memory and a Brain manual; the main wiki, a Delivery & Clients wiki and a private Direction, HR & Legal wiki; tasks; levels on every row.
 
 modules:
@@ -355,9 +355,9 @@ gbrain:
     slug: "a Notion page is addressed by its id, which a move keeps"
     tags: "a select of each database carries its classification; free tags would compete with it"
     ingested_at: "Notion's own Created time"
-    source_kind: "Written by (Person, Agent, Import) on a record, and Original path on an imported row"
+    source_kind: "Written by (Person, Agent, Import) on a record and an entity page, and Original path on an imported row"
     ingested_via: "as source_kind"
-    trust_tier: "Written by (Person, Agent, Import) on a record holds three of GBrain's six tiers (https://github.com/garrytan/gbrain/blob/555ccfb/docs/guides/memory-trust.md?plain=1#L14-L21); on a hub and a decision, Notion's page verification plays user_confirmed (a page feature, no property); on Meetings, Source plays tool_observed, or external_untrusted for a third party's transcript"
+    trust_tier: "Written by on a record and an entity page holds three of GBrain's six tiers: Agent is agent_written, also for a person's words a session reports (its source, Author, Decided by and Holder play user_said), Import imported, Person a person's own word (https://github.com/garrytan/gbrain/blob/555ccfb/docs/guides/memory-trust.md?plain=1#L14-L21); on a hub and a decision, Notion's page verification plays user_confirmed (a page feature, no property); on Meetings, Source plays tool_observed, or external_untrusted for a third party's transcript"
   edge_map:
     reference: "the engine's built-in map from a frontmatter key to an edge, applied under every pack, base-v2 included (https://github.com/garrytan/gbrain/blob/555ccfb/src/core/link-extraction.ts?plain=1#L1645-L1665, L2049-L2052); each key below names the property that plays its edge here, or why none does"
     company: "works_at (L1647): People.Works at"
@@ -410,15 +410,13 @@ record_properties:
   - {name: Level, type: formula, auto: true, values: ["private", "shared", "internal"], note: "computed from Access"}
   - {name: Sensitive, type: select, required: true, values: ["None", "HR and pay", "Health", "Personal data", "Money and legal", "Client confidence"], colors: {"None": default, "HR and pay": red, Health: red, "Personal data": red, "Money and legal": red, "Client confidence": red}, filled_by: [agent, person, import]}
   - {name: Author, type: people, required: true, filled_by: [agent, import], note: "on whose behalf it was written"}
-  - {name: Written by, type: select, required: true, values: ["Person", "Agent", "Import"], filled_by: [agent, import]}
-  - {name: Agent, type: relation, to: Agents registry, meaning: written_by_agent, filled_by: [agent], note: "provenance only, grants nothing; one-way"}
+  - {name: Written by, type: select, values: ["Person", "Agent", "Import"], filled_by: [agent, person, import], note: "Agent on every row a session writes, registered or not; Person is a person's own mark, but sessions wrote it before abrain 0.3.2, so on an older row it reads as Agent until a person corrects or confirms it; empty: nobody said"}
+  - {name: Agent, type: relation, to: Agents registry, meaning: written_by_agent, filled_by: [agent], note: "the session's row in the registry, when its repository has one; provenance only, grants nothing; one-way"}
   - {name: Original path, type: rich_text, filled_by: [import]}
   - {name: Folder, type: rich_text, filled_by: [import], note: "the sub-path of the old folder the record came from, used to group a view; filled by the import, never required, never guarded"}
 
-record_rules:
-  - {when: {Written by: ["Agent"]}, require: [Agent], why: "Written by Agent names its agent: set Agent to this repository's Agents registry row, or Written by to Person"}
-
 entity_properties:
+  - {name: Written by, type: select, values: ["Person", "Agent", "Import"], since: "3.0.8", filled_by: [agent, person, import], note: "Agent on every page a session creates; Person when a person marks the page theirs, no session ever wrote it here; empty: nobody said"}
   - {name: Access, type: people, filled_by: [person], note: "internal by default"}
   - {name: Original path, type: rich_text, filled_by: [import]}
 
@@ -740,7 +738,7 @@ databases:
       - {name: Owner, type: people, filled_by: [agent], hidden: true, carried: true, note: "a Decision only: the person who took it"}
       - {name: Scope, type: select, values: ["This question", "This entity", "The whole company"], filled_by: [agent], hidden: true, carried: true, note: "a Decision only: how far it holds; This question for an answer about one case, This entity for the person's firm decision about a named entity, the widest only on their words"}
       - {name: Author, type: people, filled_by: [agent, import], hidden: true, note: "on whose behalf it was written; not carried: append-only rows keep their provenance"}
-      - {name: Written by, type: select, values: ["Person", "Agent", "Import"], filled_by: [agent, import], hidden: true, note: "read by the governance cockpit, so not carried"}
+      - {name: Written by, type: select, values: ["Person", "Agent", "Import"], filled_by: [agent, person, import], hidden: true, note: "read by the governance cockpit, so not carried"}
       - {name: Original path, type: rich_text, filled_by: [import], hidden: true, carried: true}
       - {name: Folder, type: rich_text, filled_by: [import], hidden: true, carried: true}
       - {name: Old status, type: rich_text, filled_by: [import], hidden: true, carried: true}
@@ -823,7 +821,7 @@ databases:
       - {name: Confidential report, type: relation, to: Confidential register, meaning: sourced_from, filled_by: [import], since: "3.0.3", note: "one-way: a citation of a confidential report the import restored when the register's rows moved, read by those who may open it; a session never writes it, since an open row never points to the register (the guard refuses it): a new link lives on the register's side; a workspace that holds the register as three data sources (Meetings, Reports, Sources) points this one at the data source of its kind"}
       - {name: Confidential source, type: relation, to: Confidential register, meaning: sourced_from, filled_by: [import], since: "3.0.3", note: "one-way: a citation of a confidential source the import restored when the register's rows moved, read by those who may open it; a session never writes it, since an open row never points to the register (the guard refuses it): a new link lives on the register's side; a workspace that holds the register as three data sources (Meetings, Reports, Sources) points this one at the data source of its kind"}
       - {name: Author, type: people, filled_by: [agent, import], hidden: true, note: "on whose behalf it was written; a new decision's provenance, so not carried"}
-      - {name: Written by, type: select, values: ["Person", "Agent", "Import"], filled_by: [agent, import], hidden: true, note: "read by the governance cockpit, so not carried"}
+      - {name: Written by, type: select, values: ["Person", "Agent", "Import"], filled_by: [agent, person, import], hidden: true, note: "read by the governance cockpit, so not carried"}
       - {name: Original path, type: rich_text, filled_by: [import], hidden: true, carried: true}
       - {name: Folder, type: rich_text, filled_by: [import], hidden: true, carried: true}
     rules:
@@ -1064,7 +1062,7 @@ databases:
     properties:
       - {name: Observation, type: title, required: true, filled_by: [agent], note: "one observation, lesson or guardrail"}
       - {name: Scope, type: select, required: true, values: ["Global", "Agent", "Person", "Project"], filled_by: [agent]}
-      - {name: Agent, type: relation, to: Agents registry, limit: 1, meaning: memory_of, filled_by: [agent], note: "the agent it belongs to: the registry's row, one agent id; one-way. It is also the row's provenance (the common Agent): the record rule asks for it when Written by is Agent, so a Global row an agent writes names its agent and stays Global for every reader"}
+      - {name: Agent, type: relation, to: Agents registry, limit: 1, meaning: memory_of, filled_by: [agent], note: "the agent it belongs to: the registry's row, one agent id; one-way. It is also the row's provenance (the common Agent), so a Global row an agent writes names its agent and stays Global for every reader"}
       - {name: Person, type: people, filled_by: [agent], note: "the member it concerns, when Scope is Person"}
       - {name: Project, type: relation, to: Projects, limit: 1, meaning: about_project, filled_by: [agent], note: "the project it holds for, when Scope is Project; one-way"}
       - {name: Kind, type: select, required: true, values: ["Preference", "Lesson", "Episode", "Guardrail"], filled_by: [agent]}
@@ -1134,6 +1132,7 @@ databases:
       - {name: Rights, type: select, required: true, open: true, values: ["Ours", "Client permission", "Partner permission", "Third party", "Unknown"]}
       - {name: Rule, type: relation, to: wiki, meaning: governed_by, module: wiki, note: "to the wiki page that governs it"}
       - {name: Access, type: people, note: "internal"}
+      - {name: Written by, type: select, values: ["Person", "Agent", "Import"], since: "3.0.8", filled_by: [agent, person, import], note: "as on an entity page"}
     note: "Used in is the inverse of Content.Assets used"
     views:
       - {name: Kit, shows: "gallery, Status Charter, by Kind", type: gallery, dsl: 'FILTER "Status" = "Charter"; GROUP BY "Kind"'}
@@ -1150,12 +1149,13 @@ databases:
     title: Title
     teamspace: "Direction, HR & Legal"
     unlinked: true
-    without: [Level, Author, Written by, Agent, Original path, Folder]
+    without: [Level, Author, Agent, Original path, Folder]
     gbrain: {type: "none: GBrain keeps no register, it marks the page itself private or readable_by its readers; each row maps as a meeting, a timeline row or a source", fields: {title: Title, event_date: Date, readable_by: Access}, left_out: {aliases: "a register row has no other names", email: "a register row has no address", emails: "as email", status: "a register row is kept as written", subtype: "Kind (Meeting, Fact, Decision) says which kind of record it holds", visibility: "its teamspace is private: it carries no Level formula"}, links: "an open row never points to a register row: a link lives on the register's side", reference: "https://github.com/garrytan/gbrain/blob/555ccfb/skills/conventions/page-privacy.md?plain=1#L3-L12"}
     note: "one isolated base for sensitive meetings, facts and decisions, created empty; the records already marked Sensitive stay where they are until a person decides their place"
     properties:
       - {name: Title, type: title, required: true}
       - {name: Kind, type: select, required: true, values: ["Meeting", "Fact", "Decision"]}
       - {name: Date, type: date, required: true}
+      - {name: Written by, type: select, values: ["Person", "Agent", "Import"], since: "3.0.8", filled_by: [agent, person, import], note: "as on an entity page"}
     views:
       - {name: All, shows: "newest first", type: table, dsl: 'SORT BY "Date" DESC'}
