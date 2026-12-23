@@ -126,10 +126,10 @@ It runs when you type `/abrain:remember`, or when you say Notion is where to kee
 
 ## The second look
 
-After a turn that read or wrote Notion, the plugin runs a separate `claude -p` call on Sonnet. It has no tools. It receives the reply, the turn's writes, and what the session fetched or was told. It looks for:
+After a turn that read or wrote Notion, the plugin runs a separate `claude -p` call on Sonnet. It has no tools. It receives the reply, what the session wrote, fetched or was told, and the agents it launched: 100,000 characters at most, this turn first. It looks for:
 
 - dates, values and links that do not match what was read or said;
-- a doubt written as a fact in the timeline, a compiled truth or a wiki;
+- a doubt, outside a quotation, written as a fact in the timeline, a compiled truth or a wiki;
 - a page it read that still states an old value, and that the reply does not mention;
 - a claim about a page, a task or a date that was never read;
 - another client's reason offered as the reason here.

@@ -2,6 +2,33 @@
 
 A version of the plugin carries two packs, which have versions of their own. `/abrain:doctor` says whether a workspace was built with an older pack.
 
+## 0.3.1 (2026-12-23)
+
+Fixes drawn from real use. The packs do not change: nothing to rebuild in Notion.
+
+**The second look**
+
+- When it flags a point, Claude sends a short correction of that point instead of the whole answer again.
+- After two failures in a row it stops for 30 minutes in that session, instead of holding up each reply for almost two minutes. The session's log says more about why it failed.
+- In a long session it now sees what this turn read. Before, older writes could take all the room.
+- It no longer flags an agent that was launched, an answer another session sent, a doubt inside a quotation, or `Written by` set to `Person` where that is right.
+
+**The guard**
+
+- After it reads or edits an entity page, Claude is told how full the compiled truth is ("1,900 of 2,048 bytes"). A refusal says how many bytes to cut.
+- The compiled truth of an entity page too long to fetch whole can be rewritten.
+- The session that created an accepted decision may still fill its `Supersedes` or `Evidence`, while empty.
+- A page Claude has just created under a wiki page can take its status and confidence at once.
+- A refusal for a secret says where it is, without repeating it. A lower-case "pin" is no longer taken for a code; "PIN" still is.
+
+**Finding things**
+
+- No pointer line for your own page.
+- An offer or a tool named by one plain word, such as "Hosting", gets its pointer line only when the name stands inside a sentence. At the start of one, any word has a capital, and the line was often wrong.
+- The ids in the start-up text all have the form Notion's search accepts, and two examples that led Claude to a refused query are corrected.
+
+**After the update**, type `/abrain:doctor` once in each workspace, so that the pointer line knows which page is yours.
+
 ## 0.3.0 (2026-12-23)
 
 The first public version, under the MIT license. Packs: company 3.0.7, personal 3.0.8.

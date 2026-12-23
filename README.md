@@ -174,7 +174,7 @@ you type → pointer  → look up → answer  → ingest   → guard     → sec
 - **Look up.** Claude chooses how to search. abrain gives it the map and two search tools: one matches words, one matches meaning.
 - **Ingest.** A lasting change goes to the timeline first, then to decisions and facts, then to the compiled truth.
 - **Guard.** A hook checks each Notion write before it leaves your Mac.
-- **Second look.** After a turn that read or wrote Notion, a separate Claude call compares the reply with what was fetched. If something does not match, the reply goes back once.
+- **Second look.** After a turn that read or wrote Notion, a separate Claude call compares the reply with what was fetched. If something does not match, Claude is asked once to correct that point.
 
 The detail, with what is code and what is instruction: [docs/how-it-works.md](docs/how-it-works.md).
 

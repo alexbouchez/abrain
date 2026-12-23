@@ -12,4 +12,4 @@ description = "Samples the guard must refuse (TestSecretShapes), and the key of 
 condition = "AND"
 paths = ['''(^|/)lib/tests/test_checks\.py$''', '''(^|/)evals/fixture\.json$''']
 regexTarget = "line"
-regexes = ['''^\s*"(JWT|key assignment)": "''', '''"key": "src-partners-2025-12"''']
+regexes = ['''"(JWT|key assignment)": "''', '''"key": "src-partners-2025-12"''']
