@@ -49,7 +49,8 @@ COMMAND = "ABRAIN_VERIFY_COMMAND"   # the verifier's command line, for tests; el
 SENTINEL = "ABRAIN_VERIFYING"       # set in the verifier's environment: abrain's Stop hook does nothing there
 MODEL = "sonnet"                     # the verifier's model
 TIMEOUT = 110                        # seconds; the Stop hook's own timeout is above it (hooks/hooks.json)
-MATERIAL_LIMIT = 100000              # characters of material at most: the oldest reads are dropped first
+MATERIAL_LIMIT = 100000              # characters of material at most (``material`` says what enters first)
+REPLY_CAP = 40000                    # of which the reply, at most
 
 # The caps per result, in characters: a database's schema, a page, a query, a search.
 CAPS = {"schema": 500, "notion-fetch": 7000, "notion-query-data-sources": 5000, "notion-search": 3500, "notion-ai-search": 3500}
@@ -216,43 +217,62 @@ def _cap(text: Any, limit: int) -> str:
     return text if len(text) <= limit else text[:limit] + " [… cut at %d characters]" % limit
 
 
+def _shown(event: dict, turn: int) -> str:
+    """An event as the verifier reads it, cut."""
+    now = event["turn"] == turn
+    if event["kind"] == "prompt":
+        return "- %s%s" % ("(this turn) " if now else "", _cap(event["text"].strip(), 3000))
+    sent, head = json.dumps(event["input"], ensure_ascii=False), "[%s%s] " % ("this turn, " if now else "", event["tool"])
+    if event["kind"] == "write":
+        return "%s%s\nresult: %s" % (head, _cap(sent, 6000), _cap(event["result"], 300))
+    if event["kind"] == "other":
+        return "%s%s\n%s" % (head, sent[:200], _cap(event["result"], OTHER_CAP))
+    schema = event["tool"] == "notion-fetch" and "collection://" in sent
+    return "%s%s\n%s" % (head, sent[:400], _cap(event["result"], CAPS["schema"] if schema else CAPS.get(event["tool"], 3500)))
+
+
+# The material's sections, as shown: an event's kind, the heading, what stands for none.
+_SECTIONS = (("read", "WHAT IT READ IN NOTION (each tool result, in order%s):", "(nothing)"),
+             ("prompt", "THE PERSON'S REQUESTS (in order%s):", "(none)"),
+             ("other", "WHAT ITS OTHER TOOLS RETURNED (the start of each%s):", "(nothing)"),
+             ("write", "WHAT IT WROTE (each write call as sent%s):", "(nothing)"))
+_UNREAD = "Some of what it read in this turn is left out: a value you cannot find in this material is not an error.\n\n"
+
+
+def _framed(kept: Dict[str, List[str]], left: Dict[str, int], unread: bool, reply: str) -> str:
+    parts = ["%s\n%s\n\n" % (heading % ("; %d left out for length" % left[kind] if left.get(kind) else ""), "\n\n".join(kept.get(kind) or []) or none)
+             for kind, heading, none in _SECTIONS]
+    return "%s%sITS FINAL REPLY:\n%s\n\n" % (_UNREAD if unread else "", "".join(parts), _cap(reply.strip(), REPLY_CAP))
+
+
 def material(events: List[dict], reply: str) -> str:
-    """The verifier's material: the person's requests, the reads (capped), the writes as sent, the reply."""
+    """The verifier's material, never over ``MATERIAL_LIMIT``. It is filled in this order, the newest first, until the limit: the
+    reply and this turn's requests, this turn's writes, its reads, the other tools' results, the earlier writes, then the
+    earlier requests and reads. Each section says how many are left out."""
     turn = max([e["turn"] for e in events] or [0])
-    prompts = ["- %s%s" % ("(this turn) " if e["turn"] == turn else "", _cap(e["text"].strip(), 3000))
-               for e in events if e["kind"] == "prompt"][-30:]  # the person's last 30 messages, each cut at 3,000 characters
-    reads, writes, others = [], [], []
-    for e in events:
-        if e["kind"] == "other" and e["result"]:
-            others.append("[%s%s] %s\n%s" % ("this turn, " if e["turn"] == turn else "", e["tool"], json.dumps(e["input"], ensure_ascii=False)[:200],
-                                             _cap(e["result"], OTHER_CAP)))
-        if e["kind"] == "read":
-            limit = CAPS["schema"] if e["tool"] == "notion-fetch" and "collection://" in json.dumps(e["input"]) else CAPS.get(e["tool"], 3500)
-            reads.append("[%s%s] %s\n%s" % ("this turn, " if e["turn"] == turn else "", e["tool"], json.dumps(e["input"], ensure_ascii=False)[:400],
-                                             _cap(e["result"], limit)))
-        elif e["kind"] == "write":
-            writes.append("[%s%s] %s\nresult: %s" % ("this turn, " if e["turn"] == turn else "", e["tool"], _cap(json.dumps(e["input"], ensure_ascii=False), 6000),
-                                                    _cap(e["result"], 300)))
-    kept_others: List[str] = []
-    room_others = OTHER_LIMIT
-    for item in reversed(others):
-        if len(item) + 2 > room_others:
+    events = [e for e in events if e["kind"] != "other" or e["result"]]
+    rank = {("prompt", True): 0, ("write", True): 1, ("read", True): 2, ("other", True): 3, ("other", False): 3, ("write", False): 4}
+    order = sorted(reversed(range(len(events))), key=lambda i: rank.get((events[i]["kind"], events[i]["turn"] == turn), 5))
+    left: Dict[str, int] = {}
+    for event in events:
+        left[event["kind"]] = left.get(event["kind"], 0) + 1
+    room, room_others = MATERIAL_LIMIT - len(_framed({}, left, True, reply)), OTHER_LIMIT  # every note in place: the frame's longest
+    kept: Dict[int, str] = {}
+    for index in order:
+        text = _shown(events[index], turn)
+        size = len(text) + 2
+        if events[index]["kind"] == "other":
+            if size > room_others:
+                room_others = 0
+                continue
+            room_others -= size
+        if size > room:
             break
-        kept_others.insert(0, item)
-        room_others -= len(item) + 2
-    head = ("THE PERSON'S REQUESTS, in order:\n%s\n\nWHAT ITS OTHER TOOLS RETURNED (the start of each, newest kept):\n%s\n\n"
-            "WHAT IT WROTE (each write call as sent):\n%s\n\nITS FINAL REPLY:\n%s\n\n") % (
-        "\n".join(prompts) or "(none)", "\n\n".join(kept_others) or "(nothing)", "\n\n".join(writes) or "(nothing)", reply.strip())
-    room = MATERIAL_LIMIT - len(head)
-    kept: List[str] = []
-    for item in reversed(reads):  # the newest reads first, the oldest dropped when over the limit
-        if len(item) + 2 > room:
-            break
-        kept.insert(0, item)
-        room -= len(item) + 2
-    dropped = len(reads) - len(kept)
-    return "WHAT IT READ IN NOTION (each tool result, in order%s):\n%s\n\n%s" % (
-        ", the %d oldest left out for length" % dropped if dropped else "", "\n\n".join(kept) or "(nothing)", head)
+        room -= size
+        kept[index] = text
+        left[events[index]["kind"]] -= 1
+    unread = any(e["kind"] == "read" and e["turn"] == turn and i not in kept for i, e in enumerate(events))
+    return _framed({kind: [kept[i] for i in sorted(kept) if events[i]["kind"] == kind] for kind, _, _ in _SECTIONS}, left, unread, reply)
 
 
 def prompt_for(events: List[dict], reply: str) -> str:
