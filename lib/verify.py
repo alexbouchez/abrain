@@ -15,8 +15,9 @@ How it runs (``hooks/reply.py``, the Stop hook, https://code.claude.com/docs/en/
   the person's own sign-in kept: https://code.claude.com/docs/en/debug-your-config, « Test against a clean configuration »),
   with no tool and no MCP server, and ``ABRAIN_VERIFYING`` set so that abrain's own Stop hook never runs inside it;
 - a flag blocks the stop once (``{"decision": "block", "reason": ...}``, https://code.claude.com/docs/en/hooks#stop-decision-control);
-  a stop that a stop hook already continued (``stop_hook_active``) is never blocked again, and a wrong flag is answered by the previous
-  answer sent again as it was, so it costs a re-read, never a rewrite, and the last message still carries the whole answer;
+  a stop that a stop hook already continued (``stop_hook_active``) is never blocked again, and the fix is a short
+  correction that reads alone, since the person has the message already and may receive the last one alone; the whole message is
+  sent again only when it would mislead without the correction, and a wrong flag takes one line;
 - it fails open: a verifier that cannot run, times out or answers out of form blocks nothing, the person is told in one line, and
   the session's state folder keeps each outcome (``verify.jsonl``: skipped, passed, blocked, failed, a failure with what helps find
   its cause); after two failures in a row the look is skipped for 30 minutes in that session, since each may take ``TIMEOUT``.
@@ -97,11 +98,11 @@ BLOCK_REASON = (
     "abrain, verify before reporting: a second look at this turn's writes and last message, against what the session fetched or was "
     "told, flags: %s. Who acts: you, before this turn ends. The fix: for each flag, check it against what you fetched or were told. "
     "Repair only a real error: a row already written is corrected as ingest corrects it (a Timeline row, Action Correction, that "
-    "quotes and links it; the compiled truth or the wiki sentence rewritten), and a wrong sentence of the reply is said right by "
-    "writing the whole last message again. When a flag is wrong, send your previous answer again as it was, whole, changing nothing: "
-    "the last message carries the whole answer. A flag whose only evidence is that a fetch of a page below a wiki root lists no "
-    "such property is wrong by default: that fetch shows none of the page's properties, and a write the tool accepted is its own "
-    "confirmation; send your previous answer again")
+    "quotes and links it; the compiled truth or the wiki sentence rewritten), then end the turn with a short "
+    "correction that reads alone: the point, what is right, its link. Send the whole message again only when it would mislead without "
+    "that. When a flag is wrong, one line that reads alone says the point stands, with its link. A flag whose only evidence is that a "
+    "fetch of a page below a wiki root lists no such property is wrong by default: that fetch shows none of the page's properties, and a write the tool accepted is its own "
+    "confirmation")
 
 
 def _tool_short(name: str) -> Tuple[Optional[str], str]:

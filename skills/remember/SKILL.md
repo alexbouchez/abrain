@@ -35,4 +35,4 @@ Read `notion://docs/memory` once before the first save of the session, with `not
 
 7. **Forget** when the person asks: find every page that matches (search, then a query), delete a page that is entirely about it, remove only that information from any other, and do the same on the About page; verify before saying it is done. Nothing is deleted on the agent's own judgement.
 
-The memory is saved when the last message of the turn gives its title as a Notion link, its Type, and whether it was created or updated. If a save or its background task failed, that message says so; the search index can lag behind a new page, so the page is fetched to verify. That message carries the whole result: it never points to an earlier message.
+The memory is saved when the last message of the turn gives its title as a Notion link, its Type, and whether it was created or updated. If a save or its background task failed, that message says so; the search index can lag behind a new page, so the page is fetched to verify. That message carries the whole result: it never points to an earlier message; a correction after it holds only its point.

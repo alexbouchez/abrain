@@ -132,7 +132,7 @@ After a turn that read or wrote Notion, the plugin runs a separate `claude -p` c
 - a claim about a page, a task or a date that was never read;
 - another client's reason offered as the reason here.
 
-If it finds something, the reply goes back to Claude once, with the finding. If the finding is wrong, Claude is told to send its answer again as it was. If the check cannot run, or takes more than 110 seconds, the reply goes through with a one-line note. After two failures in a row, it is not tried again for 30 minutes in that session.
+If it finds something, the reply goes back to Claude once, with the finding. Claude is told to send a short correction of that point, and the whole answer again only when it would mislead without it. If the finding is wrong, one line says the point stands. If the check cannot run, or takes more than 110 seconds, the reply goes through with a one-line note. After two failures in a row, it is not tried again for 30 minutes in that session.
 
 `ABRAIN_VERIFY=off` turns it off. See [the switches](troubleshooting.md#switches).
 

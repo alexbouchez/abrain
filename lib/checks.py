@@ -3466,8 +3466,9 @@ _ADDRESS = re.compile(r"https?://[^\s)\]>\"']+")
 
 COUNT_REASON = ("the last message states « %s » but lists %s. A number of rows is stated only with those rows listed: the count is "
                 "of the links to that database's rows in the line that states it and the list it heads, since a number beside "
-                "another list misstates the brain. Who acts: you, before this turn ends. The fix: write the whole last message "
-                "again, as it is read alone: the number equal to the rows listed, each with its link, or no number")
+                "another list misstates the brain. Who acts: you, before this turn ends. The fix: a short correction that reads "
+                "alone: the number equal to the rows listed, each with its link, or no number. Send the whole message again only when it "
+                "would mislead without that")
 
 
 def _block(lines: List[str], at: int) -> List[str]:

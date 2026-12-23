@@ -1868,7 +1868,7 @@ class TestVerifyBeforeReporting(HookCase):
     """The Stop hook's second look. On a turn that wrote to the brain or read it, one verifier call (here a
     stand-in set by ABRAIN_VERIFY_COMMAND, in place of claude -p in safe mode) checks the turn's writes and last message against what
     the session fetched or was told, with its checklist; a flag blocks the stop once, its fix asking to repair only a real
-    error and to send the previous answer again, whole, for a wrong flag; a second stop is never blocked; a verifier that cannot run blocks
+    error, by a short correction, and to say in one line that the point stands for a wrong flag; a second stop is never blocked; a verifier that cannot run blocks
     nothing."""
 
     REQUEST = "J'ai un point avec Ines Marlow le 10 décembre 2026 : prépare-moi les dernières décisions."
@@ -1933,9 +1933,11 @@ class TestVerifyBeforeReporting(HookCase):
         self.assertEqual(out["decision"], "block")
         for words in ("abrain, verify before reporting", "(iv) the reply says « Le 12 mars »", "Repair proposed: say « le 17 mars 2026 »",
                       "Who acts: you, before this turn ends", "Repair only a real error",
-                      "When a flag is wrong, send your previous answer again as it was, whole, changing nothing",
-                      "the last message carries the whole answer"):
+                      "end the turn with a short correction that reads alone: the point, what is right, its link",
+                      "Send the whole message again only when it would mislead without that",
+                      "When a flag is wrong, one line that reads alone says the point stands, with its link"):
             self.assertIn(words, out["reason"])
+        self.assertNotIn("previous answer", out["reason"])
         prompt = self.prompts.read_text(encoding="utf-8")
         for words in (verify_module().CHECKLIST, self.REQUEST, "Date: 2026-03-17", reply, "ITS FINAL REPLY", "WHAT IT READ IN NOTION"):
             self.assertIn(words, prompt)
@@ -2005,7 +2007,7 @@ class TestVerifyBeforeReporting(HookCase):
     def test_retiring_a_page_is_no_stale_page_and_a_missing_property_flag_is_wrong_by_default(self):
         """Item (iii) leaves out the page being retired (a flag there makes a session edit the retired
         page); the verifier is told a fetch of a page below a wiki root shows no wiki properties; and a flag whose only evidence is
-        « the fetch shows no X » is answered by the previous answer, sent again."""
+        « the fetch shows no X » is wrong by default."""
         verify = verify_module()
         self.assertIn("except the page being retired or one the request says to leave as it is", verify.CHECKLIST)
         self.write_transcript(self.read_decisions())
@@ -2015,7 +2017,7 @@ class TestVerifyBeforeReporting(HookCase):
         self.assertIn("A fetch of a page below a wiki root shows none of its wiki properties", prompt)
         self.assertIn("except the page being retired", prompt)
         for words in ("A flag whose only evidence is that a fetch of a page below a wiki root lists no such property is wrong by default",
-                      "a write the tool accepted is its own confirmation; send your previous answer again"):
+                      "a write the tool accepted is its own confirmation"):
             self.assertIn(words, out["reason"])
 
     def test_a_count_and_a_flag_make_one_block(self):
@@ -2028,6 +2030,8 @@ class TestVerifyBeforeReporting(HookCase):
         out = self.stop(reply)
         self.assertIn("« 3 decisions »", out["reason"])
         self.assertIn("abrain, verify before reporting", out["reason"])
+        self.assertEqual(out["reason"].count("a short correction that reads alone"), 2)  # the two ask for the same thing
+        self.assertNotIn("write the whole last message again", out["reason"])
 
     def test_the_default_verifier_is_claude_in_safe_mode_with_no_tool(self):
         verify = verify_module()

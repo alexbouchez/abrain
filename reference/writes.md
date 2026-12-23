@@ -50,4 +50,4 @@ Only this tool takes `data`; `notion-create-pages`, `notion-update-page` and the
 
 ## The end of a write
 
-The write is complete when the last message of the turn lists each row or page written: its title as a Notion link, its database and, in a company workspace, its level. That message carries the whole result: a reader may receive it alone, so it never points to an earlier message.
+The write is complete when the last message of the turn lists each row or page written: its title as a Notion link, its database and, in a company workspace, its level. That message carries the whole result: a reader may receive it alone, so it never points to an earlier message. A correction sent after it is read alone too, and holds only its point: what was wrong, what is right, its link.

@@ -2555,7 +2555,7 @@ class TestAStatedCountListsItsItems(Base):
         self.assertEqual(len(found), 1)
         self.assertIn("« 4 décisions »", found[0])
         self.assertIn("lists 3 rows of Decisions", found[0])
-        for words in ("Who acts", "write the whole last message again", "each with its link, or no number"):
+        for words in ("Who acts", "a short correction that reads alone", "each with its link, or no number"):
             self.assertIn(words, found[0])
         self.assertEqual(checks.count_mismatches(self.brief(3, 3), self.database_of), [])
 
