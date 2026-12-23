@@ -164,10 +164,10 @@ Every database, wiki and access level: [docs/workspace.md](docs/workspace.md).
 ## The loop
 
 ```text
-  you type  →  pointer     →  look up      →  answer      →  ingest       →  guard        →  second look
-               (this name     (the page,      (with its      (what          (each write     (the reply,
-               has a page)    then its        links)         changed)       is checked)     checked once)
-                              evidence)
+you type → pointer  → look up → answer  → ingest   → guard     → second look
+           (it has    (page,    (with     (what      (each       (the reply,
+           a page)    then      links)    changed)   write is    checked
+                      proof)                         checked)    once)
 ```
 
 - **Pointer.** When your message names a known entity, a local hook adds one line with its link. No call to Notion.
