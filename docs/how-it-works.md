@@ -39,7 +39,9 @@
 Tidewater booking site is an entity page in Projects: https://app.notion.com/p/<32 hex> (aliases: booking site).
 ```
 
-It reads a local list, so it makes no call to Notion. It adds three lines at most, and points to each entity once per session. Sensitive rows are left out of the list.
+It reads a local list, so it makes no call to Notion. It adds three lines at most, and points to each entity once per session. Sensitive rows are left out of the list. Your own page in People gets no line either: a message that names you is not asking who you are.
+
+An offer or a tool may be named by one plain word, such as "Hosting" or "Figma". That name counts only inside a sentence, written with its capital: "open it in Figma" gives a line. "Hosting is down" gives none, because any word takes a capital there. The same holds at the start of a line, a list item or a quotation, and after a colon.
 
 **3. Claude looks things up**, with Notion's tools and the plugin's search.
 

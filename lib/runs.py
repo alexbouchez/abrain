@@ -465,7 +465,7 @@ def _reflex():
 
 def _reflex_specs(binding: dict, resolved: dict) -> List[dict]:
     """The table's reading of each entity database the binding holds: its title, its Aliases and, where
-    the pack declares it there, its Sensitive property and the value that means none."""
+    the pack declares it there, its Sensitive property and the value that means none, and People's Notion account."""
     sensitive = (resolved.get("levels") or {}).get("sensitive") or {}
     specs = []
     for name in workspace.build_order(resolved):
@@ -480,7 +480,8 @@ def _reflex_specs(binding: dict, resolved: dict) -> List[dict]:
 
         aliases = ((db.get("gbrain") or {}).get("fields") or {}).get("aliases") or "Aliases"
         specs.append({"database": name, "data_source_id": ds, "title": db.get("title") or "Name", "aliases": has(aliases),
-                      "sensitive": has(sensitive.get("property")), "none": sensitive.get("none") or "None"})
+                      "sensitive": has(sensitive.get("property")), "none": sensitive.get("none") or "None",
+                      "account": has("Notion user")})
     return specs
 
 
@@ -518,7 +519,8 @@ def _reflex_page(command: str, env: Optional[dict], connection: str, binding: di
     kept = data.get("query") is None or session.sql_keeps_columns(data.get("query"))
     catch_all = ((binding.get("catch_all") or {}).get("page_id"),)
     root = session.state_root(env)
-    found = reflex.record(root, connection, spec, rows, tool_input, skip_ids=[c for c in catch_all if c], columns_kept=kept, has_more=has_more)
+    found = reflex.record(root, connection, spec, rows, tool_input, skip_ids=[c for c in catch_all if c], columns_kept=kept, has_more=has_more,
+                          me={"id": binding.get("bound_user_id"), "name": binding.get("bound_user_name")})
     text = "abrain %s, %s, the alias table, %s" % (command, connection, reflex.note(spec, found))
     specs = _reflex_specs(binding, resolved)
     done, stopped, total = reflex.status(root, connection, specs)

@@ -42,6 +42,8 @@ Start with `/abrain:doctor`. It compares this Mac, this repository and the live 
 | "name the workspace" | Several workspaces are connected, and the search has to say which. Claude normally does this on its own |
 | Claude does not find a page you know exists | Search returns ranked excerpts, not everything. Give it the link, and add the name people use to the page's `Aliases` |
 | No pointer line for a new entity | The local list is refreshed by `/abrain:connect` and `/abrain:doctor` |
+| No pointer line for an offer or a tool | A name of one plain word counts only inside a sentence, with its capital: "open it in Figma", not "Figma is down". Add an alias of several words to its page, then run `/abrain:doctor` |
+| A pointer line to your own page | Run `/abrain:doctor` once. It finds your page by its `Notion user`, or by your Notion name when that is empty |
 
 ## Writing
 

@@ -20,6 +20,11 @@ brain holds an entity page and where; it orders nothing, and a session may ignor
   the result carries that property and its value is the pack's ``none``: an empty value, a result
   without the column, or an SQL query that may rename its columns keeps nothing (GBrain's push path
   is world-only). The catch-all row is left out too: its one-word name fires at sentence starts.
+- **The person writing** has their page marked in the table (``self``: their Notion account on it, or their name on a page that
+  names no account): a prompt that names it speaks of them, not of an entity to look up. It gets no pointer.
+- **A Concepts name that is one plain word** (``_common_word``: no digit, no capital after its first letter) matches only where its
+  capital is its own: « open it in Figma », not « Hosting is down », where the word opens the sentence, a line, a list item or a
+  quotation (``_opens``). In lower case it never matches. No list of words, and each other alias of the row follows its own form.
 - **The pointer** (``pointers``, called by ``hooks/prompt.py`` on ``UserPromptSubmit``). The prompt
   is matched against the table with GBrain's rules: a multi-word name or alias whatever its case, a
   single word only as written; whole words; the longest name first where two overlap. One line of
@@ -56,6 +61,7 @@ ALIAS_ROOM = 30      # characters of an alias shown
 ALIASES_SHOWN = 4
 CONNECTION_ROOM = 30  # characters of a connection's name, named when two connections have a table
 PAGES_SHOWN = 3      # pages named in the line of a name several pages hold
+CONCEPTS = "Concepts"  # offers, tools, terms: the database whose names may be common words
 MIN_TERM = 2         # a one-character alias names nothing
 MAX_WORDS = 8        # the longest name matched, in words
 PROMPT_ROOM = 100000  # characters of a prompt read
@@ -127,18 +133,19 @@ def _read(path: Path) -> Optional[dict]:
 # The table: built and refreshed by the commands' hook (lib/runs.py)
 
 def table_query(data_source_id: str, title: str, aliases: Optional[str] = None, sensitive: Optional[str] = None,
-                offset: int = 0, limit: int = PAGE) -> dict:
+                offset: int = 0, limit: int = PAGE, account: Optional[str] = None) -> dict:
     """The ``data`` of the notion-query-data-sources that reads one page of an entity database for
     the table: its address and the columns the table needs, in creation order (``url`` breaks ties),
     so that ``OFFSET`` pages through a stable list."""
     source = "collection://%s" % _dashed(data_source_id)
-    columns = ", ".join(["url"] + ['"%s"' % c for c in (title, aliases, sensitive) if c])
+    columns = ", ".join(["url"] + ['"%s"' % c for c in (title, aliases, sensitive, account) if c])
     return {"mode": "sql", "data_source_urls": [source],
             "query": 'SELECT %s FROM "%s" ORDER BY createdTime ASC, url ASC LIMIT %d OFFSET %d' % (columns, source, limit, offset)}
 
 
 def spec_query(spec: dict, offset: int = 0) -> dict:
-    return table_query(spec["data_source_id"], spec["title"], spec.get("aliases"), spec.get("sensitive"), offset)
+    return table_query(spec["data_source_id"], spec["title"], spec.get("aliases"), spec.get("sensitive"), offset,
+                       account=spec.get("account"))
 
 
 def query_window(tool_input: Any) -> Tuple[int, int, str]:
@@ -189,12 +196,22 @@ def split_aliases(value: Any, name: str = "") -> List[str]:
     return out
 
 
+def _is_me(me: dict, page: dict, account: Any) -> bool:
+    accounts = [_hex(i) for i in _HEX.findall(json.dumps(account))] if account else []
+    if accounts:
+        return _hex(me.get("id")) in accounts
+    name = str(me.get("name") or "").strip().casefold()
+    return bool(name) and name in [n.casefold() for n in [page["name"]] + page["aliases"]]
+
+
 def record(root: Path, connection: str, spec: dict, rows: Sequence[Tuple[str, dict]], tool_input: Any,
-           skip_ids: Iterable[str] = (), columns_kept: bool = True, has_more: Optional[bool] = None) -> dict:
+           skip_ids: Iterable[str] = (), columns_kept: bool = True, has_more: Optional[bool] = None,
+           me: Optional[dict] = None) -> dict:
     """Record one page of an entity database's rows (``(page id, properties)``, as
     ``notionread.parse_rows`` reads them) into the table, and say what it held and what comes next.
     ``spec``: database, data_source_id, title, aliases, sensitive (None when the database declares
-    none), none. ``columns_kept``: False for an SQL query that may rename its columns."""
+    none), none, account (the property holding a person's Notion account, People only). ``columns_kept``: False for an SQL query
+    that may rename its columns. ``me``: the person writing, {"id", "name"}, whose page is marked."""
     offset, limit, mode = query_window(tool_input)
     path = table_file(root, connection, spec["database"])
     source = _hex(spec["data_source_id"])
@@ -226,6 +243,8 @@ def record(root: Path, connection: str, spec: dict, rows: Sequence[Tuple[str, di
                 found["left_out"] += 1
                 continue
         pages[page_id] = {"name": name, "aliases": split_aliases(props.get(spec["aliases"]), name) if spec.get("aliases") else []}
+        if spec.get("account") and me and _is_me(me, pages[page_id], props.get(spec["account"])):
+            pages[page_id]["self"] = True
         found["kept"] += 1
     found["no_column"] = bool(sensitive) and not carried and found["left_out"] > 0 and not found["renamed"]
     previous = held if held and held.get("data_source_id") == source else {}
@@ -304,7 +323,7 @@ def load(root: Path) -> List[dict]:
                 continue
             aliases = page.get("aliases") if isinstance(page.get("aliases"), list) else []
             entries.append({"id": page_id, "name": str(page["name"]), "aliases": [str(a) for a in aliases],
-                            "database": str(data.get("database") or path.stem), "connection": str(data.get("connection") or path.parent.name)})
+                            "self": page.get("self") is True, "database": str(data.get("database") or path.stem), "connection": str(data.get("connection") or path.parent.name)})
     return entries
 
 
@@ -331,24 +350,56 @@ def _term(text: str) -> Tuple[str, int]:
     return text[tokens[0].start():tokens[-1].end()], len(tokens)
 
 
+def _common_word(term: str) -> bool:
+    """One word, no digit, no capital after its first letter (« Hosting »; not « SEO », « WhatsApp » or « Managed hosting »). A
+    script without capitals does not tell, so its words are kept."""
+    return " " not in term and not re.search(r"\d", term) and term[1:] == term[1:].lower() and term.lower() != term.upper()
+
+
+_BEFORE = 40  # characters read before a word to tell whether it opens a sentence
+_OPENING = re.compile(
+    r"(?:^(?:[\s>#*+•◦▪‣·|–—-]|\(?\w{1,3}[.)]|\[[ xX]?\])*"      # a line, a list item, a heading, a quoted line
+    r"|(?:[.!?][\"'»”)\]*_]*(?:\s*[»”])?\s|[…:]\s*)"              # after a sentence's end or a colon
+    r"|[«“„‹]\s*|(?<!\w)[\"'])"                                  # in an opening quote
+    r"[\s(\[*_~`]*$")
+
+
+def _opens(text: str, start: int) -> bool:
+    """Whether the word at ``start`` opens a sentence, a line, a list item or a quotation: its capital may be the place's."""
+    before = text[max(0, start - _BEFORE):start]
+    if "\n" in before:
+        before = before[before.rindex("\n") + 1:]
+    elif start > _BEFORE:
+        before = "x" + before  # cut inside a line
+    return bool(_OPENING.search(before))
+
+
 def match(prompt: str, entries: Sequence[dict]) -> List[Tuple[str, List[dict]]]:
     """[(the words of the prompt, the entity pages they name)], in the prompt's order, each set of
     pages once. A multi-word name or alias matches whatever its case, a single word only as written
-    (GBrain, ALIAS_CONVENTIONS L52-L53); whole words only; the longest name first."""
+    (GBrain, ALIAS_CONVENTIONS L52-L53); whole words only; the longest name first. The page of the person writing is named by
+    nothing; a Concepts row's plain word (``_common_word``) counts only where it does not open a sentence."""
     exact: Dict[str, Dict[str, dict]] = {}
     folded: Dict[str, Dict[str, dict]] = {}
+    inside = set()  # (term, page id) that match only where the word does not open a sentence
     longest = 0
     for item in entries:
+        if item.get("self"):
+            continue
         for raw in [item["name"]] + list(item.get("aliases") or []):
             term, words = _term(raw)
             if len(term) < MIN_TERM or words > MAX_WORDS:
                 continue
+            if item.get("database") == CONCEPTS and _common_word(term):
+                if term == term.lower():
+                    continue
+                inside.add((term, item["id"]))
             book, key = (folded, term.casefold()) if " " in term else (exact, term)
             book.setdefault(key, {})[item["id"]] = item
             longest = max(longest, words)
     if not longest:
         return []
-    text = _normal(str(prompt or "")[:PROMPT_ROOM])
+    text = "\n".join(_normal(l) for l in str(prompt or "")[:PROMPT_ROOM].splitlines())  # the lines kept: a word may open one
     tokens = list(_TOKEN.finditer(text))
     found: List[Tuple[str, List[dict]]] = []
     seen = set()
@@ -356,10 +407,12 @@ def match(prompt: str, entries: Sequence[dict]) -> List[Tuple[str, List[dict]]]:
     while i < len(tokens):
         hit = None
         for n in range(min(longest, len(tokens) - i), 0, -1):
-            span = text[tokens[i].start():tokens[i + n - 1].end()]
-            pages = folded.get(span.casefold()) if " " in span else exact.get(span)
+            span = _SPACE.sub(" ", text[tokens[i].start():tokens[i + n - 1].end()])
+            pages = list(((folded.get(span.casefold()) if " " in span else exact.get(span)) or {}).values())
+            if any((span, p["id"]) in inside for p in pages) and _opens(text, tokens[i].start()):
+                pages = [p for p in pages if (span, p["id"]) not in inside]
             if pages:
-                hit = (span, list(pages.values()), n)
+                hit = (span, pages, n)
                 break
         if not hit:
             i += 1

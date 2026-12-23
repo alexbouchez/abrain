@@ -157,6 +157,20 @@ class TestTheTable(ReflexCase):
                               sql_input(plain["data_source_id"], columns='url, "Name", "Aliases"'))
         self.assertEqual(found["kept"], 1)
 
+    def test_the_page_of_the_person_writing_is_marked(self):
+        """By their Notion account; by their name only on a page that names no account."""
+        s = dict(spec("People"), account="Notion user")
+        self.assertIn('"Notion user"', reflex.spec_query(s)["query"])
+        me, theirs = {"id": OWNER, "name": "Nadia Okoye"}, '["user://%s"]' % new_id("b1b1")
+        rows = [(new_id("0d01"), "Nadia", '["user://%s"]' % OWNER), (new_id("0d02"), "Nadia Okoye", None), (new_id("0d03"), "N. Okoye", None),
+                (new_id("0d04"), "Nadia Okoye (Tidewater)", theirs), (new_id("0d05"), "Nadia Okoye", theirs)]
+        reflex.record(self.root, COMPANY, s, rows_of([sql_row(i, name, "Nadia Okoye" if name == "N. Okoye" else None, **{"Notion user": user})
+                                                      for i, name, user in rows]), sql_input(s["data_source_id"]), me=me)
+        self.assertEqual({e["id"] for e in reflex.load(self.root) if e["self"]}, {hexid(i) for i, _, _ in rows[:3]})
+        self.assertEqual(len(reflex.table_pages(self.root, COMPANY)), 5)         # still a page setup and doctor know
+        reflex.record(self.root, COMPANY, s, rows_of([sql_row(rows[1][0], "Nadia Okoye")]), sql_input(s["data_source_id"]))
+        self.assertFalse(any(e["self"] for e in reflex.load(self.root)))         # nobody named: nobody marked
+
     def test_paging_by_offset_until_a_short_page(self):
         """People may hold more than 100 rows, and rows mode returns at most 100 with no cursor: the table
         pages in SQL mode with LIMIT and OFFSET, and stops on a short page, never on has_more."""
@@ -274,6 +288,55 @@ class TestMatching(unittest.TestCase):
 
     def test_a_one_character_alias_names_nothing(self):
         self.assertEqual(self.names("A question", [entry("Alpha Example", ["A"])]), [])
+
+    def test_a_concept_named_by_one_plain_word_matches_only_inside_a_sentence(self):
+        """« Hosting » opens a sentence with a capital that says nothing; inside one, its capital is the name's own."""
+        concepts = [entry(n, database="Concepts") for n in ("Figma", "Hosting", "Hébergement")]
+        for prompt, name in (("Open it in Figma", "Figma"), ("Ouvre-la dans Figma, puis exporte", "Figma"), ("What does our Hosting offer cost?", "Hosting"),
+                             ("Combien coûte l'Hébergement ?", "Hébergement"), ("le prix de l’Hébergement", "Hébergement"),
+                             ("the tool (Figma) is down", "Figma"), ("the file is in **Figma**", "Figma"), ("Signed on 3 July, Figma included", "Figma"),
+                             ("the « draft » Figma file", "Figma"), ('the "draft" Figma file', "Figma"), ("our plan - Hosting included", "Hosting"),
+                             ("Figma is down: open Figma again", "Figma"), ("Hébergement signé.\nRelis l'offre Hébergement", "Hébergement")):
+            with self.subTest(prompt):
+                self.assertEqual(self.names(prompt, concepts), [(name, [name])])
+        for prompt in ("Hosting is down", "  Hébergement à renouveler", "It is signed. Hosting is next", "C'est signé ! Hébergement ensuite",
+                       "Signed? Hosting too", "Bon… Hébergement ensuite", "He said « stop. » Hosting is next", "Objet : Hébergement du site", "Subject: Hosting",
+                       "« Hébergement compris », dit le devis", "le devis dit « Hébergement compris »", 'the quote says "Hosting included"',
+                       "the quote says “Hosting included”", "the quote says 'Hosting included'", "To do\n- Hosting", "À faire :\n  • Hébergement", "To do\n* Hosting\n1. Hosting\n2) Hosting",
+                       "To do\n- [ ] Hosting", "# Hosting", "> Hosting", "**Hosting** is down", "(Hosting is down)", "Signed\nHosting next", "Signed\r\nHosting next",
+                       "the hosting is down", "ouvre figma"):
+            with self.subTest(prompt):
+                self.assertEqual(self.names(prompt, concepts), [])
+
+    def test_the_rule_is_for_plain_words_of_concepts_alone(self):
+        for name in ("SEO", "WhatsApp", "GA4", "Managed hosting"):
+            with self.subTest(name):
+                self.assertEqual(self.names("%s is due" % name, [entry(name, database="Concepts")]), [(name, [name])])
+        self.assertEqual(self.names("the hosting, and Hosting", [entry("hosting", database="Concepts")]), [])     # all lower case: never
+        self.assertEqual(self.names("Hosting is due", [entry("Hosting", database="Projects")]), [("Hosting", ["Hosting"])])
+        both = [entry("Hosting", database="Concepts"), entry("Hosting", database="Projects")]
+        self.assertEqual([len(pages) for _, pages in reflex.match("Hosting is due", both)], [1])
+        self.assertEqual([len(pages) for _, pages in reflex.match("the Hosting is due", both)], [2])
+
+    def test_each_name_of_a_concept_follows_the_rule_on_its_own(self):
+        plan = entry("Hosting", ["Care plan", "CP", "Upkeep", "upkeep"], database="Concepts")
+        for prompt, span in (("care plan signed", "care plan"), ("CP signed", "CP"), ("the Upkeep of the site", "Upkeep"), ("the Hosting of the site", "Hosting")):
+            with self.subTest(prompt):
+                self.assertEqual(self.names(prompt, [plan]), [(span, ["Hosting"])])
+        for prompt in ("Upkeep of the site", "the upkeep of the site"):
+            with self.subTest(prompt):
+                self.assertEqual(self.names(prompt, [plan]), [])
+
+    def test_a_long_prompt_on_one_line_is_not_cut_into_an_opening(self):
+        prompt = "word " * 200 + "Figma"
+        self.assertEqual(self.names(prompt, [entry("Figma", database="Concepts")]), [("Figma", ["Figma"])])
+        for room in range(30, 60):  # wherever the text before the word is cut
+            self.assertEqual(len(self.names("a" * room + " - Figma", [entry("Figma", database="Concepts")])), 1)
+
+    def test_the_person_writing_gets_no_pointer(self):
+        me, other = dict(entry("Ada Example", ["Ada"], database="People"), self=True), entry("Ada Lovelock", ["Ada"], database="People")
+        self.assertEqual(self.names("Ada Example signs", [me]), [])
+        self.assertEqual(self.names("Ada signs", [me, other]), [("Ada", ["Ada Lovelock"])])
 
 
 # ---------------------------------------------------------------------------------------------
@@ -485,7 +548,7 @@ class TestConnectBuildsTheTable(CommandCase):
         state["rows"] = {
             self.marlow: {"data_source_id": orgs, "properties": {"Name": "Marlow Bakery", "Aliases": "Marlow's, MB", "Sensitive": "None"}},
             self.patient: {"data_source_id": orgs, "properties": {"Name": "A patient's clinic", "Aliases": "", "Sensitive": "Health"}},
-            self.ada: {"data_source_id": people, "properties": {"Name": "Ada Example", "Aliases": "Ada", "Sensitive": "None"}},
+            self.ada: {"data_source_id": people, "properties": {"Name": "Ada Example", "Aliases": "Ada", "Sensitive": "None", "Notion user": ["user://%s" % OWNER]}},
             self.site: {"data_source_id": projects, "properties": {"Name": "Website", "Aliases": "Site"}},
         }
         self.notion = fake_notion_mcp.Notion(state)
@@ -508,6 +571,8 @@ class TestConnectBuildsTheTable(CommandCase):
         table = {e["name"]: e for e in reflex.load(self.state_dir)}
         self.assertEqual(sorted(table), ["Ada Example", "Marlow Bakery", "Website"])
         self.assertEqual(table["Marlow Bakery"]["aliases"], ["Marlow's", "MB"])
+        self.assertEqual([n for n, e in table.items() if e["self"]], ["Ada Example"])  # the page of the person this binding signs in as
+        self.assertEqual([n for n, q in queries.items() if '"Notion user"' in q["query"]], ["People"])
         self.assertEqual(sorted(p.name for p in self.binding_dir.iterdir()), [COMPANY + ".json"])  # the table is not beside the binding files
 
     def test_paging_through_the_hook(self):
@@ -519,7 +584,7 @@ class TestConnectBuildsTheTable(CommandCase):
         self.assertIn("Next: notion-query-data-sources with data", note)
         self.assertIn("OFFSET 100", note)
         nxt = next_query(note)
-        self.assertEqual(nxt, reflex.table_query(hexid(ds), "Name", "Aliases", "Sensitive", offset=100))
+        self.assertEqual(nxt, reflex.table_query(hexid(ds), "Name", "Aliases", "Sensitive", offset=100, account="Notion user"))
         second = [sql_row(new_id("3c%02x" % i), "Person %03d" % (100 + i)) for i in range(11)]
         note = self.tool(COMPANY, "notion-query-data-sources", {"data": nxt}, json.dumps({"results": second, "has_more": False}))
         self.assertIn("People is complete: 111 entity page(s)", note)
