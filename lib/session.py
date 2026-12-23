@@ -688,6 +688,8 @@ def _store(session_id: str, connection: str, page_id: str, database: Optional[st
         entry["wiki"] = True
     if source == "create" or (same_row and old.get("created")):
         entry["created"] = True  # written by this session: kept through its later reads and updates
+    if same_row and not complete and old.get("unsure"):
+        entry["unsure"] = old["unsure"]
     if same_row and old.get("history"):
         entry.update(history=True, history_lines=old.get("history_lines"))
     # An entity page's compiled truth as its fetch read it, so that an edit inside the section is
@@ -895,11 +897,11 @@ def remember_write(session_id: str, connection: str, tool_input: dict, packs: Op
     if notionread.is_async_task(tool_input, tool_response):
         for name in written:
             props.pop(name, None)
-        old.update(properties=props, complete=False, source="update in the background", at=time.strftime("%Y-%m-%dT%H:%M:%S%z"))
+        old.update(properties=props, complete=False, source="update in the background", unsure=sorted(set(old.get("unsure") or []) | set(written)), at=time.strftime("%Y-%m-%dT%H:%M:%S%z"))
         _write_json(path, old)
         return False
     props.update(checks.stored_properties(written, title, kinds))
-    old.update(properties=props, source="update", at=time.strftime("%Y-%m-%dT%H:%M:%S%z"))
+    old.update(properties=props, source="update", unsure=[n for n in old.get("unsure") or [] if n not in written], at=time.strftime("%Y-%m-%dT%H:%M:%S%z"))
     _write_json(path, old)
     return True
 
@@ -1078,7 +1080,8 @@ def known_row(session_id: str, connection: str, page_id: Any, env: Optional[Dict
                 "wiki": bool(entry.get("wiki")), "history": bool(entry.get("history")), "history_lines": entry.get("history_lines"),
                 "unread": str(entry.get("unread") or "")}
     known = {"database": entry.get("database"), "properties": entry.get("properties") or {},
-             "complete": bool(entry.get("complete")), "deleted": bool(entry.get("deleted"))}
+             "complete": bool(entry.get("complete")), "deleted": bool(entry.get("deleted")),
+             "created": bool(entry.get("created")), "unsure": entry.get("unsure") or []}
     if isinstance(entry.get("compiled_truth"), str):
         known["compiled_truth"] = entry["compiled_truth"]
     return known

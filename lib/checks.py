@@ -2282,7 +2282,8 @@ def is_memory_archive(db: dict) -> bool:
 # - frozen: "always", or {property: [values]} (the present value that freezes the row); editable: what still changes on a
 #   frozen row (a mark of upkeep, its access); transitions: {property: {from: [to, ...]}} on a frozen row; pair: {value:
 #   relation}: a row set to that value needs its successor, the row whose relation names it (seen as the relation's inverse,
-#   in the write, in the row as read, or among the rows this session wrote); create_require, create_values, create_forbid:
+#   in the write, in the row as read, or among the rows this session wrote); fill: {value: relations} the session that created
+#   the row may still fill, when empty, while the freezing property holds that value; create_require, create_values, create_forbid:
 #   what a new row carries, takes, or never takes; source_urls: url properties that name a row's source, beside the pack's
 #   evidence relations and source line.
 
@@ -2312,10 +2313,12 @@ WRITE_RULES = {
     "Decisions": {
         "frozen": {"Status": ("Accepted", "Superseded", "Rejected")}, "editable": ("Status", "Access", "Sensitive"),
         "transitions": {"Status": {"Accepted": ("Superseded",)}}, "pair": {"Superseded": "Supersedes"},
+        "fill": {"Accepted": ("Supersedes", "Evidence")},
         "what": "a decision of the register, kept as written once Accepted",
         "scoped": True,  # a new row names its Scope and its Why
         "fix": ("a new decision supersedes it: a new row whose Supersedes names this one, created first; this one then goes "
-                "Accepted → Superseded, and nothing else of it changes"),
+                "Accepted → Superseded, and nothing else of it changes. The session that created it may still fill its Supersedes or "
+                "Evidence when empty"),
     },
     "Agent Memory": {
         "create_require": ("Scope", "Agent"), "create_values": {"Status": ("To validate",)},
@@ -2362,6 +2365,14 @@ def _frozen_state(rule: dict, state: Optional[dict], complete: bool) -> Optional
     return _first(state.get(prop)) in values
 
 
+def _fillable(rule: dict, state: Optional[dict], known: dict, name: str, value: Any) -> bool:
+    """Whether a frozen row still takes this value: a link its rule lets the session that created it fill, seen empty. A property
+    a background update wrote (``unsure``) may be filled by now, so it is not."""
+    present = _first((state or {}).get(next(iter(rule["frozen"])))) if isinstance(rule.get("frozen"), dict) else None
+    return (name in (rule.get("fill") or {}).get(str(present), ()) and bool(known.get("created")) and not _is_empty(value)
+            and _is_empty((state or {}).get(name)) and name not in (known.get("unsure") or ()))
+
+
 def _pair_seen(db: dict, pair: str, write: Dict[str, Any], state: Optional[dict], context: dict, page_id: Optional[str]) -> bool:
     inverse = (db["properties"].get(pair) or {}).get("inverse")
     for values in (write.get(inverse) if inverse else None, (state or {}).get(inverse) if inverse else None):
@@ -2374,7 +2385,8 @@ def _pair_seen(db: dict, pair: str, write: Dict[str, Any], state: Optional[dict]
 
 
 def _write_rule_findings(*, op: str, db: dict, write: Dict[str, Any], state: Optional[dict], complete: bool,
-                         tool_input: dict, context: dict, label: str, page_id: Optional[str] = None) -> List[Finding]:
+                         tool_input: dict, context: dict, label: str, page_id: Optional[str] = None,
+                         known: Optional[dict] = None) -> List[Finding]:
     rule = write_rule(db)
     if rule is None or context.get("run") == "import":
         return []
@@ -2402,7 +2414,8 @@ def _write_rule_findings(*, op: str, db: dict, write: Dict[str, Any], state: Opt
         if command in CONTENT_COMMANDS:
             findings.append(Finding(DENY, "write-rule", "%s is %s: its text is not rewritten. %s" % (label, rule["what"], _sentence(rule["fix"]))))
         links = {(props.get(pair) or {}).get("inverse") for pair in (rule.get("pair") or {}).values()}  # the successor's link
-        fixed = [p for p in write if p not in (rule.get("editable") or ()) and p not in links]
+        fixed = [p for p in write if p not in (rule.get("editable") or ()) and p not in links
+                 and not _fillable(rule, state, known or {}, p, write[p])]
         if fixed:
             findings.append(Finding(DENY, "write-rule", "%s is %s: %s %s not change. %s" % (
                 label, rule["what"], ", ".join(fixed), "does" if len(fixed) == 1 else "do", _sentence(rule["fix"]))))
@@ -3326,7 +3339,7 @@ def _update_page(connection: str, tool_input: dict, binding: dict, pack: dict, c
             findings.extend(_entity_page_findings(tool_input, label, pack))
             findings.extend(_compiled_truth_findings(tool_input, pack, known, label))
         findings.extend(_write_rule_findings(op="update", db=db, write=write, state=state, complete=complete, tool_input=tool_input,
-                                             context=context, label=label, page_id=page_id))
+                                             context=context, label=label, page_id=page_id, known=known))
         findings.extend(_row_findings(op="update", db=db, pack=pack, binding=binding, write=write, content=content,
                                       state=state, complete=complete, context=context, page_label=label))
         if db.get("source"):

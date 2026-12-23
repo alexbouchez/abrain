@@ -50,7 +50,7 @@ A subagent writes with the skills its parent session loaded.
 | A timeline row that says "maybe", "probably", "I think", "to verify" | A doubt belongs in Facts & Beliefs, as a hunch. English and French words are known. In the row's text, words between quotes are not checked; the title always is |
 | A second timeline row in one session for the same source and entity | One event, one row |
 | A decision without `Scope` or `Why` | Someone would read it as a rule for every case |
-| Rewriting an accepted decision | A new decision replaces it |
+| Rewriting an accepted decision. The session that created it may still fill its `Supersedes` or `Evidence`, while empty | A new decision replaces it |
 | Moving or deleting one of these rows, or restoring an old version of it | The record would change without a trace |
 | Marking a decision or a fact superseded before its replacement exists | The current value would be lost |
 | Any other change to an active fact, except retracting it or settling a bet | The old value stays readable |

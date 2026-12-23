@@ -1687,6 +1687,75 @@ class TestV3GuardThroughTheHooks(HookCase):
         self.assertEqual(self.guard(COMPANY, "notion-update-page", supersede), ("allow", ""))
 
 
+class TestADecisionJustWritten(HookCase):
+    """An Accepted decision is kept as written. The session that created it may fill its Supersedes or its Evidence when that
+    relation is empty: a link left out at the create is not a change of what was decided."""
+
+    fetch_row = TestV3GuardThroughTheHooks.fetch_row
+
+    def setUp(self):
+        super().setUp()
+        self.old, self.new, self.event = new_id("dec0"), new_id("dec1"), new_id("ee01")
+
+    def link(self, ident):
+        return ["https://app.notion.com/p/" + ident.replace("-", "")]
+
+    def row(self, **over):
+        row = {"Title": "Marlow Bakery's invoices go out on the first working day.", "Status": "Accepted", "Scope": "This entity",
+               "Why": "The person said so: « from January on ».", "Date": "2026-07-01", "Projects": [PROJECT], "Access": [OWNER], "Sensitive": "None",
+               "Author": [OWNER], "Written by": "Person"}
+        return dict(row, **over)
+
+    def create(self, ident, **over):
+        call = {"parent": {"data_source_id": self.company["databases"]["Decisions"]["data_source_id"]}, "pages": [{"properties": self.row(**over)}]}
+        self.assertEqual(self.guard(COMPANY, "notion-create-pages", call), ("allow", ""))
+        self.post(COMPANY, "notion-create-pages", call, as_mcp_content(json.dumps({"pages": [{"id": ident}]})))
+
+    def fill(self, ident, **properties):
+        return self.guard(COMPANY, "notion-update-page", self.update(COMPANY, ident, properties))
+
+    def written(self, ident, response=None, **properties):
+        self.post(COMPANY, "notion-update-page", self.update(COMPANY, ident, properties),
+                  as_mcp_content(json.dumps(response or {"page_id": ident})))
+
+    def test_its_empty_links_are_filled_then_the_earlier_one_is_superseded(self):
+        self.fetch_row(self.old, "Decisions", self.row(Title="Invoices go out at the end of the month."), "")
+        self.create(self.new)
+        self.assertEqual(self.fill(self.old, Status="Superseded")[0], "deny")
+        self.assertEqual(self.fill(self.new, Supersedes=self.link(self.old), Evidence=self.link(self.event)), ("allow", ""))
+        self.written(self.new, Supersedes=self.link(self.old))
+        self.assertEqual(self.fill(self.old, Status="Superseded"), ("allow", ""))
+        outcome, reason = self.fill(self.new, Supersedes=self.link(self.event))     # no longer empty: kept
+        self.assertEqual(outcome, "deny")
+        self.assertIn("Supersedes does not change", reason)
+        self.assertEqual(self.fill(self.new, Evidence=self.link(self.event)), ("allow", ""))
+
+    def test_nothing_else_of_it_changes(self):
+        self.create(self.new, Evidence=self.link(self.event))
+        for properties in ({"Title": "x"}, {"Why": "x"}, {"Scope": "This question"}, {"Evidence": self.link(self.old)}, {"Evidence": []},
+                           {"Supersedes": []}, {"Evidence meeting": self.link(self.old)}, {"Supersedes": self.link(self.old), "Why": "x"},
+                           {"Status": "Rejected"}):
+            with self.subTest(properties):
+                self.assertEqual(self.fill(self.new, **properties)[0], "deny")
+        text = {"page_id": self.new, "command": "insert_content", "content": "More."}
+        self.assertEqual(self.guard(COMPANY, "notion-update-page", text)[0], "deny")
+
+    def test_only_an_accepted_row_this_session_created_and_whose_links_it_knows(self):
+        self.fetch_row(self.old, "Decisions", self.row(), "")
+        outcome, reason = self.fill(self.old, Supersedes=self.link(self.event))     # read, not created
+        self.assertEqual(outcome, "deny")
+        self.assertIn("The session that created it may still fill its Supersedes or Evidence when empty", reason)
+        self.create(self.new)
+        task = {"object": "async_task", "id": "task_" + "0" * 32, "status": "queued"}
+        self.written(self.new, task, Supersedes=self.link(self.old))                # in the background: it may be filled by now
+        self.written(self.new, **{"Access": [OWNER]})
+        self.assertEqual(self.fill(self.new, Supersedes=self.link(self.event))[0], "deny")
+        self.fetch_row(self.new, "Decisions", self.row(), "")                        # its fetch shows it empty
+        self.assertEqual(self.fill(self.new, Supersedes=self.link(self.old)), ("allow", ""))
+        self.fetch_row(self.new, "Decisions", self.row(Status="Superseded"), "")
+        self.assertEqual(self.fill(self.new, Supersedes=self.link(self.old))[0], "deny")
+
+
 class TestOneTimelineRowThroughTheHooks(HookCase):
     """End to end: the observer marks the timeline rows the session created, the mark outlives the
     Compiled? tick and a later fetch of the row, and the guard refuses a second row citing the same source for the same entity,
