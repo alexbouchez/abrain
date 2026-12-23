@@ -1178,6 +1178,25 @@ class TestStartTexts(HookCase):
         statements = "\n".join(line for line in text.split("\n") if not line.startswith("  "))
         self.assertLessEqual(len(statements), starttext.LIMIT)
 
+    def test_every_data_source_address_is_printed_with_its_dashes(self):
+        """notion-query-data-sources refuses, in SQL mode, an address whose id has no dashes, and a binding holds either form."""
+        bare = lambda ident: ident.replace("-", "")  # noqa: E731
+        databases = {n: dict(d) for n, d in self.company["databases"].items()}
+        for name in ("Projects", "Decisions", "Timeline / Evidence"):
+            databases[name]["data_source_id"] = bare(databases[name]["data_source_id"])
+        delivery = new_id("d1d1")
+        binding = dict(self.company, databases=databases, wikis={"Delivery & Clients": {"page_id": new_id("d1d2"), "data_source_id": bare(delivery)}})
+        text = starttext.session_text({COMPANY: binding}, {}, self.AGENT, self.ENTITIES)
+        found = re.findall(r"collection://([^\s;]+)", text)
+        self.assertGreater(len(found), 5)
+        for ident in found:
+            self.assertRegex(ident, r"^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$")
+        self.assertIn("Projects collection://%s" % self.company["databases"]["Projects"]["data_source_id"], text)
+        self.assertIn("Delivery & Clients wiki collection://%s" % delivery, text)
+        for odd in ("not-an-id", bare(delivery) + "0"):  # no 32 hexadecimal digits: printed as it is
+            databases["Projects"]["data_source_id"] = odd
+            self.assertIn("Projects collection://%s;" % odd, starttext.read_map(binding, ["Projects"]))
+
     def test_the_agents_registry_row_for_agent_memory(self):
         """Agent Memory's Agent relation names the agent's registry row, so the read map gives it when the
         binding records it; a headless session gets it the same way, from the SessionStart hook."""

@@ -160,6 +160,15 @@ def _room(heads: List[tuple], budget: int) -> int:
     return max(budget - len("Workspaces:\n") - sum(len(h) + 1 for _c, h, _p in heads), 0)
 
 
+def _source(ident: object) -> str:
+    """A data source's address, its id with dashes whatever form the binding holds: notion-query-data-sources refuses the
+    other form in SQL mode. An id that is not 32 hexadecimal digits is printed as it is."""
+    raw = str(ident).replace("-", "")
+    if re.fullmatch(r"[0-9A-Fa-f]{32}", raw):
+        ident = "%s-%s-%s-%s-%s" % (raw[:8], raw[8:12], raw[12:16], raw[16:20], raw[20:])
+    return "collection://%s" % ident
+
+
 def read_map(binding: dict, entities: Optional[Iterable[str]] = None, agent_id: Optional[str] = None) -> str:
     """The ids a lookup needs in one workspace, on one line: the parent page, the wiki root,
     the Timeline / Evidence database (under whichever of ``ARCHIVE_NAMES`` the binding gives it)
@@ -187,17 +196,17 @@ def read_map(binding: dict, entities: Optional[Iterable[str]] = None, agent_id: 
         if not isinstance(entry, dict) or (wiki and entry.get("page_id") == wiki):
             continue
         if entry.get("data_source_id"):
-            parts.append("%s wiki collection://%s" % (name, entry["data_source_id"]))
+            parts.append("%s wiki %s" % (name, _source(entry["data_source_id"])))
         elif entry.get("page_id"):
             parts.append("%s wiki page %s (not a wiki yet)" % (name, entry["page_id"]))
     databases = binding.get("databases") or {}
     archive = next((databases[n] for n in ARCHIVE_NAMES if (databases.get(n) or {}).get("data_source_id")), None)
     if archive:
-        parts.append("%s collection://%s" % (ARCHIVE_LABEL, archive["data_source_id"]))
+        parts.append("%s %s" % (ARCHIVE_LABEL, _source(archive["data_source_id"])))
     for name in [n for n in (entities or []) if n not in checks.MEMORY_ARCHIVE_NAMES] + [b for b in READ_MAP_BASES if b not in (entities or [])]:
         source = (databases.get(name) or {}).get("data_source_id")
         if source:
-            parts.append("%s collection://%s" % (name, source))
+            parts.append("%s %s" % (name, _source(source)))
     row = ((binding.get("agents") or {}).get(agent_id or "") or {}).get("page_id") if agent_id else None
     if row:  # Agent Memory's Agent relation names this row: the agent's own rows are read by it
         parts.append("this repository's agent %s, its Agents registry row %s" % (agent_id, row))
