@@ -1,6 +1,7 @@
 """The brain-first lookup table, reference/lookup.md: GBrain's "which call for which lookup" mapped
 to the Notion tools and the v3 places. Information, never a restraint: statements of fact, no order, no sequence."""
 
+import json
 import re
 import sys
 import unittest
@@ -74,6 +75,77 @@ class TestTheLookupTable(unittest.TestCase):
         """How to find one's way efficiently is information; no order and no mandatory sequence."""
         for word in (r"\bmust\b", r"\balways\b", r"\bnever\b", r"\bMANDATORY\b", r"(?<!brain-)(?<!newest )\bfirst\b", r"\bthen ask\b", r"\bdo not\b", r"\bshould\b"):
             self.assertIsNone(re.search(word, self.text, re.IGNORECASE), word)
+
+    def test_sql_mode_is_not_offered_on_a_wiki(self):
+        """Notion answers « SQL queries are not supported for wiki databases »."""
+        for line in self.text.splitlines():
+            if "SQL mode" in line:
+                self.assertIn("not on a wiki: rows mode there", line)
+
+
+def misfits(value, schema, where="data"):
+    """What of value the JSON schema refuses, as "place: why"; the keywords the recorded schema uses, no others."""
+    if "anyOf" in schema:
+        tried = [misfits(value, option, where) for option in schema["anyOf"]]
+        return min(tried, key=len) if all(tried) else []
+    kinds = {"object": dict, "array": list, "string": str, "boolean": bool, "integer": int, "number": (int, float), "null": type(None)}
+    kind = schema.get("type")
+    if kind and (not isinstance(value, kinds[kind]) or (kind in ("integer", "number") and isinstance(value, bool))):
+        return ["%s: not %s" % (where, kind)]
+    out = []
+    if "enum" in schema and value not in schema["enum"]:
+        out.append("%s: %r is none of %s" % (where, value, schema["enum"]))
+    if isinstance(value, dict):
+        known = schema.get("properties") or {}
+        out += ["%s: %s missing" % (where, key) for key in schema.get("required") or [] if key not in value]
+        for key, item in value.items():
+            if key in known:
+                out += misfits(item, known[key], "%s.%s" % (where, key))
+            elif schema.get("additionalProperties") is False:
+                out.append("%s: %s unknown" % (where, key))
+    if isinstance(value, list):
+        if len(value) > schema.get("maxItems", len(value)):
+            out.append("%s: too long" % where)
+        for at, item in enumerate(value):
+            out += misfits(item, schema.get("items") or {}, "%s[%d]" % (where, at))
+    if kind == "integer" and not schema.get("minimum", value) <= value <= schema.get("maximum", value):
+        out.append("%s: out of bounds" % where)
+    return out
+
+
+class TestTheExamplesFitTheTool(unittest.TestCase):
+    """Each JSON example of reference/ is one a session copies into notion-query-data-sources: it fits the input schema the
+    hosted server lists (``query_data_sources_schema.json``), so that an example the tool refuses is caught here."""
+
+    SCHEMA = json.loads((Path(__file__).resolve().parent / "query_data_sources_schema.json").read_text(encoding="utf-8"))["inputSchema"]
+    DATA = {"mode": "rows", "data_source_url": "collection://x"}
+
+    def data_of(self, example):
+        """The tool's ``data`` an example stands for: whole, a filter, or one condition to add to a filter's group."""
+        if "mode" in example:
+            return example
+        if example.get("type") == "property":
+            example = {"type": "group", "operator": "and", "filters": [example]}
+        return dict(self.DATA, filter=example)
+
+    def test_each_example_is_accepted(self):
+        found = 0
+        for path in sorted((ROOT / "reference").glob("*.md")):
+            text = path.read_text(encoding="utf-8")
+            blocks = re.findall(r"```json\n(.*?)```", text, re.DOTALL)
+            inline = re.findall(r"`(\{\".*?\})`", re.sub(r"```.*?```", "", text, flags=re.DOTALL))
+            for example in blocks + inline:
+                found += 1
+                with self.subTest(file=path.name, example=example[:60]):
+                    self.assertEqual(misfits({"data": self.data_of(json.loads(example))}, self.SCHEMA), [])
+        self.assertGreaterEqual(found, 3)
+
+    def test_a_condition_alone_is_no_filter(self):
+        """The form Notion refuses: a filter is a group, even of one condition."""
+        condition = {"type": "property", "property": "Projects", "propertyType": "relation", "operator": "relation_contains",
+                     "value": {"type": "exact", "value": "https://app.notion.com/p/x"}}
+        self.assertTrue(misfits({"data": dict(self.DATA, filter=condition)}, self.SCHEMA))
+        self.assertEqual(misfits({"data": self.data_of(condition)}, self.SCHEMA), [])
 
 
 if __name__ == "__main__":

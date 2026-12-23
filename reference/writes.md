@@ -40,7 +40,8 @@ Timeline / Evidence is GBrain's timeline (the old Memory database, renamed in pl
 
 ```json
 {"mode": "rows", "data_source_url": "collection://[the Timeline / Evidence id]",
-    "filter": {"type": "property", "property": "[the entity's database: Projects, Organizations, People…]", "propertyType": "relation", "operator": "relation_contains", "value": {"type": "exact", "value": "[the entity's page address, as the fetch gave it]"}},
+    "filter": {"type": "group", "operator": "and", "filters": [
+        {"type": "property", "property": "[the entity's database: Projects, Organizations, People…]", "propertyType": "relation", "operator": "relation_contains", "value": {"type": "exact", "value": "[the entity's page address, as the fetch gave it]"}}]},
     "sort": [{"property": "Date", "direction": "descending"}],
     "filter_properties": ["Title", "Date", "Action", "Source URL"], "limit": 100}
 ```

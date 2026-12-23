@@ -1025,6 +1025,8 @@ class Notion:
             return json.dumps(dict({"results": results}, **envelope))
         rows = self._rows_of(_norm(data.get("data_source_url")))
         if data.get("filter"):
+            if data["filter"].get("type") != "group":  # as the tool's input schema has it: a condition alone is refused
+                raise _invalid("Invalid input: data.filter must be a group of filters.", "invalid_input")
             rows = [(p, r) for p, r in rows if self._holds(data["filter"], r)]
         limit = int(data.get("limit") or 50)
         return json.dumps({"results": [self._row_result(p, r, "rows") for p, r in rows[:limit]], "has_more": len(rows) > limit})

@@ -1,0 +1,283 @@
+{
+ "tool": "notion-query-data-sources",
+ "recorded": "2026-12-23",
+ "note": "The tool's input schema as Notion's hosted MCP server lists it, its descriptions left out.",
+ "inputSchema": {
+  "type": "object",
+  "required": [
+   "data"
+  ],
+  "properties": {
+   "workspace": {
+    "type": "string",
+    "minLength": 1
+   },
+   "data": {
+    "anyOf": [
+     {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+       "data_source_urls",
+       "query"
+      ],
+      "properties": {
+       "data_source_urls": {
+        "type": "array",
+        "maxItems": 10,
+        "items": {
+         "type": "string"
+        }
+       },
+       "mode": {
+        "type": "string",
+        "enum": [
+         "sql"
+        ]
+       },
+       "params": {
+        "type": "array",
+        "maxItems": 100,
+        "items": {
+         "anyOf": [
+          {
+           "type": "string"
+          },
+          {
+           "type": "number"
+          },
+          {
+           "type": "boolean"
+          },
+          {
+           "type": "null"
+          }
+         ]
+        }
+       },
+       "query": {
+        "type": "string"
+       }
+      }
+     },
+     {
+      "type": "object",
+      "additionalProperties": {},
+      "required": [
+       "mode",
+       "view_url"
+      ],
+      "properties": {
+       "archive_status": {
+        "type": "string",
+        "enum": [
+         "active",
+         "archived",
+         "all"
+        ]
+       },
+       "filter_properties": {
+        "anyOf": [
+         {
+          "type": "string",
+          "enum": [
+           "all",
+           "visible"
+          ]
+         },
+         {
+          "type": "array",
+          "maxItems": 100,
+          "items": {
+           "type": "string"
+          }
+         }
+        ]
+       },
+       "mode": {
+        "type": "string",
+        "enum": [
+         "view"
+        ]
+       },
+       "page_size": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 100
+       },
+       "start_cursor": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 200
+       },
+       "view_url": {
+        "type": "string"
+       }
+      }
+     },
+     {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+       "mode",
+       "data_source_url"
+      ],
+      "properties": {
+       "data_source_url": {
+        "type": "string"
+       },
+       "filter": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+         "type",
+         "operator",
+         "filters"
+        ],
+        "properties": {
+         "type": {
+          "type": "string",
+          "enum": [
+           "group"
+          ]
+         },
+         "operator": {
+          "type": "string",
+          "enum": [
+           "and",
+           "or"
+          ]
+         },
+         "filters": {
+          "type": "array",
+          "items": {
+           "type": "object",
+           "properties": {
+            "filters": {
+             "type": "array",
+             "items": {
+              "type": "object"
+             }
+            },
+            "operator": {
+             "type": "string",
+             "enum": [
+              "is_empty",
+              "is_not_empty",
+              "string_is",
+              "string_is_not",
+              "string_contains",
+              "string_does_not_contain",
+              "string_starts_with",
+              "string_ends_with",
+              "number_equals",
+              "number_does_not_equal",
+              "number_greater_than",
+              "number_less_than",
+              "number_greater_than_or_equal_to",
+              "number_less_than_or_equal_to",
+              "date_is",
+              "date_is_before",
+              "date_is_after",
+              "date_is_on_or_before",
+              "date_is_on_or_after",
+              "date_is_within",
+              "date_is_relative_to",
+              "enum_is",
+              "enum_is_not",
+              "enum_contains",
+              "enum_does_not_contain",
+              "checkbox_is",
+              "checkbox_is_not",
+              "relation_contains",
+              "relation_does_not_contain",
+              "status_is",
+              "status_is_not",
+              "person_contains",
+              "person_does_not_contain",
+              "verification_is",
+              "verification_is_not",
+              "any",
+              "none",
+              "every",
+              "and",
+              "or"
+             ]
+            },
+            "property": {
+             "type": "string"
+            },
+            "propertyType": {
+             "type": "string"
+            },
+            "resultFilter": {
+             "type": "object"
+            },
+            "type": {
+             "type": "string",
+             "enum": [
+              "property",
+              "group"
+             ]
+            },
+            "use_end": {
+             "type": "boolean"
+            },
+            "value": {}
+           }
+          }
+         }
+        }
+       },
+       "filter_properties": {
+        "type": "array",
+        "maxItems": 100,
+        "items": {
+         "type": "string"
+        }
+       },
+       "limit": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 100
+       },
+       "mode": {
+        "type": "string",
+        "enum": [
+         "rows"
+        ]
+       },
+       "sort": {
+        "type": "array",
+        "maxItems": 100,
+        "items": {
+         "type": "object",
+         "additionalProperties": false,
+         "required": [
+          "property",
+          "direction"
+         ],
+         "properties": {
+          "direction": {
+           "type": "string",
+           "enum": [
+            "ascending",
+            "descending"
+           ]
+          },
+          "property": {
+           "type": "string"
+          }
+         }
+        }
+       },
+       "start_cursor": {
+        "type": "string"
+       }
+      }
+     }
+    ]
+   }
+  }
+ }
+}

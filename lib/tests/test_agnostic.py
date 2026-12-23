@@ -218,7 +218,7 @@ class TestWhatLoadsInEverySession(unittest.TestCase):
             query = json.loads(re.sub(r"\[[^\]\"]*\]", "x", found[0]))
             self.assertNotIn("data", query, path.name)                       # no wrapper of its own
             self.assertEqual(query["mode"], "rows")
-            self.assertEqual(query["filter"]["operator"], "relation_contains")   # the entity, with no Status filter: a timeline is history
+            self.assertEqual(query["filter"]["filters"][0]["operator"], "relation_contains")   # the entity, with no Status filter: a timeline is history
             self.assertNotIn("Active", found[0])
             self.assertEqual(query["limit"], 100)
 
