@@ -33,7 +33,7 @@ body:
     attributes:
       label: Versions
       description: abrain (the Installed tab of /plugin), Claude Code (claude --version), macOS and python3 (python3 --version).
-      placeholder: abrain 0.3.1, Claude Code 2.1.357, macOS 27.3, Python 3.9.6
+      placeholder: abrain 0.3.2, Claude Code 2.1.357, macOS 27.3, Python 3.9.6
     validations:
       required: true
   - type: dropdown

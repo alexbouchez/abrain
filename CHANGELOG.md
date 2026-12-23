@@ -2,6 +2,31 @@
 
 A version of the plugin carries two packs, which have versions of their own. `/abrain:doctor` says whether a workspace was built with an older pack.
 
+## 0.3.2 (2026-12-24)
+
+Every page can say who made it, a person or an AI. Claude marks each page it creates, and reads such a page as a claim to check, not as your word. Packs: company 3.0.8, personal 3.0.9.
+
+**Who wrote a page**
+
+- Claude always writes `Written by: Agent`, also when it reports your words, and whether or not its repository is registered. Until now a session from an unregistered repository wrote `Person`. 0.3.1 called that right; it was not.
+- `Person` is your own mark: set it in Notion on a page you call yours. Claude never writes it, and never changes it.
+- Entity pages (projects, people, organizations, deals, concepts, dossiers), Brand Kit and the Confidential register gain the property, with the same three values: `Person`, `Agent`, `Import`. On a wiki page the mark is the last line of the text, such as `Written by: Agent`.
+- An empty mark says that nobody said. A page made since this version is then a person's, since Claude marks its own; an older one is unknown.
+- The guard refuses a new page without the mark, and any later change of it. A person can still correct it in Notion.
+
+**Reading**
+
+- The start-up text and the lookup table tell Claude how to read the mark: what an AI wrote is checked against its source and never proves itself; a page marked `Person`, or not marked, is not rewritten or contradicted silently.
+- One exception: on a row older than this version, Claude itself may have written `Person`. It reads such a row as `Agent` until you correct or confirm it. Nothing in the workspace records the day you updated, so Claude takes a row created before 24 December 2026 as older, and asks about a later one when it matters.
+
+**If your workspace already exists**
+
+1. Its admin types `/abrain:build-workspace` with the usual arguments. It adds the property to the databases that lack it, and changes no row. `/abrain:doctor` lists what is missing.
+2. Everyone updates the plugin, then types `/abrain:connect`. A machine still on 0.3.1 goes on writing `Person`.
+3. To correct the older rows: in each database that already had the property (among them Timeline / Evidence, Decisions, Facts & Beliefs, Agent Memory, Meetings, Sources, Tasks, Content), filter `Written by` = `Person`, select the rows Claude wrote, and set them to `Agent`. No session can do it. Leave the ones that are yours: Claude may still ask about them, since a confirmation leaves nothing on the row.
+
+Until then Claude leaves the property out where it does not exist. Existing pages stay as they are: an entity page or a wiki page made before this version has no mark until you give it one.
+
 ## 0.3.1 (2026-12-23)
 
 Fixes drawn from real use. The packs do not change: nothing to rebuild in Notion.
