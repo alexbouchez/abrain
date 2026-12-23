@@ -243,11 +243,86 @@ class TestGuardHook(HookCase):
         self.post(COMPANY, "notion-query-data-sources", query, as_mcp_content(json.dumps(rows)))
         self.assertEqual(self.guard(COMPANY, "notion-update-page", self.update(COMPANY, ROW, {"Access": [OWNER, COLLEAGUE]}))[0], "ask")
 
-    def test_a_create_outside_the_pack_keeps_nothing(self):
-        created = new_id("abce")
-        tool_input = {"parent": {"page_id": new_id("7777")}, "pages": [{"properties": {"title": "Notes"}}]}
-        self.post(COMPANY, "notion-create-pages", tool_input, as_mcp_content(json.dumps({"pages": [{"id": created}]})))
-        self.assertEqual(self.guard(COMPANY, "notion-update-page", self.update(COMPANY, created, {"Access": [OWNER, COLLEAGUE]}))[0], "deny")
+    def test_a_page_created_outside_the_databases_is_no_row(self):
+        """A page the session made under a page holds no row's properties: it is not sent back to a fetch. A create whose parent
+        address is a database's, or whose result names no page (a task, or ids that are not the list of pages), keeps nothing."""
+        made = lambda ident: as_mcp_content(json.dumps({"pages": [{"id": ident}]}))  # noqa: E731
+        under = lambda parent, **more: dict({"parent": {"page_id": parent}, "pages": [{"properties": {"title": "Notes"}}]}, **more)  # noqa: E731
+        values = lambda page: self.update(COMPANY, page, {"Status": "Active", "Confidence": "Confirmed"})  # noqa: E731
+        page = new_id("abce")
+        self.post(COMPANY, "notion-create-pages", under(new_id("7777")), made(page))
+        self.assertEqual(self.guard(COMPANY, "notion-update-page", values(page)), ("allow", ""))
+        for case, tool_input, response, ident in (
+                ("a database's address", under(self.company["databases"]["Facts & Beliefs"]["database_id"]), made, new_id("abc1")),
+                ("a database the binding does not list", {"parent": {"data_source_id": new_id("7776")}, "pages": [{"properties": {"Name": "x"}}]}, made, new_id("abc4")),
+                ("in the background", under(new_id("7778"), allow_async=True), made, new_id("abc2")),
+                ("not the list of pages", under(new_id("7779")), lambda i: as_mcp_content("See https://app.notion.com/p/%s" % i.replace("-", "")), new_id("abc3"))):
+            with self.subTest(case):
+                self.post(COMPANY, "notion-create-pages", tool_input, response(ident))
+                self.assertIsNone(session.known_row(self.session_id, COMPANY, ident, self.env()))
+                self.assertEqual(self.guard(COMPANY, "notion-update-page", values(ident))[0], "deny")
+
+    def test_a_page_under_a_wiki_page_whose_fetch_names_no_place(self):
+        """The fetch of a page at the top of a Notion wiki gives an empty ancestor path. The pages the session makes under it, and
+        under those, take their Status and Confidence with no fetch in between (reference/ingest-rows.md, « A wiki page »)."""
+        top = new_id("d1d5")
+        self.post(COMPANY, "notion-fetch", {"id": top}, as_mcp_content(page_envelope(top, "Marlow Bakery", "The root.")))
+        parent = top
+        for name in ("Billing", "Late invoices"):
+            create = {"parent": {"page_id": parent}, "pages": [{"properties": {"title": name}, "content": "Text.\n## Sources\n- https://example.org/x"}]}
+            self.assertEqual(self.guard(COMPANY, "notion-create-pages", create), ("allow", ""))
+            parent = new_id("abc5")
+            self.post(COMPANY, "notion-create-pages", create, as_mcp_content(json.dumps({"pages": [{"id": parent}]})))
+            self.assertEqual(self.guard(COMPANY, "notion-update-page", self.update(COMPANY, parent, {"Status": "Active", "Confidence": "Confirmed"})),
+                             ("allow", ""))
+        stranger = self.update(COMPANY, new_id("9a9a"), {"Status": "Active", "Confidence": "Confirmed"})
+        self.assertEqual(self.guard(COMPANY, "notion-update-page", stranger)[0], "deny")
+
+    def test_a_page_known_without_a_fetch_is_still_unread(self):
+        """Its place is known, which its Status or a page under it needs; its text, and what happens to the page whole, wait for its
+        fetch as before. A row a query of the wiki listed takes no value either."""
+        delivery, listed, made = new_id("d1d1"), new_id("d1d6"), new_id("abc6")
+        self.company = dict(self.company, wikis={"Delivery & Clients": {"page_id": new_id("d1d2"), "data_source_id": delivery}})
+        self.write_binding(self.company)
+        self.post(COMPANY, "notion-query-data-sources", {"data": {"mode": "rows", "data_source_url": "collection://%s" % delivery}},
+                  as_mcp_content(json.dumps({"results": [{"url": "https://app.notion.com/p/%s" % listed.replace("-", ""), "Page": "x"}], "has_more": False})))
+        self.post(COMPANY, "notion-create-pages", {"parent": {"page_id": new_id("7777")}, "pages": [{"properties": {"title": "Notes"}}]},
+                  as_mcp_content(json.dumps({"pages": [{"id": made}]})))
+        sourced = "Text.\n## Sources\n- https://example.org/x"
+        for page in (listed, made):
+            for tool, call in (("notion-update-page", {"page_id": page, "command": "insert_content", "content": sourced}),
+                               ("notion-update-page", {"page_id": page, "command": "replace_content", "new_str": sourced}),
+                               ("notion-update-page", {"page_id": page, "command": "update_content", "content_updates": [{"old_str": "a", "new_str": "b"}]}),
+                               ("notion-update-page", {"page_id": page, "command": "update_properties", "is_skill": True}),
+                               ("notion-delete-pages", {"page_ids": [page]}), ("notion-duplicate-page", {"page_id": page}),
+                               ("notion-move-pages", {"page_or_database_ids": [page], "new_parent": {"page_id": new_id("7777")}})):
+                with self.subTest(tool, page=page, command=call.get("command")):
+                    outcome, reason = self.guard(COMPANY, tool, call)
+                    self.assertEqual(outcome, "deny")
+                    self.assertIn("was not read in this session", reason)
+        self.assertEqual(self.guard(COMPANY, "notion-update-page", self.update(COMPANY, listed, {"Status": "Active"}))[0], "deny")
+        self.post(COMPANY, "notion-fetch", {"id": made}, as_mcp_content(page_envelope(made, "Notes", "Text.")))
+        self.assertEqual(self.guard(COMPANY, "notion-update-page", {"page_id": made, "command": "insert_content", "content": sourced}), ("allow", ""))
+
+    def test_the_rows_of_a_recorded_wiki_are_wiki_pages(self):
+        """A query of the wiki's data source says what the fetch of such a page leaves out."""
+        delivery = new_id("d1d1")
+        self.company = dict(self.company, wikis={"Delivery & Clients": {"page_id": new_id("d1d2"), "data_source_id": delivery}})
+        self.write_binding(self.company)
+        top, client, entity = new_id("d1d6"), new_id("d1d7"), new_id("d1d8")
+        address = lambda ident: "https://app.notion.com/p/%s" % ident.replace("-", "")  # noqa: E731
+        self.fetch(COMPANY, client, "Organizations", {"Name": "Marlow Bakery"})
+        rows = [{"url": address(top), "Page": "Marlow Bakery", "Status": "Active", "Organization": [{"url": address(entity), "title": "Tidewater"}]}]
+        self.post(COMPANY, "notion-query-data-sources", {"data": {"mode": "rows", "data_source_url": "collection://%s" % delivery}},
+                  as_mcp_content(json.dumps({"results": rows + [{"url": address(client), "Page": "x"}], "has_more": False})))
+        under = {"parent": {"page_id": top}, "pages": [{"properties": {"title": "Billing"}, "content": "Invoices on the first working day."}]}
+        outcome, reason = self.guard(COMPANY, "notion-create-pages", under)
+        self.assertEqual(outcome, "deny")
+        self.assertIn("Sources", reason)
+        self.post(COMPANY, "notion-fetch", {"id": top}, as_mcp_content(page_envelope(top, "Marlow Bakery", "The root.")))
+        self.assertIn("Sources", self.guard(COMPANY, "notion-create-pages", under)[1])           # its fetch, silent on its place, takes nothing away
+        self.assertEqual(session.known_row(self.session_id, COMPANY, client, self.env())["database"], "Organizations")
+        self.assertIsNone(session.known_row(self.session_id, COMPANY, entity, self.env()))       # a page a row names is not one of the wiki's
 
     def test_rows_the_session_created_are_known(self):
         ds = self.company["databases"]["Memory"]["data_source_id"]

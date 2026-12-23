@@ -29,9 +29,9 @@ What it holds
   keeps that mark through its later reads and updates (``created_rows``: the guard's one timeline
   row per source and entity). The guard passes the entry
   of the page an update targets to ``checks.check_tool_call`` as ``context["pages"]``. Every
-  guess makes the guard stricter, never looser: only a fetch may mark a row as no pack row,
-  or say whether it is in the trash; a query or a create whose source the binding does not
-  list keeps nothing; a partial read never replaces the row of another pack database.
+  guess makes the guard stricter, never looser: only a fetch, or a create under a page, may mark a
+  page as no pack row, and only a fetch say whether it is in the trash; a query or a create whose source the binding does not
+  list keeps nothing (a query of a wiki the binding records marks its rows ``wiki``); a partial read never replaces the row of another pack database.
   The shapes read are those the hosted server returned on 02-12-2026:
   a query names its source by ``data_source_url`` (rows), ``data_source_urls`` (SQL) or
   ``view_url`` (view, ``view://<uuid>`` or ``...?v=<id>``); a view is placed by the view ids the
@@ -580,6 +580,15 @@ def parse_query(tool_input: dict, tool_response: Any) -> Tuple[Optional[str], Op
     return ds, db_id, rows
 
 
+def _result_ids(tool_response: Any) -> List[str]:
+    """The page ids of a query's own rows, the items of its ``results``: never a page that a row's value names."""
+    for item in _decoded(tool_response):
+        if isinstance(item, dict) and isinstance(item.get("results"), list):
+            found = (checks.normalize_id(str(row.get("url") or row.get("id") or "")) for row in item["results"] if isinstance(row, dict))
+            return [ident for ident in found if ident]
+    return []
+
+
 def created_ids(tool_input: dict, tool_response: Any) -> List[str]:
     """The ids of the pages a create returned, one per page sent, in the order sent; none when
     the create ran in the background (``notionread.is_async_task``), whose result names a task,
@@ -709,7 +718,7 @@ def _history_title(resolved: Optional[dict], title: Any) -> bool:
 
 
 def mark_history(session_id: str, connection: str, page_id: Any, lines: Optional[int] = None,
-                 env: Optional[Dict[str, str]] = None) -> None:
+                 env: Optional[Dict[str, str]] = None, unread: str = "") -> None:
     """Remember a page as an entity's history page (never ``wiki``), with the ④ lines it holds when
     they were read (``lines``); ``None`` keeps the count already known, if any."""
     ident = checks.normalize_id(str(page_id or ""))
@@ -726,11 +735,11 @@ def mark_history(session_id: str, connection: str, page_id: Any, lines: Optional
         _write_json(path, old)
         return
     _write_json(path, {"connection": connection, "database": None, "pack_row": False, "properties": {}, "complete": False,
-                       "source": "listed under an entity", "deleted": False, "history": True, "history_lines": lines,
+                       "source": "listed under an entity", "deleted": False, "history": True, "history_lines": lines, "unread": unread,
                        "at": time.strftime("%Y-%m-%dT%H:%M:%S%z")})
 
 
-def mark_wiki(session_id: str, connection: str, page_id: Any, env: Optional[Dict[str, str]] = None) -> None:
+def mark_wiki(session_id: str, connection: str, page_id: Any, env: Optional[Dict[str, str]] = None, unread: str = "") -> None:
     """Remember a page as part of a knowledge tree or of the company wiki (the cache key keeps
     the name ``wiki``): one the session saw listed under the wiki root, an entity's row or another
     such page, or made there itself. The guard then holds a page created under it, and an edit of
@@ -747,7 +756,7 @@ def mark_wiki(session_id: str, connection: str, page_id: Any, env: Optional[Dict
         _write_json(path, old)
         return
     _write_json(path, {"connection": connection, "database": None, "pack_row": False, "properties": {}, "complete": False,
-                       "source": "listed under a wiki page", "deleted": False, "wiki": True,
+                       "source": "listed under a wiki page", "deleted": False, "wiki": True, "unread": unread,
                        "at": time.strftime("%Y-%m-%dT%H:%M:%S%z")})
 
 
@@ -811,6 +820,10 @@ def remember_read(session_id: str, connection: str, tool: str, tool_input: dict,
         # that database's own views, is kept: another view or source says nothing certain about
         # the rows it returns.
         ds, db_id, rows = parse_query(tool_input, tool_response)
+        if ds and is_wiki_parent(session_id, connection, binding, packs, data_source_id=ds, env=env):
+            for page_id in _result_ids(tool_response):  # the place of a wiki's top page, which its own fetch does not name
+                mark_wiki(session_id, connection, page_id, env, unread="listed")
+            return []
         database, pack_row = _classify(binding, ds, db_id)
         if not pack_row:
             return []
@@ -835,7 +848,17 @@ def remember_read(session_id: str, connection: str, tool: str, tool_input: dict,
             return ids
         database, pack_row = _classify(binding, checks.normalize_id(str(raw)) if raw else None)
         if not pack_row:
-            return []
+            if raw or notionread.created_pages(tool_response) is None or _classify(binding, checks.normalize_id(str(parent.get("page_id") or "")))[1]:
+                return []  # a database the binding does not list, or no list of the pages made: what they are is not certain
+            for page_id, page in zip(ids, pages):  # under a page, whatever it is: no row of a pack database
+                title = checks._page_title(checks._normalize_properties(page.get("properties")))
+                if _history_title(resolved, title):
+                    mark_history(session_id, connection, page_id, checks.history_line_count(page.get("content")), env, unread="created")
+                else:
+                    _write_json(_page_file(session_id, page_id, env), {
+                        "connection": connection, "database": None, "pack_row": False, "properties": {"title": title} if title else {},
+                        "complete": False, "source": "create", "deleted": False, "created": True, "unread": "created", "at": time.strftime("%Y-%m-%dT%H:%M:%S%z")})
+            return ids
         title, kinds = _title_of(packs, binding, database), _kinds_of(packs, binding, database)
         for page_id, page in zip(ids, pages):
             if _store(session_id, connection, page_id, database, True, page.get("properties") or {}, False,
@@ -1052,12 +1075,26 @@ def known_row(session_id: str, connection: str, page_id: Any, env: Optional[Dict
         return None
     if not entry.get("pack_row"):
         return {"pack_row": False, "properties": entry.get("properties") or {}, "deleted": bool(entry.get("deleted")),
-                "wiki": bool(entry.get("wiki")), "history": bool(entry.get("history")), "history_lines": entry.get("history_lines")}
+                "wiki": bool(entry.get("wiki")), "history": bool(entry.get("history")), "history_lines": entry.get("history_lines"),
+                "unread": str(entry.get("unread") or "")}
     known = {"database": entry.get("database"), "properties": entry.get("properties") or {},
              "complete": bool(entry.get("complete")), "deleted": bool(entry.get("deleted"))}
     if isinstance(entry.get("compiled_truth"), str):
         known["compiled_truth"] = entry["compiled_truth"]
     return known
+
+
+def read_row(session_id: str, connection: str, page_id: Any, tool_input: Optional[dict] = None,
+             env: Optional[Dict[str, str]] = None) -> Optional[dict]:
+    """``known_row`` for a write to the page itself. A page known by its place alone (``unread``: "created" under a page, or
+    "listed" by a query of its wiki) is None until a fetch: its place serves the pages made under it. The properties of one the
+    session created are the exception, its Status and Confidence being set after the create."""
+    entry = known_row(session_id, connection, page_id, env)
+    if entry and entry.get("unread"):
+        values = isinstance(tool_input, dict) and tool_input.get("command") == "update_properties" and tool_input.get("is_skill") is not True
+        if entry["unread"] != "created" or not values:
+            return None
+    return entry
 
 
 # ---------------------------------------------------------------------------------------------

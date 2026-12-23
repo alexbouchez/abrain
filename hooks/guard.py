@@ -68,7 +68,7 @@ def main() -> int:
             # The pages a tool ruled on its target names, as the session read them; None for one it never read.
             context["targets"] = {}
             for ident in checks.target_ids(tool, tool_input):
-                entry = session.known_row(session_id, connection, ident)
+                entry = session.read_row(session_id, connection, ident)
                 if entry is None and session.database_read(session_id, connection, ident):
                     entry = {"pack_row": False, "database_read": True}  # a database fetched whole, not one of the brain's
                 context["targets"][ident] = entry
@@ -90,7 +90,7 @@ def main() -> int:
             if stub is not None:  # its latest fetch was seen as a stub: no page goes under it
                 context["stubs"] = {ident: stub}
         if tool == "notion-update-page" and connection in bindings:
-            entry = session.known_row(session_id, connection, tool_input.get("page_id"))
+            entry = session.read_row(session_id, connection, tool_input.get("page_id"), tool_input)
             ident = checks.normalize_id(str(tool_input.get("page_id")))
             if entry is not None:
                 context["pages"] = {ident: entry}
