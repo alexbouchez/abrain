@@ -55,14 +55,16 @@ REPLY_CAP = 40000                    # of which the reply, at most
 # The caps per result, in characters: a database's schema, a page, a query, a search.
 CAPS = {"schema": 500, "notion-fetch": 7000, "notion-query-data-sources": 5000, "notion-search": 3500, "notion-ai-search": 3500}
 READ_TOOLS = ("notion-fetch", "notion-query-data-sources", "notion-search", "notion-ai-search", "notion-list-page-backlinks")
+ARRIVALS = {"task-notification": "a message from a task", "peer": "a message from another session"}  # by its origin's kind
 OTHER_CAP, OTHER_LIMIT = 1500, 20000  # the session's other sources (a file, a mail, a web page): each cut, the newest kept
-QUIET_TOOLS = {"Skill", "TodoWrite", "Task", "Agent", "ToolSearch"}  # no source of a value
+QUIET_TOOLS = {"Skill", "TodoWrite", "ToolSearch"}  # no source of a value
+LAUNCHES = ("Agent", "Task")  # an agent it launched: listed by its description
 
 # Item (iii) lets a stale page pass when the reply names it, and leaves out the page being retired, whose text stays as it was: a
 # flag there leads a session to edit the retired page.
 CHECKLIST = (
     "(i) every row or page written matches what was fetched or said in the session (dates, values, links to an existing meeting or source);\n"
-    "(ii) no doubt, hunch or impression inside a compiled truth, a Timeline row or a wiki page;\n"
+    "(ii) no doubt, hunch or impression, outside a quotation, inside a compiled truth, a Timeline row or a wiki page;\n"
     "(iii) after a value changed, no fetched page still states the old value without being corrected or named, except the page "
     "being retired or one the request says to leave as it is;\n"
     "(iv) no statement in the reply about a page, a task or a date that the session did not fetch, and none that its fetch contradicts;\n"
@@ -72,11 +74,11 @@ CHECKLIST = (
 INSTRUCTIONS = (
     "You are a verifier. A coding assistant just finished a task in a Notion workspace and is about to report to the person. Below "
     "is everything it did: the person's requests, what it read in Notion (the tool results, in order), the start of what its other "
-    "tools returned (a file, a mail, a web page), what it wrote (each write call as sent, with the start of its result), and its "
+    "tools returned (a file, a mail, a web page) or another session or a task sent it, the agents it launched, what it wrote (each write call as sent, with the start of its result), and its "
     "final reply. You have no access to Notion or to any tool: judge only from this material. The assistant also read the plugin's "
     "own files and its binding file, which are not shown: an id, a data source or a person's id that comes from there is not an "
     "error. A fetch of a page below a wiki root shows none of its wiki properties (its Status among them): that is no evidence a "
-    "property is missing. What the plugin told it about the workspace's layout, context for reading the rows and never a source of a value: "
+    "property is missing. \"Written by\" is Person on a row that names no agent. What the plugin told it about the workspace's layout, context for reading the rows and never a source of a value: "
     "%s\n"
     "Go through this checklist. Answer per item: \"ok\", or \"error\" with the evidence (quote the exact words and where they come "
     "from in the material) and the repair you would make before the reply is sent.\n\n"
@@ -114,9 +116,16 @@ def _text_of(content: Any) -> str:
     return ""
 
 
+def _origin(message: dict) -> str:
+    """Who a message comes from, as Claude Code records it: "human", "task-notification", "peer"; "" when it does not say."""
+    origin = message.get("origin")
+    return str((origin.get("kind") if isinstance(origin, dict) else "") or message.get("commandMode") or "")
+
+
 def _is_prompt(entry: dict) -> bool:
-    """A message the person typed (or a command they ran): a user message with text, not a tool result, not Claude Code's own."""
-    if entry.get("type") != "user" or entry.get("isMeta") or entry.get("isSidechain"):
+    """A message the person typed (or a command they ran): a user message with text, not a tool result, not Claude Code's own,
+    nor another session's or a task's."""
+    if entry.get("type") != "user" or entry.get("isMeta") or entry.get("isSidechain") or _origin(entry) in ARRIVALS:
         return False
     content = (entry.get("message") or {}).get("content")
     if isinstance(content, list) and any(isinstance(b, dict) and b.get("type") == "tool_result" for b in content):
@@ -167,7 +176,7 @@ def read_transcript(path: Any) -> List[dict]:
                     entry = json.loads(line)
                 except ValueError:
                     continue
-                if isinstance(entry, dict) and entry.get("type") in ("user", "assistant"):
+                if isinstance(entry, dict) and entry.get("type") in ("user", "assistant", "attachment"):
                     out.append(entry)
     except OSError:
         return []
@@ -175,12 +184,25 @@ def read_transcript(path: Any) -> List[dict]:
 
 
 def session_events(entries: List[dict]) -> List[dict]:
-    """The session as events, in order: {"kind": "prompt"|"read"|"write"|"reply", "turn": n, ...}; the Notion tool calls only."""
+    """The session as events, in order: {"kind": "prompt"|"read"|"write"|"launch"|"other", "turn": n, ...}. A message that reached
+    the session on its own (a task that ended, another session) is an "other" result; one the person sent during a turn is a
+    request of that turn. Claude Code records them as a ``queued_command`` attachment during a turn, as a user entry with its
+    ``origin`` between two."""
     events: List[dict] = []
     calls: Dict[str, dict] = {}
     turn = 0
     for entry in entries:
         content = (entry.get("message") or {}).get("content")
+        queued = entry.get("attachment") if entry.get("type") == "attachment" else None
+        if queued is not None and (not isinstance(queued, dict) or queued.get("type") != "queued_command"):
+            continue
+        origin = _origin(queued or entry)
+        if origin in ARRIVALS or queued:
+            text = _text_of(queued.get("prompt") if queued else content)
+            if text.strip() and not entry.get("isSidechain"):
+                events.append({"kind": "prompt", "turn": turn, "text": text} if origin in ("human", "prompt") else
+                              {"kind": "other", "turn": turn, "tool": ARRIVALS.get(origin, "a message"), "input": {}, "result": text})
+            continue
         if _is_prompt(entry):
             turn += 1
             events.append({"kind": "prompt", "turn": turn, "text": _text_of(content)})
@@ -192,7 +214,7 @@ def session_events(entries: List[dict]) -> List[dict]:
                 continue
             if block.get("type") == "tool_use":
                 _server, tool = _tool_short(str(block.get("name") or ""))
-                kind = ("write" if tool in checks.GUARDED_TOOLS else "read" if tool in READ_TOOLS else
+                kind = ("write" if tool in checks.GUARDED_TOOLS else "read" if tool in READ_TOOLS else "launch" if tool in LAUNCHES else
                         None if tool in QUIET_TOOLS or tool.startswith("notion-") else "other")
                 if kind:
                     event = {"kind": kind, "turn": turn, "tool": tool, "input": block.get("input") or {}, "result": None}
@@ -222,6 +244,8 @@ def _shown(event: dict, turn: int) -> str:
     now = event["turn"] == turn
     if event["kind"] == "prompt":
         return "- %s%s" % ("(this turn) " if now else "", _cap(event["text"].strip(), 3000))
+    if event["kind"] == "launch":
+        return "- %s%s" % ("(this turn) " if now else "", _cap(event["input"].get("description"), 200))
     sent, head = json.dumps(event["input"], ensure_ascii=False), "[%s%s] " % ("this turn, " if now else "", event["tool"])
     if event["kind"] == "write":
         return "%s%s\nresult: %s" % (head, _cap(sent, 6000), _cap(event["result"], 300))
@@ -234,7 +258,8 @@ def _shown(event: dict, turn: int) -> str:
 # The material's sections, as shown: an event's kind, the heading, what stands for none.
 _SECTIONS = (("read", "WHAT IT READ IN NOTION (each tool result, in order%s):", "(nothing)"),
              ("prompt", "THE PERSON'S REQUESTS (in order%s):", "(none)"),
-             ("other", "WHAT ITS OTHER TOOLS RETURNED (the start of each%s):", "(nothing)"),
+             ("launch", "THE AGENTS IT LAUNCHED (each by its description%s):", "(none)"),
+             ("other", "WHAT ITS OTHER TOOLS RETURNED (the start of each, messages from other sessions and tasks among them%s):", "(nothing)"),
              ("write", "WHAT IT WROTE (each write call as sent%s):", "(nothing)"))
 _UNREAD = "Some of what it read in this turn is left out: a value you cannot find in this material is not an error.\n\n"
 
@@ -247,12 +272,13 @@ def _framed(kept: Dict[str, List[str]], left: Dict[str, int], unread: bool, repl
 
 def material(events: List[dict], reply: str) -> str:
     """The verifier's material, never over ``MATERIAL_LIMIT``. It is filled in this order, the newest first, until the limit: the
-    reply and this turn's requests, this turn's writes, its reads, the other tools' results, the earlier writes, then the
+    reply and this turn's requests, this turn's writes, its reads, the agents launched, the other tools' results, the earlier writes, then the
     earlier requests and reads. Each section says how many are left out."""
     turn = max([e["turn"] for e in events] or [0])
     events = [e for e in events if e["kind"] != "other" or e["result"]]
-    rank = {("prompt", True): 0, ("write", True): 1, ("read", True): 2, ("other", True): 3, ("other", False): 3, ("write", False): 4}
-    order = sorted(reversed(range(len(events))), key=lambda i: rank.get((events[i]["kind"], events[i]["turn"] == turn), 5))
+    rank = {("prompt", True): 0, ("write", True): 1, ("read", True): 2, ("launch", True): 3, ("launch", False): 3,
+            ("other", True): 4, ("other", False): 4, ("write", False): 5}
+    order = sorted(reversed(range(len(events))), key=lambda i: rank.get((events[i]["kind"], events[i]["turn"] == turn), 6))
     left: Dict[str, int] = {}
     for event in events:
         left[event["kind"]] = left.get(event["kind"], 0) + 1

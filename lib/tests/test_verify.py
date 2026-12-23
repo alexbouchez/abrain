@@ -4,6 +4,7 @@ its answer is in ``test_hooks.py`` (``TestVerifyBeforeReporting``)."""
 import json
 import re
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -83,6 +84,72 @@ class TestTheMaterialKeepsToItsLimit(unittest.TestCase):
         kept = len(re.findall(r"o\d\d\.", text))
         self.assertLess(kept * verify.OTHER_CAP, verify.OTHER_LIMIT)
         self.assertEqual(self.left_out(text, "WHAT ITS OTHER TOOLS RETURNED"), 60 - kept)
+
+
+class TestWhatElseItIsShown(unittest.TestCase):
+    """The agents the session launched, the messages that reached it during a turn, and what the plugin prescribes: without them
+    a right reply was flagged."""
+
+    def entries(self, *more):
+        return [{"type": "user", "uuid": "u1", "message": {"role": "user", "content": "Prepare the Tidewater review."}}] + list(more)
+
+    def used(self, name, tool_input, ident="t1"):
+        return {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "tool_use", "id": ident, "name": name, "input": tool_input}]}}
+
+    def queued(self, text, sender, **over):
+        return {"type": "attachment", "attachment": {"type": "queued_command", "prompt": text, **dict({"origin": {"kind": sender}}, **over)}}
+
+    def section(self, text, heading):
+        return text.split(heading, 1)[1].split("\n\nWHAT ", 1)[0].split("\n\nTHE PERSON'S", 1)[0]
+
+    def material(self, *more):
+        return verify.material(verify.session_events(self.entries(*more)), "Done.")
+
+    def test_each_agent_launched_is_listed_by_its_description(self):
+        for tool in ("Agent", "Task"):
+            text = self.material(self.used(tool, {"description": "Read the Tidewater quotes", "prompt": "PRIVATE BRIEF " * 500}))
+            self.assertIn("Read the Tidewater quotes", self.section(text, "THE AGENTS IT LAUNCHED"))
+            self.assertNotIn("PRIVATE BRIEF", text)
+        self.assertIn("(none)", self.section(self.material(), "THE AGENTS IT LAUNCHED"))
+
+    def test_a_message_that_reached_the_session_during_the_turn_is_a_source(self):
+        blocks = [{"type": "text", "text": "The Tidewater quote is signed." + " x" * 2000}]
+        user = {"type": "user", "isMeta": True, "origin": {"kind": "peer"}, "message": {"role": "user", "content": "The review is on 3 August 2026."}}
+        ended = {"type": "user", "origin": {"kind": "task-notification"}, "message": {"role": "user", "content": "<task-notification>Eleven quotes read.</task-notification>"}}
+        text = self.material(self.queued(blocks, "peer"), self.queued("<task-notification>The export is ready.</task-notification>", "task-notification"), user, ended)
+        shown = self.section(text, "WHAT ITS OTHER TOOLS RETURNED")
+        for words in ("The Tidewater quote is signed.", "The export is ready.", "The review is on 3 August 2026.", "Eleven quotes read.",
+                      "cut at %d characters" % verify.OTHER_CAP):
+            self.assertIn(words, shown)
+        self.assertEqual(text.count("(this turn) "), 1)                          # none of them is the person's request, nor a new turn
+
+    def test_what_the_person_adds_during_the_turn_is_their_request_in_the_same_turn(self):
+        text = self.material(self.used("mcp__c__notion-fetch", {"id": "a-page"}), self.queued("Add the April figures too.", "human"))
+        self.assertIn("(this turn) Add the April figures too.", self.section(text, "THE PERSON'S REQUESTS"))
+        self.assertIn("[this turn, notion-fetch]", text)
+        self.assertIn("(this turn) Prepare the Tidewater review.", text)
+
+    def test_a_message_that_does_not_say_who_sent_it_is_not_put_in_the_persons_mouth(self):
+        text = self.material(self.queued("The export is ready.", "", origin=None, commandMode="task-notification"), self.queued("Signed.", "somewhere-new"))
+        shown = self.section(text, "WHAT ITS OTHER TOOLS RETURNED")
+        self.assertIn("The export is ready.", shown)
+        self.assertIn("Signed.", shown)
+
+    def test_what_an_agent_of_the_session_did_is_left_to_its_report(self):
+        aside = dict(self.used("Agent", {"description": "An agent of an agent"}), isSidechain=True)
+        self.assertNotIn("An agent of an agent", self.material(aside, dict(self.queued("Aside.", "peer"), isSidechain=True)))
+
+    def test_the_transcript_keeps_the_attachments(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "t.jsonl"
+            path.write_text("\n".join(json.dumps(e) for e in self.entries(self.queued("Signed.", "peer"), {"type": "attachment", "attachment": {"type": "x"}},
+                                                                          {"type": "progress"})), encoding="utf-8")
+            events = verify.session_events(verify.read_transcript(path))
+        self.assertEqual([e["kind"] for e in events], ["prompt", "other"])
+
+    def test_the_verifier_is_told_what_the_plugin_prescribes(self):
+        self.assertIn("(ii) no doubt, hunch or impression, outside a quotation,", verify.CHECKLIST)
+        self.assertIn("\"Written by\" is Person on a row that names no agent", verify.INSTRUCTIONS)
 
 
 if __name__ == "__main__":
