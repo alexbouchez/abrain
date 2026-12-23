@@ -1,0 +1,40 @@
+{
+  "name": "abrain",
+  "version": "0.3.0",
+  "description": "Turns a Notion workspace into the shared brain of a company, or of one person, and its Claude Code agents: one page per client, project or person that says what is true now, with the decisions and the evidence behind it. Skills record what changes while you work, each session starts with a map of the workspace, and a guard refuses a write of the wrong shape. The knowledge stays in Notion.",
+  "author": {
+    "name": "Alexandre Bouchez",
+    "url": "https://alexandre-bouchez.fr"
+  },
+  "homepage": "https://github.com/alexbouchez/abrain",
+  "repository": "https://github.com/alexbouchez/abrain",
+  "license": "MIT",
+  "keywords": [
+    "notion",
+    "knowledge-base",
+    "company-brain",
+    "second-brain",
+    "memory",
+    "agents",
+    "retrieval",
+    "guardrails",
+    "mcp",
+    "gbrain"
+  ],
+  "userConfig": {
+    "binding_path": {
+      "type": "string",
+      "title": "Binding folder",
+      "description": "Folder on this machine that holds one binding file per Notion connection, rebuilt from Notion by /abrain:connect. A leading ~ means your home folder.",
+      "default": "~/.config/abrain"
+    }
+  },
+  "engines": {
+    "claude-code": ">=2.1.328"
+  },
+  "network": {
+    "hosts": [
+      "mcp.notion.com"
+    ]
+  }
+}

@@ -1,0 +1,168 @@
+{
+  "description": "abrain: the start-up text, the guard on Notion writes, what the guard needs to know of the session, the check of the last message (a count, and a second look at a turn that wrote to the brain or read it), and the commands' deterministic part",
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3",
+            "args": [
+              "-I",
+              "-B",
+              "${CLAUDE_PLUGIN_ROOT}/hooks/start.py"
+            ],
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3",
+            "args": [
+              "-I",
+              "-B",
+              "-S",
+              "${CLAUDE_PLUGIN_ROOT}/hooks/prompt.py"
+            ],
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "^mcp__.+__notion-(create-pages|update-page|move-pages|duplicate-page|create-database|update-data-source|create-view|update-view|delete-pages|delete-databases|restore-version|resolve-suggested-edit|convert-page-to-skill|convert-to-meetings-database|upload-skill|create-meeting-note)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3",
+            "args": [
+              "-I",
+              "-B",
+              "${CLAUDE_PLUGIN_ROOT}/hooks/guard.py"
+            ],
+            "timeout": 20,
+            "onFailure": "block"
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "^mcp__.+__notion-(fetch|query-data-sources|create-pages|update-page)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3",
+            "args": [
+              "-I",
+              "-B",
+              "${CLAUDE_PLUGIN_ROOT}/hooks/observe.py"
+            ],
+            "timeout": 20
+          }
+        ]
+      },
+      {
+        "matcher": "^mcp__.+__notion-(get-self|get-groups|search|fetch|query-data-sources|create-database|update-data-source|create-pages|update-page|create-view|update-view)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3",
+            "args": [
+              "-I",
+              "-B",
+              "${CLAUDE_PLUGIN_ROOT}/hooks/command.py"
+            ],
+            "timeout": 20
+          }
+        ]
+      },
+      {
+        "matcher": "Skill",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3",
+            "args": [
+              "-I",
+              "-B",
+              "${CLAUDE_PLUGIN_ROOT}/hooks/observe.py"
+            ],
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "matcher": "^mcp__.+__notion-(create-database|update-data-source|create-view|update-view|update-page)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3",
+            "args": [
+              "-I",
+              "-B",
+              "${CLAUDE_PLUGIN_ROOT}/hooks/command.py"
+            ],
+            "timeout": 20
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3",
+            "args": [
+              "-I",
+              "-B",
+              "${CLAUDE_PLUGIN_ROOT}/hooks/reply.py"
+            ],
+            "timeout": 130
+          }
+        ]
+      }
+    ],
+    "UserPromptExpansion": [
+      {
+        "matcher": "^abrain:(build-workspace|add-entity-type|module|setup|open|remember|ingest)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3",
+            "args": [
+              "-I",
+              "-B",
+              "${CLAUDE_PLUGIN_ROOT}/hooks/observe.py"
+            ],
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "^abrain:(build-workspace|connect|setup|doctor|add-entity-type|module|open)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3",
+            "args": [
+              "-I",
+              "-B",
+              "${CLAUDE_PLUGIN_ROOT}/hooks/command.py"
+            ],
+            "timeout": 20
+          }
+        ]
+      }
+    ]
+  }
+}

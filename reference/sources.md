@@ -1,0 +1,20 @@
+# Sources and files
+
+## Sources
+
+A Sources row is an original capture (a mail, a message, a transcript) that a Timeline / Evidence row, a wiki page or another record cites as its evidence, written once. Write one only when something cites it: Sources hold evidence, not a log.
+
+Title (channel, date and topic), Channel, Date, Direction, From and To when known, Original link; the capture's text verbatim on the page, with phone numbers removed. In a company workspace, Access follows what cites it (`access.md`): the company group by default, narrower for a Sensitive, personal or client-restricted matter.
+
+The row of a Claude conversation is the `ingest` skill's, step 2: Channel `Chat`, the person writing alone, a summary and the decisions instead of a verbatim text.
+
+Tick Processed once every entity the source changed has its Timeline / Evidence row: the « To process » view lists the rows still to ingest, the import's left out.
+
+## Files
+
+- **Small and finished** (an image, a PDF that was sent, a brand asset), 20 MiB or less: upload it through the connection to the page of the record it supports. It then follows that page's rights.
+- **Heavy or live** (media over 20 MiB, a document still being edited): it stays where it is, and the record carries its link, in its link property or as a bookmark on the page.
+- A record links a shared-drive file only when everyone who can see the record can open that file there; otherwise the link goes on a narrower record. The drive's sharing is not copied into Notion.
+- Identifiers that open an account stay out of every file name, caption and property.
+
+Files on a shared drive stay where they are: moving, deleting or redirecting them is a person's act there.

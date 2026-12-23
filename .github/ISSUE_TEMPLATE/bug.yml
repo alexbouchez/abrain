@@ -1,0 +1,56 @@
+name: Bug report
+description: Something abrain does wrong, or does not do.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This page is public. Replace every real name, link and id with an invented one.
+        For a security problem, use [private reporting](https://github.com/alexbouchez/abrain/security/advisories/new) instead.
+  - type: textarea
+    id: happened
+    attributes:
+      label: What happened
+      description: What you typed, what you saw, and what you expected. Paste the guard's message or the error word for word.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How to see it again
+      placeholder: |
+        1. Type /abrain:…
+        2. …
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: What /abrain:doctor says
+      description: The lines that seem related, without names, links or ids.
+  - type: input
+    id: versions
+    attributes:
+      label: Versions
+      description: abrain (the Installed tab of /plugin), Claude Code (claude --version), macOS and python3 (python3 --version).
+      placeholder: abrain 0.3.0, Claude Code 2.1.357, macOS 27.3, Python 3.9.6
+    validations:
+      required: true
+  - type: dropdown
+    id: pack
+    attributes:
+      label: Pack
+      options:
+        - company
+        - personal
+        - both
+        - none built yet
+    validations:
+      required: true
+  - type: checkboxes
+    id: private
+    attributes:
+      label: Private data
+      options:
+        - label: I removed the names, links, ids and figures of my workspace.
+          required: true

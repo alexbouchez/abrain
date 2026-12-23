@@ -1,0 +1,15 @@
+# gitleaks' own rules, minus the invented samples the tests need: strings shaped like secrets that the guard must refuse.
+# Run it with: gitleaks dir .
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Compiled Python, never committed: it repeats the samples below"
+paths = ['''(^|/)__pycache__/''']
+
+[[allowlists]]
+description = "Samples the guard must refuse (TestSecretShapes), and the key of a fixture page"
+condition = "AND"
+paths = ['''(^|/)lib/tests/test_checks\.py$''', '''(^|/)evals/fixture\.json$''']
+regexTarget = "line"
+regexes = ['''^\s*"(JWT|key assignment)": "''', '''"key": "src-partners-2025-12"''']

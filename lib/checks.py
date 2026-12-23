@@ -1,0 +1,3476 @@
+"""abrain: the guard's checks, as pure functions.
+
+One library, two callers: the plugin's PreToolUse hook and any script that writes rows (an
+import, through ``check_page_write``), so that a write is judged the same way whichever path it
+takes. Standard library only. No function here calls the network or reads Notion; ``load_pack`` and ``load_binding`` read local files and are kept apart
+from the checks, which only take values.
+
+Entry points
+------------
+``check_tool_call(tool_name, tool_input, bindings, packs, context=None) -> Verdict``
+    Judge one Notion MCP call (``mcp__<connection>__notion-<tool>``) with its input as the MCP
+    receives it.
+``check_page_write(connection, database, properties, content, bindings, packs, op="create",
+page_id=None, context=None) -> Verdict``
+    The same judgement for a script that writes one row (the import), named by database.
+``resolve_pack(pack, modules_on=None, catalog=None)``, ``validate_pack(pack, catalog=None)``,
+``pack_counts(pack, catalog=None)``
+    The pack as the checks read it, its lint, and its counts.
+``find_secret_shapes(text)``, ``find_phone_shapes(text)``
+    The shape detectors, for the import's privacy sweep too.
+
+A ``Verdict`` has ``outcome`` (``"allow"``, ``"deny"`` or ``"ask"``), ``reason`` and the
+``findings`` behind it. Deny wins over ask, ask over allow. ``"allow"`` means "no objection":
+the hook should then stay silent, so that Claude Code's own permission settings still apply.
+``"ask"`` is returned in two cases, never on a guess: an update that adds people or a group to the
+Access of a Sensitive record, and a decision written with the widest Scope its pack declares.
+
+Inputs
+------
+``bindings``: one dict per connection name on this machine (the binding files that
+``/abrain:connect`` rebuilds from each workspace's settings page and Agents registry)::
+
+    {
+      "connection": "notion-company",             # the MCP entry's name
+      "pack": "company",                          # which pack, and its modules on
+      "modules": ["crm", "content", "wiki"],    # a retired module still named here is left out (``retired_modules``)
+      "owner_user_id": "<uuid>",                  # the workspace owner (settings page)
+      "bound_user_id": "<uuid>",                  # this machine's Notion user (notion-get-self)
+      "company_group_id": "<uuid>",               # company pack only
+      "group_ids": ["<uuid>"],                    # other groups that may stand in Access
+      "databases": {"Memory": {"database_id": "<uuid>", "data_source_id": "<uuid>",
+                                 "view_ids": ["<uuid>"]}},  # the database's own views
+      "pages": {"settings": {"page_id": "<uuid>"}, "wiki": {"page_id": "<uuid>",
+                "data_source_id": "<uuid>"}},
+      "page_ids": ["<uuid>"],                     # other pages recorded for this connection
+      "agents": {"abr-0123abcd": {"enabled": true, "may_write": ["Memory"],
+                 "highest_level": "internal"}}
+    }
+
+A connection is told apart from the other by these ids only. No address the hosted Notion MCP
+returns carries a workspace name: on 02-12-2026 every one read was ``https://app.notion.com/p/<32
+hex>``, ``https://app.notion.com/<32 hex>`` (SQL), ``collection://<uuid>`` or ``view://<uuid>``, in
+every workspace, so the ids inside an address are what the checks compare.
+
+``packs``: pack name -> the pack as ``load_pack`` returns it.
+
+``context`` (all optional): the session facts a hook or a script knows and the input does not::
+
+    {
+      "markers": ["schema"],   # "schema": build-workspace, add-entity-type or module is running
+      "agent_id": "abr-0123abcd",
+      "pages": {"<page uuid>": {"database": "Memory", "properties": {...},
+                                "complete": true, "deleted": false}}
+    }
+
+``context["run"] == "import"`` is the script that imports the old rows: it alone may create a row in the old
+Memory database (check ``memory-archive``) and rewrite an entity's page whole (``subject-page-rewrite``,
+``history-line-edit``); a session's own calls never carry it.
+
+``context["stubs"]`` maps a page id to ``{"wording", "size"}`` when the session's latest fetch of that
+page came back as Claude Code's "saved to a file" stub (``lib/session.py``): only a preview was
+read, so an edit of its text, and a page created under it, are refused (check ``stub-page``); its
+properties are judged as before.
+
+``context["pages"]`` is the known present state of a row: the hook's per-session cache of what
+``notion-fetch`` and the queries returned (``lib/session.py``), or the import's ledger. An entry
+is in one of three states: absent (the session has not read the row); ``database`` names a pack
+database (``properties`` holds what was read, ``complete`` says whether every property was);
+or ``pack_row: false`` (the row was read and is no row of a pack database: a plain page, or a
+row of a database the binding does not list), which the pack's row checks leave alone. In each,
+``deleted: true`` says the last fetch showed the page in the trash: every update of it is
+refused (check ``trashed-row``) until a new fetch shows it restored. A page that is no pack row may
+carry ``wiki: true`` (a page of a knowledge tree or of the company wiki) or ``history: true`` (a
+history page, never both) with ``history_lines``: the ④ lines the session saw on it, from its
+fetch, its creation and each insert since, or None when they were never read.
+
+An update carries a page id and the changed properties only. An update that changes Access is
+refused (check ``unseen-row``) unless the row's present state holds the fields that decide it
+(Access and Sensitive): fetch the page, then retry. The import passes
+the state of the rows it updates from its ledger. Other rows that depend on the present state
+(conditional requirements, the level of a body edit) are decided only when that state is given;
+without it they allow, and ``/abrain:doctor`` finds afterwards what they could not see.
+
+An agent id with no row in the binding's registry is an agent nobody registered on this machine:
+it writes at the private level only, Access holding the session's own Notion user alone (the
+binding's ``bound_user_id``), in any database the pack allows; a wider write is refused, naming
+``/abrain:setup``. Its registration (a write to the Agents registry) and the schema commands are
+not limited.
+
+Pack vocabulary
+---------------
+A pack (``packs/<name>.yaml``) declares ``databases`` (``name``, ``kind``: entity, record,
+registry or catalogue; ``module``; ``title``; ``properties``; ``rules``; ``views``;
+``no_phone``; ``linked`` overrides; ``links_one_way``: its linked-entity relations have no back
+side on the entity databases; ``unlinked`` (3.0.0): a record database with no linked-entity relation, so no
+"at least one linked entity" applies to it; ``back_relation_names``; ``icon``; ``without``: the common
+record properties this database does not carry; ``formerly``: the names it had in an earlier
+pack, so that a built workspace is renamed and not built twice; ``source``: ``relations`` and
+``line``, the two forms in which a row names where it comes from; ``template``: an entity
+database's page template, ``title`` and the ``around`` views of ③ (each on a ``relation``, or ``relations``);
+``hidden_on_pages``: the
+relations hidden on its pages, such as the old « Memories »), ``page_structure`` (the
+``sections`` of an entity's page, ① to ④, each a ``heading`` and a ``line``, the
+``history_line`` form, and ``history_page``: the ``title`` and the ``max_lines`` of the history
+pages that hold an entity's ④ lines, which ``resolve_pack`` keeps as ``history_page`` for the
+guard; ``template``, ``hidden_on_pages`` and the rest of ``page_structure`` are read by
+``lib/workspace.py``, not kept by ``resolve_pack``), ``linked_entities`` (the
+relations every record carries, ``at_least``), ``record_properties``, ``record_rules``,
+``entity_properties``, ``modules``, ``retired_modules`` (modules an earlier pack declared: a binding that still
+names one resolves without it, and ``modules_retired`` lists those it named), ``levels``, ``catch_all``, ``pages`` (each with its
+``icon``; the company wiki's ``scope`` and ``brain_section``), ``parent_page`` (``icon``: the page the build runs under) and ``starting_rows`` (``database``,
+``row``, ``icon``: the rows the pack names, the catch-all among them). An ``icon`` is one emoji:
+a database's rows take it unless the pack names the row; ``icon_problems``
+says when two share one or one is not a single emoji.
+A linked-entity relation may be ``one_way`` on its own, in the common list or in one database's ``linked``
+(3.0.0: Products and Tools re-pointed at Concepts beside
+Terms). The other keys (zones, wikis, teamspaces, the hub template, cockpits, carry sets, GBrain's edges and
+fields, emptied databases, the contract) are read by ``lib/workspace.py``, not kept by ``resolve_pack``.
+A property has ``name``, ``type`` and any of: ``required``, ``values`` (closed),
+``module_values``, ``open``, ``values_from`` (``databases``: the resolved pack's database names;
+``connections``: open), ``groups`` (status), ``to``, ``limit``, ``inverse``, ``meaning``,
+``number`` (``min``, ``max``, ``step``), ``single_line``, ``contact``, ``auto``, ``module``;
+a formula ``expression`` (Notion's formula language, sent as ``FORMULA('<expression>')``), a
+rollup ``relation``, ``target``, ``function`` in words and ``rollup_function``, the DDL's token
+(``ROLLUP('<relation>', '<target>', '<token>')``); a formula or rollup without them is the
+admin's, in the app. A view has ``name``, ``shows`` (in words), ``type`` (table, board,
+calendar, timeline, gallery ...), ``dsl`` (the exact ``configure`` of notion-create-view, in
+Notion's view DSL), and when the DSL cannot say all of it, ``window`` (the date window it means,
+in words) and ``in_app`` (the part a person sets in the app); ``module``; ``note``.
+A rule is ``{when: {P: [values]} | {P: {not: [values]}}, require: [..] | forbid: [..]}``,
+``{when_set: [P], require_values: {Q: [values]}}`` or ``{group: linked_entities | [relations],
+at_least: n | exactly: n}``. ``extends: <pack>`` inherits a base pack, the child winning per
+database and per property, as GBrain's packs do; ``default_on`` of modules is not inherited.
+"""
+
+from __future__ import annotations
+
+import copy
+import json
+import re
+from decimal import Decimal, InvalidOperation
+from pathlib import Path
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple
+
+__all__ = [
+    "ALLOW", "ASK", "DENY", "CHECKS", "WRITE_TOOLS", "GUARDED_TOOLS", "HOSTED_TOOLS", "Finding", "Verdict", "PackError",
+    "check_tool_call", "check_page_write", "resolve_pack", "validate_pack", "pack_counts",
+    "load_pack", "load_packs", "load_binding", "find_secret_shapes", "find_phone_shapes",
+    "parse_tool_name", "normalize_id", "level_of", "canonical_datetime", "plain_text", "stored_properties",
+    "history_page", "is_history_title", "history_line_count", "history_page_lines",
+    "icon_key", "same_icon", "icon_targets", "icon_problems", "row_icon",
+    "person_value", "group_value",
+]
+
+
+def _load_packyaml():
+    try:
+        from . import packyaml as module  # type: ignore
+        return module
+    except ImportError:
+        pass
+    try:
+        import packyaml as module  # type: ignore
+        return module
+    except ImportError:
+        pass
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("abrain_packyaml", Path(__file__).with_name("packyaml.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)  # type: ignore
+    return module
+
+
+packyaml = _load_packyaml()
+
+ALLOW, ASK, DENY = "allow", "ask", "deny"
+
+# The guard's checks, by id. "pack-rule" carries the rules a database declares in its pack
+# beyond its required fields.
+CHECKS = {
+    "wrong-connection": "A create into a data source that is not in the binding of the connection named in the tool",
+    "no-parent": "A create with no parent (it would make a private page)",
+    "other-workspace-id": "A Notion page id or URL recorded for the other connection, in properties or content",
+    "required": "Required fields of the resolved pack",
+    "closed-select": "A value outside a closed select",
+    "secret-shape": "Secret and identifier shapes",
+    "phone-shape": "A phone-shaped string in the body of a company record above the private level",
+    "sensitive-company-group": "A Sensitive record whose Access holds the company group",
+    "sensitive-widening": "An update that adds people or a group to the Access of a Sensitive record",
+    "source-missing": "A memory created with neither an evidence relation nor a Source line in its text",
+    "wide-scope": "A decision whose Scope is the widest the pack declares: the person present confirms it",
+    "wiki-sources": "A knowledge page created under an entity's row, or a company wiki page under the wiki root, without its sources section",
+    "hr-and-pay": "Sensitive 'HR and pay' written from a session whose bound Notion user is not the workspace owner",
+    "agent-scope": "A write by an agent whose registry row is not Enabled, or to a database outside its May write",
+    "module-off": "A write to a database of a module that is off",
+    "confidence-grid": "A fact's confidence off the 0.05 grid",
+    "schema-tool": "Schema tools on the pack's databases outside build-workspace, add-entity-type and module",
+    "pack-rule": "A rule the database declares in its pack",
+    "binding": "The binding or its pack cannot be read (the guard fails closed)",
+    "unseen-row": "An update of Access on a row whose present state the session has not read; from a session not bound to the owner, any update of a row that may carry an owner-only mark",
+    "undeclared-property": "A property the row's database does not declare",
+    "trashed-row": "An update of a page the session's last fetch showed in the trash",
+    "unseen-parent": "A page created under a page the session never read and the binding does not name",
+    "unseen-page": "A rewrite of the text of a page the session never read and the binding does not name",
+    "no-write-skill": "A write to a bound workspace from a session that loaded none of the plugin's write skills and typed none of its commands that write",
+    "memory-archive": "A new row in the old Memory database, kept as the archive of the earlier system (the script that imports old rows passes run: import)",
+    "subject-page-rewrite": "A replace_content on the row page of an entity (an entity database's row, the catch-all row the binding names among them, read or not): its ① is rewritten with update_content, its ④ lines appended with insert_content to its latest history page",
+    "history-line-edit": "An update_content whose old text holds a dated ④ History line, or a part of one holding its fixed words « · source: » or « · by: »; and any replace_content or update_content on a history page: a history line is never edited, a wrong one is corrected by a new line",
+    "history-on-subject-page": "A new ④ line written on an entity's own page (insert_content, or an update_content that adds one): its ④ lines go on its history pages; the lines already there stay (the bound on an entity page)",
+    "history-page": "A history page (titled by the pack's history_page, « History — {entity} ({n}) », under an entity's row) created with a title of another form or with anything but ④ lines, written with anything but insert_content of ④ lines at its end, or given a page under it",
+    "history-page-full": "An insert that would take a history page past its pack's max_lines, or on a history page whose lines the session has not read: the next history page is opened, or the page fetched first",
+    "history-title": "A knowledge or wiki page created or renamed with the pack's history title",
+    "stub-page": "An edit of the text of a page whose latest notion-fetch the session saw as a stub, saved to a file over Claude Code's output limit, or a page created under it: only a preview was read, so the page is too long to read in one fetch and nothing is written to it or under it until a fetch returns it whole",
+    "person-form": "A person in a people property written in a form other than user:// and the id with its dashes, or a group other than space_permission_group-<id>",
+    "entity-target": "A hosted write tool that can remove or falsify an entity's ① or ④ without a trace, aimed at an entity's page, a history page, one of the brain's databases or the page that holds them, as HOSTED_TOOLS rules it per tool; on notion-update-page, apply_template, is_skill or allow_deleting_content on an entity's page",
+    "unseen-target": "Such a tool aimed at a page the session never read and the binding does not name, or at no page the guard can tell: refused until the page is fetched (fail closed, as unseen-page)",
+    "write-rule": "The write rules (WRITE_RULES): a Timeline / Evidence row appended, never edited; a fact or take changed only Active → Superseded with its superseding pair, or Active → Retracted; an Accepted decision not rewritten, superseded by a new one; an Agent Memory row with its Scope and Agent, entering To validate; aimed at such a row by a hosted tool that can rewrite or remove it",
+    "compiled-truth-size": "An entity page's compiled truth written over its pack's max_bytes (2,048 bytes of the section's text, UTF-8), from the edit's own text or, for an edit inside the section, from the section the session's fetch read",
+    "template-block": "An edit of an entity page whose old text holds a block of the template (the Log evidence button, its line, a view) that the new text drops",
+    "emptied-database": "A row written into a database the pack empties into another (Products and Tools into Concepts), from a session; the import (run: import) still lands there",
+    "register-link": "A session's write that sets, on a row of any database but the confidential register, a relation pointing to the register: an open row never points to it, the link lives on the register's side; the import (run: import) is not held",
+    "decision-scope": "A session's new Decisions row with no Scope or no Why (a placeholder is none): a decision is scoped when it is captured and carries its reason and its reach; a workspace built with a pack before 3.0.5 is asked its Scope only",
+}
+
+
+def module_off_reason(what: str, module: Optional[str]) -> str:
+    """A write to a module that is off: what the session does now, and what the admin and each person do to turn it on."""
+    command = "/abrain:module %s on" % module if module else "/abrain:module <module> on"
+    return ("%s belongs to %s, which is off in this workspace: write the row where the work fits among the modules that are on, or "
+            "leave it and say so in the reply; to use it, the workspace admin runs %s, then each person runs /abrain:connect" % (
+                what, "the module %s" % module if module else "a module", command))
+
+TRASHED_REASON = ("the page is in the trash: restore it in Notion, then retry (after a new notion-fetch of the page, "
+                  "which tells this session it is restored)")
+
+# Every tool of Notion's hosted MCP connection, ruled on one criterion: can it remove or falsify an entity's ① Current
+# state or ④ History without a trace, that is, with no ④ line saying so? The
+# list is the union of Notion's own, 68 tools (https://developers.notion.com/guides/mcp/tools-faqs, "Where can I find
+# a complete list of Notion MCP tools?", read 16-12-2026), and the 10 more a hosted connection exposed that day (75
+# tools; marked "live only"); 3 of Notion's were not exposed then (notion-ai-search, notion-get-file-content,
+# notion-update-enabled-skills). Each tool: (status, its rule, or why it is left alone).
+# - "checked": the brain's writes, judged by the rows' and pages' checks, from a session that loaded a write skill or
+#   typed a command that writes; move, duplicate and the deletes are also ruled on their target.
+# - "target": ruled on its target alone, the page or database its input names; no write skill needed.
+# - "unguarded": a write tool that cannot remove or falsify ① or ④; guarding it would restrain normal use.
+# - "read": reads nothing into Notion.
+# A target is told from what the session read (an entity's row, a history page) and from the binding (the brain's
+# databases, the page that holds them, the catch-all row); a page the session never read is refused until fetched.
+# hooks/hooks.json's PreToolUse matcher holds exactly the "checked" and "target" tools (lib/tests).
+HOSTED_TOOLS = {
+    "notion-create-pages": ("checked", "the rows' and pages' checks: a history page of ④ lines only, under its entity, in the title's form; no page under a history page; a knowledge page's sources section; Access and the pack's rules"),
+    "notion-update-page": ("checked", "the same; on an entity's page no whole rewrite, no edit of a ④ line, no new ④ line, no apply_template, no is_skill, no allow_deleting_content; on a history page only insert_content of ④ lines at its end"),
+    "notion-move-pages": ("checked", "a module that is off, the agent's scope; refused on an entity's page or a history page moved, a history page as the new parent, or a page not read"),
+    "notion-duplicate-page": ("checked", "the agent's scope; refused on a history page or a page not read: the copy lands beside it, under ④, repeating its lines (an entity page's copy is a new row, the original's ① and ④ untouched)"),
+    "notion-delete-pages": ("checked", "refused on an entity's page, a history page, or a page not read: abrain retires a page, never trashes it"),
+    "notion-delete-databases": ("checked", "refused on a database of the brain"),
+    "notion-create-database": ("checked", "schema-tool: a pack database is made only by build-workspace, add-entity-type or module"),
+    "notion-update-data-source": ("checked", "schema-tool: a pack database's schema is changed only by those commands"),
+    "notion-create-view": ("checked", "a write skill or a schema command loaded; a view holds no ① or ④"),
+    "notion-update-view": ("checked", "the same"),
+    "notion-restore-version": ("target", "refused on an entity's page, a history page, a database of the brain, the page that holds them, or a page not read: it undoes the ① rewrites and drops the ④ lines written since"),
+    "notion-resolve-suggested-edit": ("target", "accept refused on an entity's page, a history page, a page not read, or an address that names no page: it applies an edit the guard never sees; reject allowed"),
+    "notion-convert-page-to-skill": ("target", "refused on an entity's page, a history page, or a page not read: it changes what the page is, and notion-upload-skill then rewrites a Skill whole"),
+    "notion-upload-skill": ("target", "refused on an entity's page, a history page, or a page not read: it replaces the page's title and body"),
+    "notion-convert-to-meetings-database": ("target", "refused on a database of the brain, or a view address the binding cannot place: it changes what its rows are and may add properties (live only)"),
+    "notion-create-meeting-note": ("target", "with a page as parent, refused on an entity's page, a history page, or a page not read: the note is appended to that page's text, under ④; other parents allowed (live only)"),
+    "notion-spawn-session": ("unguarded", "not refused (refusing it blocked a whole Notion feature): the Custom Agent it starts writes with its own permissions, and its writes do not pass the guard, as reference/access.md says"),
+    "notion-send-message-to-session": ("unguarded", "the same: it gives a running Custom Agent its next task"),
+    "notion-create-comment": ("unguarded", "a comment is not the page's text: ① and ④ stay as they are"),
+    "notion-update-comment": ("unguarded", "one's own comment, not the page's text"),
+    "notion-delete-comment": ("unguarded", "one's own comment, not the page's text"),
+    "notion-set-comment-reaction": ("unguarded", "a reaction on a comment"),
+    "notion-set-discussion-resolved": ("unguarded", "a discussion's state, not the page's text"),
+    "notion-create-suggested-edit": ("unguarded", "a suggestion changes nothing until it is accepted, and accepting it is ruled"),
+    "notion-create-attachment": ("unguarded", "an upload: placing it on a page goes through notion-create-pages or notion-update-page, which are checked"),
+    "notion-create-file-upload": ("unguarded", "an upload address for a local file; placing the file is checked as above"),
+    "notion-create-folder": ("unguarded", "a page's folder is not inserted in the page's text"),
+    "notion-update-folder": ("unguarded", "a folder's files, not a page's text"),
+    "notion-restore-pages": ("unguarded", "it brings pages back from the Trash and removes or rewrites nothing; abrain never trashes an entity's page or a history page"),
+    "notion-link-meeting-note-to-calendar-event": ("unguarded", "it links a meeting note to an event; no page's text changes (live only)"),
+    "notion-update-page-favorites": ("unguarded", "one person's favourites (live only)"),
+    "notion-update-sidebar-tabs": ("unguarded", "one person's sidebar (live only)"),
+    "notion-update-skill-settings": ("unguarded", "one person's settings for a Skill (live only)"),
+    "notion-update-enabled-skills": ("unguarded", "one person's enabled Skills"),
+    "notion-complete-mcp-setup": ("unguarded", "it records that a setup flow was completed (live only)"),
+    "notion-stop-session": ("unguarded", "it stops a Custom Agent session"),
+    "notion-calendar-create-events": ("unguarded", "calendar events, not Notion pages"),
+    "notion-calendar-update-events": ("unguarded", "calendar events, not Notion pages"),
+    "notion-calendar-cancel-events": ("unguarded", "calendar events, not Notion pages"),
+}
+HOSTED_TOOLS.update({tool: ("read", "") for tool in (
+    "notion-ai-search", "notion-search", "notion-connector-search", "notion-fetch", "notion-query-data-sources",
+    "notion-query-meeting-notes", "notion-list-pages", "notion-list-page-backlinks", "notion-get-self", "notion-get-teams",
+    "notion-get-groups", "notion-get-users", "notion-get-tool-access", "notion-get-comments", "notion-get-suggested-edit",
+    "notion-get-version-changes", "notion-view-version", "notion-get-async-task", "notion-download-attachment",
+    "notion-get-file-content", "notion-get-file-download-urls", "notion-download-skill", "notion-get-enabled-skills",
+    "notion-memory-search", "notion-search-agents", "notion-query-sessions", "notion-search-sessions",
+    "notion-get-session-status", "notion-wait-session", "notion-list-session-events", "notion-read-session-event",
+    "notion-calendar-list-calendars", "notion-calendar-list-events", "notion-calendar-list-coworkers-events",
+    "notion-calendar-list-calendar-resources", "notion-calendar-list-contacts",
+    "notion-get-sidebar-tabs", "notion-get-setup-guide", "notion-get-context")})  # the last three: live only
+WRITE_TOOLS = {tool for tool, (status, _rule) in HOSTED_TOOLS.items() if status == "checked"}
+TARGET_TOOLS = {tool for tool, (status, _rule) in HOSTED_TOOLS.items() if status == "target"}  # no write skill needed
+GUARDED_TOOLS = WRITE_TOOLS | TARGET_TOOLS  # the guard's matcher
+_NO_RULE_TOOLS = {"notion-create-view", "notion-update-view"}
+
+# The plugin's own search server (servers/notion_search.py): the workspace a call reads is
+# named in its ``connection`` argument (not ``workspace``: Notion's hosted notion-fetch
+# accepts extra keys and its server reads a ``workspace`` key),
+# not in the server's name. Claude Code registers a plugin's server as ``plugin:<plugin>:<server>``
+# and names its tools ``mcp__plugin_<plugin>_<server>__<tool>``
+# (https://code.claude.com/docs/en/mcp#plugin-provided-mcp-servers).
+SEARCH_SERVER_NAMES = {"plugin:abrain:notion", "plugin_abrain_notion"}
+SEARCH_ARGUMENT = "connection"
+SCHEMA_MARKER = "schema"
+WRITE_MARKER = "write"  # the session loaded a write skill, or typed a command that writes
+WRITE_SKILLS = {"abrain:remember", "abrain:ingest"}
+# The old Memory database, kept as the archive of the earlier system: by the name it has in a pack, or had before (``formerly``).
+# Packs 3.0.0 rename it « Timeline / Evidence » in place, where a session appends rows; under an earlier pack the guard refuses
+# a session's new row there.
+MEMORY_ARCHIVE_NAMES = {"Memory", "Memory archive (old OS)", "Memories", "Timeline / Evidence"}
+# A ④ History line: ``DD-MM-YYYY · what changed ...`` (a list bullet, bold, an ISO date or a date mention are tolerated).
+HISTORY_LINE = re.compile(
+    r"^\s*(?:[-*+]\s+|\d+[.)]\s+)?[*_]*(?:\d{2}-\d{2}-\d{4}|\d{4}-\d{2}-\d{2}|<(?:mention-)?date\s+start=\"\d{4}-\d{2}-\d{2}[^>]*>(?:</(?:mention-)?date>)?)[*_]*\s*·")
+WRITING_COMMANDS = {"abrain:build-workspace", "abrain:setup", "abrain:module", "abrain:add-entity-type", "abrain:open"}  # connect and doctor write nothing in Notion
+
+_TYPES = {
+    "title", "rich_text", "number", "select", "multi_select", "status", "date", "people",
+    "files", "checkbox", "url", "email", "phone_number", "relation", "rollup", "formula",
+    "unique_id", "created_time", "created_by", "last_edited_time", "last_edited_by",
+}
+_AUTO_TYPES = {"rollup", "formula", "unique_id", "created_time", "created_by", "last_edited_time", "last_edited_by"}
+_CHOICE_TYPES = {"select", "multi_select", "status"}
+_LIST_TYPES = {"multi_select", "relation", "people", "files"}
+_TEXT_TYPES = {"title", "rich_text"}
+_CONTACT_TYPES = {"email", "phone_number", "url"}
+_KINDS = {"entity", "record", "registry", "catalogue"}
+
+
+class PackError(ValueError):
+    """The pack is inconsistent: a relation, a rule or a module names something it lacks."""
+
+
+class Finding:
+    __slots__ = ("outcome", "check", "reason")
+
+    def __init__(self, outcome: str, check: str, reason: str):
+        self.outcome = outcome
+        self.check = check
+        self.reason = reason
+
+    def as_dict(self) -> dict:
+        return {"outcome": self.outcome, "check": self.check, "reason": self.reason}
+
+    def __repr__(self) -> str:
+        return "Finding(%r, %r, %r)" % (self.outcome, self.check, self.reason)
+
+
+class Verdict:
+    __slots__ = ("outcome", "reason", "findings")
+
+    def __init__(self, outcome: str, reason: str, findings: Sequence[Finding] = ()):
+        self.outcome = outcome
+        self.reason = reason
+        self.findings = tuple(findings)
+
+    @property
+    def checks(self) -> Set[str]:
+        """The ids of the checks behind the outcome."""
+        return {f.check for f in self.findings if f.outcome == self.outcome}
+
+    def as_dict(self) -> dict:
+        return {"outcome": self.outcome, "reason": self.reason, "findings": [f.as_dict() for f in self.findings]}
+
+    def __repr__(self) -> str:
+        return "Verdict(%r, %r)" % (self.outcome, self.reason)
+
+
+def _verdict(findings: List[Finding]) -> Verdict:
+    for outcome in (DENY, ASK):
+        chosen = [f for f in findings if f.outcome == outcome]
+        if chosen:
+            reasons = []
+            for f in chosen:
+                if f.reason not in reasons:
+                    reasons.append(f.reason)
+            prefix = "abrain guard refused this write: " if outcome == DENY else "abrain guard: a person must confirm: "
+            return Verdict(outcome, prefix + " | ".join(reasons), findings)
+    return Verdict(ALLOW, "", findings)
+
+
+# ---------------------------------------------------------------------------------------------
+# Loading (file reads, kept out of the checks)
+
+def packs_dir() -> Path:
+    return Path(__file__).resolve().parent.parent / "packs"
+
+
+def load_pack(name_or_path: str, directory: Optional[Path] = None) -> dict:
+    path = Path(name_or_path)
+    if path.suffix not in (".yaml", ".yml"):
+        path = Path(directory or packs_dir()) / (str(name_or_path) + ".yaml")
+    data = packyaml.load_file(path)
+    if not isinstance(data, dict) or data.get("api_version") != "abrain-pack-v1":
+        raise PackError("%s is not an abrain pack (api_version abrain-pack-v1)" % path)
+    return data
+
+
+def load_packs(directory: Optional[Path] = None) -> Dict[str, dict]:
+    result = {}
+    for path in sorted(Path(directory or packs_dir()).glob("*.yaml")):
+        pack = load_pack(str(path))
+        result[pack["name"]] = pack
+    return result
+
+
+def load_binding(path) -> dict:
+    with open(path, "r", encoding="utf-8") as handle:
+        return json.load(handle)
+
+
+# ---------------------------------------------------------------------------------------------
+# Ids and values
+
+_UUID = re.compile(
+    r"(?<![0-9A-Fa-f])([0-9A-Fa-f]{8}-?[0-9A-Fa-f]{4}-?[0-9A-Fa-f]{4}-?[0-9A-Fa-f]{4}-?[0-9A-Fa-f]{12})(?![0-9A-Fa-f])"
+)
+
+
+def normalize_id(value: Any) -> Optional[str]:
+    """The 32 lower-case hex digits of the first Notion id in value (a UUID with or without
+    dashes, a URL, ``collection://...``, ``space_permission_group-...``), or None."""
+    if not isinstance(value, str):
+        return None
+    match = _UUID.search(value)
+    if not match:
+        return None
+    return match.group(1).replace("-", "").lower()
+
+
+_HEX_DASHED = r"[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}"
+_PERSON_FORM = re.compile(r"^(?:user://%s|space_permission_group-(?:%s|[0-9A-Fa-f]{32}))$" % (_HEX_DASHED, _HEX_DASHED))
+
+
+def person_value(ident: Any) -> Optional[str]:
+    """A Notion user as the write tools take it in a people property: ``user://`` and the id with
+    its dashes. Notion refuses a bare id and ``user://`` with an id without dashes ("is not a user
+    id"); a fetch reads people back in this form."""
+    raw = normalize_id(str(ident or ""))
+    if not raw:
+        return None
+    return "user://%s-%s-%s-%s-%s" % (raw[:8], raw[8:12], raw[12:16], raw[16:20], raw[20:])
+
+
+def group_value(ident: Any) -> Optional[str]:
+    """A Notion group as the write tools take it in a people property: ``space_permission_group-``
+    and its id (accepted by notion-update-page and read back in this form;
+    ``group://`` is refused)."""
+    raw = normalize_id(str(ident or ""))
+    if not raw:
+        return None
+    return "space_permission_group-%s-%s-%s-%s-%s" % (raw[:8], raw[8:12], raw[12:16], raw[16:20], raw[20:])
+
+
+def person_form_reason(binding: dict) -> str:
+    """The accepted forms, with this session's own person, for a refusal's reason."""
+    me = person_value(binding.get("bound_user_id"))
+    company = group_value(binding.get("company_group_id"))
+    text = "each person as user:// and the id with its dashes"
+    if me:
+        text += " (the person writing: %s)" % me
+    text += "; a group as space_permission_group- and its id"
+    if company:
+        text += " (the company group: %s)" % company
+    return text
+
+
+def _ids_in(obj: Any) -> Set[str]:
+    found: Set[str] = set()
+    for text in _strings(obj):
+        for match in _UUID.finditer(text):
+            found.add(match.group(1).replace("-", "").lower())
+    return found
+
+
+def _strings(obj: Any) -> Iterable[str]:
+    if isinstance(obj, str):
+        yield obj
+    elif isinstance(obj, dict):
+        for value in obj.values():
+            for item in _strings(value):
+                yield item
+    elif isinstance(obj, (list, tuple)):
+        for value in obj:
+            for item in _strings(value):
+                yield item
+
+
+def _as_list(value: Any) -> List[Any]:
+    """The items of a property value: a list, a JSON list in a string, or one value. Observed
+    (03-12-2026): a fetch gives a list value as a list, the rows, view and SQL modes as a JSON
+    string (``"[\\"user://<uuid>\\"]"``); both read here. Several people, or a group, in one
+    value were not seen: readers of people and relations count ids with ``_refs``."""
+    if value is None:
+        return []
+    if isinstance(value, (list, tuple)):
+        return [v for v in value if v is not None and v != ""]
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return []
+        if text.startswith("["):
+            try:
+                parsed = json.loads(text)
+            except ValueError:
+                parsed = None
+            if isinstance(parsed, list):
+                return [v for v in parsed if v is not None and v != ""]
+        return [text]
+    return [value]
+
+
+def _is_empty(value: Any) -> bool:
+    return len(_as_list(value)) == 0
+
+
+def _first(value: Any) -> Optional[str]:
+    items = _as_list(value)
+    return str(items[0]) if items else None
+
+
+def _refs(value: Any) -> List[str]:
+    """Every id a people or relation value names, as 32 hex digits, or the item itself when it
+    names none. A string that names several ids gives each of them, so that a value read in a
+    form not yet seen (UNVERIFIED, see ``_as_list``) counts every person or group it holds:
+    several readers make a row shared, never private."""
+    found: List[str] = []
+    for item in _as_list(value):
+        text = str(item)
+        ids = [m.group(1).replace("-", "").lower() for m in _UUID.finditer(text)]
+        found.extend(ids if ids else [text.strip()])
+    return [f for f in found if f]
+
+
+def _checkbox(value: Any) -> Optional[bool]:
+    """UNVERIFIED for a value read back (see ``_as_list``): any form not listed is None, which
+    every caller reads as unchecked (an agent's Enabled box: the guard then refuses its writes)."""
+    if isinstance(value, bool):
+        return value
+    if value in ("__YES__", "true", "1", 1):
+        return True
+    if value in ("__NO__", "false", "0", 0):
+        return False
+    return None
+
+
+_DATE_KEY = re.compile(r"^date:(.+):(start|end|is_datetime)$")
+_PLACE_KEY = re.compile(r"^place:(.+):(name|address|latitude|longitude|google_place_id)$")
+
+
+def _normalize_properties(props: Optional[dict], title: Optional[str] = None) -> Dict[str, Any]:
+    """Property keys as the pack names them: no ``userDefined:`` prefix, a date's split keys
+    folded into one value (its start), ``title`` read as the database's title property."""
+    out: Dict[str, Any] = {}
+    for key, value in (props or {}).items():
+        name = str(key)
+        if name.lower().startswith("userdefined:"):
+            name = name[len("userdefined:"):]
+        date = _DATE_KEY.match(name)
+        if date:
+            if date.group(2) == "start":
+                out[date.group(1)] = value
+            continue
+        place = _PLACE_KEY.match(name)
+        if place:
+            if place.group(2) == "name":
+                out[place.group(1)] = value
+            continue
+        if name == "title" and title and title != "title":
+            name = title
+        out[name] = value
+    return out
+
+
+# One property comes back in several spellings by the way it was read
+# (on the same rows): a created time is "2025-01-02T03:04:05.678Z" from a fetch, the rows mode and a
+# view, and "2025-01-02 03:04:05Z" from SQL; a fetched title holds Notion markup (a date mention
+# came as "<b><date start=... /></b>"), where SQL and the rows mode gave plain text. A value read
+# back is stored in one form, so that two reads of one row compare like with like.
+_DATETIME = re.compile(r"^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?\s*(Z|[+-]\d{2}:?\d{2})?$")
+_TAG = re.compile(r"<(/?)([A-Za-z][A-Za-z0-9-]*)((?:\s+[^<>]*?)?)\s*(/?)>")
+_ATTR = re.compile(r'([A-Za-z_:-]+)="([^"]*)"')
+
+
+def canonical_datetime(value: Any) -> Any:
+    """A date-time string as ``YYYY-MM-DDTHH:MM:SSZ`` in UTC, seconds kept and fractions dropped
+    (the precision SQL reads), or as ``YYYY-MM-DDTHH:MM:SS`` when it names no zone; any other
+    value, a date alone included, is returned as it is."""
+    if not isinstance(value, str):
+        return value
+    match = _DATETIME.match(value.strip())
+    if not match:
+        return value
+    year, month, day, hour, minute, second, zone = match.groups()
+    import datetime as _dt
+    try:
+        moment = _dt.datetime(int(year), int(month), int(day), int(hour), int(minute), int(second or 0))
+    except ValueError:
+        return value
+    if zone is None:
+        return moment.strftime("%Y-%m-%dT%H:%M:%S")
+    if zone != "Z":
+        sign = 1 if zone[0] == "+" else -1
+        digits = zone[1:].replace(":", "")
+        moment -= sign * _dt.timedelta(hours=int(digits[:2]), minutes=int(digits[2:]))
+    return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+_MD_LINK = re.compile(r"\[([^\]\n]*)\]\((?:[^()\s]|\([^()\s]*\))*\)")
+_MD_BOLD = re.compile(r"\*\*(.+?)\*\*")
+
+
+def plain_text(value: Any) -> Any:
+    """A text without Notion markup, as SQL reads it: tags removed (``<b>x</b>`` gives ``x``), a
+    Markdown link reduced to its text (``[text](url)`` gives ``text``), bold sent as ``**x**``
+    given as ``x``, a self-closing mention given by its most telling attribute (a date mention by
+    its start and start time, another by its title or name), entities left as written. Observed
+    (03-12-2026): a fetch and the rows mode give ``<b>bold</b>`` and ``[link](url)``, SQL ``bold``
+    and ``link``; the date mention on 02-12-2026; other mentions are read leniently."""
+    if not isinstance(value, str) or not any(c in value for c in "<[*"):
+        return value
+
+    def render(match: "re.Match") -> str:
+        closing, tag, attrs, self_closing = match.groups()
+        if closing or not self_closing:
+            return ""
+        found = dict(_ATTR.findall(attrs or ""))
+        if tag == "date" and found.get("start"):
+            return " ".join(v for v in (found.get("start"), found.get("start-time")) if v)
+        return found.get("title") or found.get("name") or ""
+
+    text = _TAG.sub(render, value) if "<" in value else value
+    text = _MD_LINK.sub(r"\1", text)
+    text = _MD_BOLD.sub(r"\1", text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _relation_address(item: Any) -> Any:
+    """A related page in the fetch's form, ``https://app.notion.com/p/<32 hex>``, whatever form it
+    was read in (SQL gives ``https://app.notion.com/<32 hex>``); an item naming no id as read."""
+    ident = normalize_id(str(item)) if isinstance(item, str) else None
+    return "https://app.notion.com/p/%s" % ident if ident else item
+
+
+def stored_properties(props: Dict[str, Any], title: Optional[str] = None,
+                      kinds: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
+    """Properties read back from Notion as the session's cache keeps them, in one form whatever
+    the mode that read them (03-12-2026: a fetch gives lists as lists,
+    the rows, view and SQL modes as JSON strings; SQL gives text without markup, a relation's
+    address without ``/p/``, ``null`` for an empty value, and date-times as ``YYYY-MM-DD
+    HH:MM:SSZ``). ``kinds`` maps a property to its type in the pack:
+
+    - date-times: ``YYYY-MM-DDTHH:MM:SSZ`` in UTC (``canonical_datetime``), any property;
+    - title and rich text: plain text (``plain_text``), ``""`` when empty;
+    - multi-select, people, relation, files: a list, a JSON-list string decoded, ``[]`` when
+      empty; a relation's pages in the fetch's address form.
+
+    - a unique id: its number, an integer, whatever the mode (a fetch gave
+      ``"TASK-1"``, the rows and view modes ``"1"``, SQL ``1``); a value with no number, as read.
+
+    A property of a type not known here is kept as read: stripping a people or relation value
+    read in a form not yet seen (several people, a group) could lose the ids the guard counts."""
+    kinds = kinds or {}
+    out: Dict[str, Any] = {}
+    for name, value in (props or {}).items():
+        kind = "title" if title and name == title else kinds.get(name)
+        if kind in _TEXT_TYPES:
+            value = "" if value is None else plain_text(value)
+        elif kind == "unique_id":
+            number = re.search(r"(\d+)$", str(value)) if isinstance(value, (str, int)) and not isinstance(value, bool) else None
+            value = int(number.group(1)) if number else value
+        elif kind in _LIST_TYPES:
+            value = [_relation_address(v) for v in _as_list(value)] if kind == "relation" else _as_list(value)
+        out[name] = canonical_datetime(value)
+    return out
+
+
+# ---------------------------------------------------------------------------------------------
+# Packs: resolution, lint, counts
+
+def _merge_extends(pack: dict, catalog: Optional[Dict[str, dict]], seen: Tuple[str, ...] = ()) -> dict:
+    base_name = pack.get("extends")
+    if not base_name:
+        return pack
+    base_name = str(base_name).split("@")[0]
+    if base_name in seen or base_name == pack.get("name"):
+        raise PackError("pack %s: extends loops through %s" % (pack.get("name"), base_name))
+    if not catalog or base_name not in catalog:
+        raise PackError("pack %s extends %s, which is not loaded" % (pack.get("name"), base_name))
+    base = _merge_extends(catalog[base_name], catalog, seen + (pack.get("name", ""),))
+    merged = copy.deepcopy(base)
+    for key, value in pack.items():
+        if key == "databases":
+            by_name = {d["name"]: d for d in merged.get("databases", [])}
+            order = [d["name"] for d in merged.get("databases", [])]
+            for child_db in value or []:
+                name = child_db["name"]
+                if name in by_name:
+                    parent_db = copy.deepcopy(by_name[name])
+                    child_props = {p["name"]: p for p in child_db.get("properties", [])}
+                    props = [child_props.pop(p["name"], p) for p in parent_db.get("properties", [])]
+                    props.extend(child_props.values())
+                    parent_db.update({k: v for k, v in child_db.items() if k != "properties"})
+                    parent_db["properties"] = props
+                    by_name[name] = parent_db
+                else:
+                    by_name[name] = child_db
+                    order.append(name)
+            merged["databases"] = [by_name[n] for n in order]
+        elif key == "modules":
+            modules = merged.get("modules") or {}
+            modules = {m: {k: v for k, v in spec.items() if k != "default_on"} for m, spec in modules.items()}
+            modules.update(value or {})
+            merged["modules"] = modules
+        elif key == "linked_entities" and isinstance(value, dict):
+            linked = dict(merged.get("linked_entities") or {})
+            relations = {r["name"]: r for r in linked.get("relations", [])}
+            for rel in value.get("relations", []):
+                relations[rel["name"]] = rel
+            linked.update({k: v for k, v in value.items() if k != "relations"})
+            linked["relations"] = list(relations.values())
+            merged["linked_entities"] = linked
+        elif key in ("record_properties", "entity_properties"):
+            props = {p["name"]: p for p in merged.get(key, [])}
+            for p in value or []:
+                props[p["name"]] = p
+            merged[key] = list(props.values())
+        else:
+            merged[key] = value
+    merged.pop("extends", None)
+    return merged
+
+
+def _prop_spec(raw: dict, db_module: str, origin: str) -> dict:
+    if "name" not in raw or "type" not in raw:
+        raise PackError("%s: a property needs a name and a type: %r" % (origin, raw))
+    if raw["type"] not in _TYPES:
+        raise PackError("%s: unknown property type %r" % (origin, raw["type"]))
+    spec = dict(raw)
+    spec["module"] = raw.get("module", "core")
+    modules = {db_module, spec["module"]}
+    spec["requires"] = modules
+    if raw["type"] in _AUTO_TYPES:
+        spec["auto"] = True
+    if raw["type"] == "status":
+        groups = raw.get("groups") or {}
+        unknown = set(groups) - {"to_do", "in_progress", "complete"}
+        if unknown:
+            raise PackError("%s: status groups are to_do, in_progress, complete, not %s" % (origin, sorted(unknown)))
+        spec["values"] = [v for key in ("to_do", "in_progress", "complete") for v in groups.get(key, [])]
+    return spec
+
+
+def lower_first(name: str) -> str:
+    """« Status » -> « status », « Old ID » -> « old ID »; an acronym (« URL ») is kept: the contract's « Imported <name> »."""
+    first = name.split(" ", 1)[0]
+    return name if first.isupper() and len(first) > 1 else name[0].lower() + name[1:]
+
+
+_QUOTED_NAME = '"%s"'
+
+
+def contracted(pack: dict) -> dict:
+    """The pack as a built workspace reads once its contract is applied (``contract.applied``): each carried property
+    of the databases ``contract`` names is « Imported <name> » (``renamed_from`` keeps its name in the pack, ``formerly`` lets a
+    build rename a workspace not contracted yet rather than add a second column), and the rules, views and GBrain mappings that
+    name it (``follows_the_rename``) follow. The pack file keeps the pre-contract names, which the import tool and the mover read
+    (``lib/workspace.py`` ``contract_renames`` gives the same map before and after). A pack whose contract is not applied is
+    returned as it is."""
+    contract = pack.get("contract") or {}
+    if not contract.get("applied"):
+        return pack
+    pack = copy.deepcopy(pack)
+    prefix = str(contract.get("prefix") or "Imported ")
+    renamed_links: Dict[str, str] = {}
+    for raw in pack.get("databases") or []:
+        if raw.get("name") not in (contract.get("databases") or []):
+            continue
+        renames: Dict[str, str] = {}
+        for prop in raw.get("properties") or []:
+            old = str(prop.get("name") or "")
+            if prop.get("carried") and old and not old.startswith(prefix):
+                new = prefix + lower_first(old)
+                renames[old] = new
+                prop["name"] = new
+                prop["renamed_from"] = old
+                prop["formerly"] = [old] + [f for f in prop.get("formerly") or [] if f != old]
+        if not renames:
+            continue
+        for old, new in renames.items():
+            renamed_links["%s.%s" % (raw["name"], old)] = "%s.%s" % (raw["name"], new)
+
+        def name_of(value: Any) -> Any:
+            return renames.get(value, value) if isinstance(value, str) else value
+
+        for rule in raw.get("rules") or []:
+            if isinstance(rule.get("when"), dict):
+                rule["when"] = {name_of(k): v for k, v in rule["when"].items()}
+            for key in ("require", "forbid"):
+                if isinstance(rule.get(key), list):
+                    rule[key] = [name_of(v) for v in rule[key]]
+            if isinstance(rule.get("group"), list):
+                rule["group"] = [name_of(v) for v in rule["group"]]
+        for view in raw.get("views") or []:
+            dsl = view.get("dsl")
+            if isinstance(dsl, str):
+                for old, new in renames.items():
+                    dsl = dsl.replace(_QUOTED_NAME % old, _QUOTED_NAME % new)
+                view["dsl"] = dsl
+        raw["hidden_on_pages"] = [name_of(v) for v in raw.get("hidden_on_pages") or []]
+        mapping = raw.get("gbrain") if isinstance(raw.get("gbrain"), dict) else None
+        if mapping and isinstance(mapping.get("fields"), dict):
+            mapping["fields"] = {k: name_of(v) for k, v in mapping["fields"].items()}
+    for link in pack.get("link_types") or []:
+        if isinstance(link, dict) and isinstance(link.get("placed"), list):
+            link["placed"] = [renamed_links.get(v, v) for v in link["placed"]]
+    return pack
+
+
+def resolve_pack(pack: dict, modules_on: Optional[Iterable[str]] = None,
+                 catalog: Optional[Dict[str, dict]] = None, as_declared: bool = False) -> dict:
+    """The pack with its base merged, the common properties and linked-entity relations added
+    to each database, the two-way relations' inverse properties generated, and each database,
+    property and value marked active or not for the modules switched on; its contract applied when it says so, unless
+    ``as_declared`` asks for the pack file's own names (its tests, and the tools that read it before the contract)."""
+    pack = _merge_extends(pack, catalog)
+    if not as_declared:
+        pack = contracted(pack)
+    name = pack.get("name", "?")
+    declared = pack.get("modules") or {}
+    for module, spec in declared.items():
+        if not isinstance(spec, dict):
+            raise PackError("pack %s: module %s must be a mapping" % (name, module))
+    retired = pack.get("retired_modules") or {}
+    if not isinstance(retired, dict):
+        raise PackError("pack %s: retired_modules must be a mapping" % name)
+    if set(retired) & set(declared):
+        raise PackError("pack %s: the module(s) %s are both declared and retired" % (name, sorted(set(retired) & set(declared))))
+    offered = {m for m, spec in declared.items() if spec.get("offered", True) is not False}
+    if modules_on is None:
+        modules_on = [m for m in offered if declared[m].get("default_on")]
+    modules_on = set(modules_on)
+    # A module this pack retired (``retired_modules``, 2.4.0) that a settings page or a binding still names
+    # drops out, so that a workspace built before resolves, and the guard still judges its writes.
+    named_retired = sorted(modules_on & set(retired))
+    modules_on -= set(retired)
+    unknown = modules_on - set(declared)
+    if unknown:
+        raise PackError("pack %s does not declare the module(s) %s" % (name, sorted(unknown)))
+    not_offered = modules_on - offered
+    if not_offered:
+        raise PackError("pack %s does not offer the module(s) %s" % (name, sorted(not_offered)))
+    on = {"core"} | modules_on
+    known_modules = {"core"} | set(declared)
+
+    pages = {p["name"]: dict(p, module=p.get("module", "core")) for p in pack.get("pages") or []}
+    raw_dbs = pack.get("databases") or []
+    db_names = [d.get("name") for d in raw_dbs]
+    if len(set(db_names)) != len(db_names):
+        raise PackError("pack %s: a database name appears twice" % name)
+
+    linked = pack.get("linked_entities") or {}
+    linked_relations = linked.get("relations") or []
+    databases: Dict[str, dict] = {}
+    for raw in raw_dbs:
+        db_name = raw["name"]
+        kind = raw.get("kind")
+        if kind not in _KINDS:
+            raise PackError("pack %s: database %s has kind %r" % (name, db_name, kind))
+        module = raw.get("module", "core")
+        props: Dict[str, dict] = {}
+        without = set(raw.get("without") or [])
+
+        def add(prop_raw: dict, **extra: Any) -> None:
+            spec = _prop_spec(dict(prop_raw, **extra), module, "%s.%s" % (name, db_name))
+            if spec["name"] in props:
+                raise PackError("pack %s: %s has two properties named %s" % (name, db_name, spec["name"]))
+            props[spec["name"]] = spec
+
+        for prop in raw.get("properties") or []:
+            add(prop)
+        # A carried property renamed by the contract (3.0.6) keeps its pre-contract name here, so that a common one is not added twice.
+        renamed_from = {spec.get("renamed_from") for spec in props.values() if spec.get("renamed_from")}
+        linked_names: List[str] = []
+        overrides = raw.get("linked") or {}
+        one_way = bool(raw.get("links_one_way"))  # no back side on the entity's row: a page made for people shows no memory
+        if kind == "record":
+            # ``unlinked`` (3.0.0): a record database with no linked-entity relation (Agent Memory, the Confidential register),
+            # so the guard's "at least one linked entity" does not apply to it. A linked relation marked ``one_way`` has no
+            # back side whatever its database says (3.0.0: Products and Tools re-pointed at Concepts beside Terms), and so has
+            # one marked in its database's ``linked`` (the personal Tasks, Meetings and Sources on Dossiers).
+            for rel in [] if raw.get("unlinked") else linked_relations:
+                if rel["name"] in props or rel["name"] in renamed_from:
+                    continue
+                extra = dict(overrides.get(rel["name"]) or {})
+                no_back = one_way or bool(rel.get("one_way")) or bool(extra.pop("one_way", False))
+                add(dict(rel, type="relation", linked=True, one_way=no_back, **extra))
+                linked_names.append(rel["name"])
+            for prop in pack.get("record_properties") or []:
+                if prop["name"] not in props and prop["name"] not in without and prop["name"] not in renamed_from:
+                    add(prop)
+        elif kind == "entity":
+            for prop in pack.get("entity_properties") or []:
+                if prop["name"] not in props and prop["name"] not in renamed_from:
+                    add(prop)
+        rules = list(raw.get("rules") or [])
+        if kind == "record":
+            common = [r for r in pack.get("record_rules") or []
+                      if not without & (set(r.get("when") or {}) | set(r.get("require") or []) | set(r.get("forbid") or []))]
+            rules = common + rules
+        databases[db_name] = {
+            "name": db_name, "kind": kind, "module": module, "title": raw.get("title"), "zone": raw.get("zone"),
+            "properties": props, "rules": rules, "linked": linked_names,
+            "no_phone": raw.get("no_phone") == "always", "views": raw.get("views") or [],
+            "feeds_facts": bool(raw.get("feeds_facts")),
+            "back_relation_names": raw.get("back_relation_names") or {},
+            "icon": raw.get("icon"),
+            "rows_icon": raw.get("rows_icon"),  # 3.0.5: a hidden base's own icon is native, its rows keep the emoji
+            "formerly": [str(n) for n in raw.get("formerly") or []],
+            "source": dict(raw.get("source") or {}),
+        }
+
+    # Relation targets, and the modules a relation needs.
+    for db in databases.values():
+        for spec in db["properties"].values():
+            if spec["type"] != "relation":
+                continue
+            target = spec.get("to")
+            if target in databases:
+                spec["requires"] = spec["requires"] | {databases[target]["module"]}
+            elif target in pages:
+                spec["requires"] = spec["requires"] | {pages[target]["module"]}
+                spec["to_page"] = True
+            else:
+                raise PackError("pack %s: %s.%s relates to %r, which the pack does not declare" % (name, db["name"], spec["name"], target))
+
+    # Generated inverses of two-way relations.
+    for db in list(databases.values()):
+        for spec in list(db["properties"].values()):
+            if spec["type"] != "relation" or spec.get("generated") or spec.get("to_page"):
+                continue
+            target = databases[spec["to"]]
+            former: List[str] = []
+            if spec.get("linked") and spec.get("one_way"):
+                continue
+            if spec.get("linked"):
+                inverse = target["back_relation_names"].get(db["name"], db["name"])
+                former = [target["back_relation_names"].get(old, old) for old in db.get("formerly") or []]
+            else:
+                inverse = spec.get("inverse")
+            if not inverse:
+                continue
+            spec["inverse"] = inverse
+            if target["name"] == db["name"] and inverse == spec["name"]:
+                spec["symmetric"] = True
+                continue
+            if inverse in target["properties"]:
+                raise PackError("pack %s: the inverse %s.%s of %s.%s collides with a property already there" % (
+                    name, target["name"], inverse, db["name"], spec["name"]))
+            target["properties"][inverse] = {
+                "name": inverse, "type": "relation", "to": db["name"], "generated": True,
+                "inverse": spec["name"], "inverse_of": "%s.%s" % (db["name"], spec["name"]),
+                "module": "core", "requires": set(spec["requires"]),
+                "meaning": spec.get("inverse_meaning"),
+                "formerly": [f for f in former if f != inverse],
+            }
+
+    # Activity for the modules switched on, and module references.
+    for db in databases.values():
+        if db["module"] not in known_modules:
+            raise PackError("pack %s: database %s names the module %s, which is not declared" % (name, db["name"], db["module"]))
+        db["active"] = db["module"] in on
+        for spec in db["properties"].values():
+            bad = spec["requires"] - known_modules
+            if bad:
+                raise PackError("pack %s: %s.%s names the module(s) %s" % (name, db["name"], spec["name"], sorted(bad)))
+            spec["active"] = spec["requires"] <= on
+            values = list(spec.get("values") or [])
+            off_values: Dict[str, str] = {}
+            for module, extra in (spec.get("module_values") or {}).items():
+                if module not in known_modules:
+                    raise PackError("pack %s: %s.%s has values for the undeclared module %s" % (name, db["name"], spec["name"], module))
+                if module in on:
+                    values.extend(extra)
+                else:
+                    off_values.update({v: module for v in extra})
+            if spec["type"] in _CHOICE_TYPES or spec["type"] == "formula":
+                spec["active_values"] = values
+            spec["off_values"] = off_values
+            if spec.get("values_from") == "databases":
+                spec["active_values"] = None  # filled below
+    active_names = sorted(n for n, d in databases.items() if d["active"])
+    for db in databases.values():
+        for spec in db["properties"].values():
+            if spec.get("values_from") == "databases":
+                spec["active_values"] = active_names
+                spec["off_values"] = {n: databases[n]["module"] for n, d in databases.items() if not d["active"]}
+
+    resolved = {
+        "name": name, "version": pack.get("version"), "modules_declared": declared,
+        "modules_on": sorted(modules_on), "levels": pack.get("levels") or {},
+        "retired_modules": {str(k): str(v) for k, v in retired.items()}, "modules_retired": named_retired,
+        "catch_all": pack.get("catch_all") or {},
+        "pages": pages, "databases": databases,
+        "linked_at_least": int(linked.get("at_least", 0) or 0),
+        "parent_page": dict(pack.get("parent_page") or {}),
+        "starting_rows": [dict(r) for r in pack.get("starting_rows") or [] if isinstance(r, dict)],
+        "history_page": _history_page_spec(pack),
+        "emptied": {str(e.get("name")): {"into": e.get("into"), "rule": e.get("rule")} for e in pack.get("emptied") or [] if isinstance(e, dict)},
+        "compiled_truth": _compiled_truth_spec(pack),
+    }
+    _check_references(resolved)
+    return resolved
+
+
+def _compiled_truth_spec(pack: dict) -> Optional[dict]:
+    """``hub_template.compiled_truth`` as the guard reads it (packs 3.0.0): its heading, its ``max_bytes`` and the headings that
+    open it on a page, the « ① Current state » of a hub not relabelled yet after the pack's own; the evidence line
+    that follows the text in the template. None when the pack declares no hub template."""
+    hub = pack.get("hub_template") if isinstance(pack.get("hub_template"), dict) else {}
+    spec = hub.get("compiled_truth") if isinstance(hub.get("compiled_truth"), dict) else {}
+    if not str(spec.get("heading") or "").strip():
+        return None
+    sections = (pack.get("page_structure") or {}).get("sections") if isinstance(pack.get("page_structure"), dict) else None
+    legacy = [str(sec.get("heading")) for sec in sections or [] if isinstance(sec, dict) and sec.get("key") == "current" and sec.get("heading")]
+    return {"heading": str(spec["heading"]), "max_bytes": int(spec.get("max_bytes") or 2048),
+            "headings": [str(spec["heading"])] + legacy, "evidence_line": str(hub.get("evidence_line") or "")}
+
+
+def _history_page_spec(pack: dict) -> Optional[dict]:
+    """The pack's ``page_structure.history_page`` as ``{"title", "max_lines"}``, or None when it
+    declares none. The title holds ``{entity}`` and ``{n}``; ``max_lines`` is a whole number."""
+    raw = (pack.get("page_structure") or {}).get("history_page") if isinstance(pack.get("page_structure"), dict) else None
+    if not isinstance(raw, dict) or not str(raw.get("title") or "").strip():
+        return None
+    title = str(raw["title"])
+    if "{entity}" not in title or "{n}" not in title or not title.split("{entity}", 1)[0].strip():
+        raise PackError("pack %s: page_structure.history_page.title must start with words, then hold {entity} and {n}" % pack.get("name"))
+    max_lines = raw.get("max_lines")
+    if not isinstance(max_lines, int) or isinstance(max_lines, bool) or max_lines < 1:
+        raise PackError("pack %s: page_structure.history_page.max_lines must be a whole number of lines" % pack.get("name"))
+    return {"title": title, "max_lines": max_lines}
+
+
+def _check_references(resolved: dict) -> None:
+    name = resolved["name"]
+    databases = resolved["databases"]
+    for db in databases.values():
+        props = db["properties"]
+        for rule in db["rules"]:
+            referenced: List[str] = []
+            for key in ("when", "require_values"):
+                referenced.extend((rule.get(key) or {}).keys())
+            for key in ("require", "forbid", "when_set"):
+                referenced.extend(rule.get(key) or [])
+            group = rule.get("group")
+            if isinstance(group, list):
+                referenced.extend(group)
+            elif group not in (None, "linked_entities"):
+                raise PackError("pack %s: %s has a rule on the unknown group %r" % (name, db["name"], group))
+            for prop in referenced:
+                if prop not in props:
+                    raise PackError("pack %s: a rule of %s names %s, which it lacks" % (name, db["name"], prop))
+        for spec in props.values():
+            if spec["type"] in ("select", "multi_select", "status") and not (
+                    spec.get("values") or spec.get("module_values") or spec.get("open") or spec.get("values_from")):
+                raise PackError("pack %s: %s.%s lists no values and is not marked open" % (name, db["name"], spec["name"]))
+    for db in databases.values():
+        source = db.get("source") or {}
+        for rel in source.get("relations") or []:
+            if rel not in db["properties"]:
+                raise PackError("pack %s: %s names the source relation %s, which it lacks" % (name, db["name"], rel))
+    levels = resolved["levels"]
+    access = levels.get("access_property")
+    if access:
+        sensitive = (levels.get("sensitive") or {}).get("property")
+        for db in databases.values():
+            if db["kind"] == "record" and (access not in db["properties"] or sensitive not in db["properties"]):
+                raise PackError("pack %s: record database %s lacks %s or %s" % (name, db["name"], access, sensitive))
+    catch_all = resolved["catch_all"]
+    if catch_all:
+        db = databases.get(catch_all.get("database"))
+        if db is None:
+            raise PackError("pack %s: the catch-all names the unknown database %s" % (name, catch_all.get("database")))
+        kind = db["properties"].get("Kind")
+        if catch_all.get("kind") and (kind is None or catch_all["kind"] not in (kind.get("values") or [])):
+            raise PackError("pack %s: the catch-all's kind %s is not a Kind of %s" % (name, catch_all.get("kind"), db["name"]))
+
+
+def validate_pack(pack: dict, catalog: Optional[Dict[str, dict]] = None) -> List[str]:
+    """Problems found resolving the pack with every offered module on, then with none, and its
+    icons' (``icon_problems``)."""
+    problems = []
+    declared = pack.get("modules") or {}
+    offered = [m for m, spec in declared.items() if isinstance(spec, dict) and spec.get("offered", True) is not False]
+    for modules in (offered, []):
+        try:
+            resolved = resolve_pack(pack, modules, catalog)
+        except PackError as error:
+            problems.append(str(error))
+            continue
+        if modules == offered:
+            problems.extend(icon_problems(resolved))
+    return problems
+
+
+# ---------------------------------------------------------------------------------------------
+# Icons (every page and database of abrain carries an emoji)
+
+_VARIATION = re.compile("[\ufe0e\ufe0f]")
+# Packs 3.0.5: what is hidden takes a native Notion icon, written as the hosted connection takes it,
+# ``icons/<name>_<color>`` (https://developers.notion.com/reference/emoji-and-icon, « Icon »: a name and one of ten colours; an
+# unknown name is refused). The same icon read back as Notion's object or its public address compares equal.
+ICON_COLORS = ("gray", "lightgray", "brown", "yellow", "orange", "green", "blue", "purple", "pink", "red")
+NATIVE_ICON = re.compile(r"^icons/([a-z0-9]+(?:-[a-z0-9]+)*)_(%s)$" % "|".join(ICON_COLORS))
+# The forms a fetch shows (measured on 18-12-2026): « icons/archive_gray » on the page itself, « /icons/database_gray.svg »
+# on a child database's tag; and the public address an external icon names.
+_NATIVE_URL = re.compile(r"^(?:https://www\.notion\.so)?/?icons/([a-z0-9]+(?:-[a-z0-9]+)*)_(%s)(?:\.svg)?$" % "|".join(ICON_COLORS))
+
+
+def native_icon(icon: Any) -> bool:
+    """Whether an icon is a native Notion icon in the packs' form, ``icons/<name>_<color>``."""
+    return isinstance(icon, str) and bool(NATIVE_ICON.match(icon.strip()))
+
+
+def icon_key(icon: Any) -> Optional[str]:
+    """An icon as two are compared: an emoji with its variation selectors and spacing left out
+    (Notion may echo U+FE0F where it was not sent); a native icon as ``icons/<name>_<color>``, its public address
+    (Notion's ``/icons/<name>_<color>.svg``) included; None when there is none."""
+    if not isinstance(icon, str):
+        return None
+    key = _VARIATION.sub("", icon).strip()
+    url = _NATIVE_URL.match(key)
+    if url:
+        return "icons/%s_%s" % (url.group(1), url.group(2))
+    return key or None
+
+
+def same_icon(a: Any, b: Any) -> bool:
+    return icon_key(a) is not None and icon_key(a) == icon_key(b)
+
+
+def valid_icon(icon: Any) -> bool:
+    """One emoji (``_one_emoji``) or one native Notion icon (``native_icon``)."""
+    return _one_emoji(icon) or native_icon(icon)
+
+
+def _one_emoji(icon: Any) -> bool:
+    """One emoji written as one code point (no joiner, no selector, no skin tone): what the packs
+    use, so that what Notion echoes compares equal."""
+    if not isinstance(icon, str) or len(icon) != 1:
+        return False
+    code = ord(icon)
+    return code >= 0x1F000 or 0x2600 <= code <= 0x27BF or 0x2B00 <= code <= 0x2BFF
+
+
+def icon_targets(resolved: dict) -> List[dict]:
+    """Every icon the resolved pack gives, in order: each active database, the parent page, each
+    page of a module on, each row it names. Each ``{"kind": "database" | "parent" | "page" |
+    "row", "name", "icon"}`` (a row's ``database`` too)."""
+    out: List[dict] = []
+    on = {"core"} | set(resolved.get("modules_on") or [])
+    for name, db in resolved["databases"].items():
+        if db.get("active"):
+            out.append({"kind": "database", "name": name, "icon": db.get("icon")})
+    parent = resolved.get("parent_page") or {}
+    if parent:
+        out.append({"kind": "parent", "name": "parent", "icon": parent.get("icon")})
+    for name, page in (resolved.get("pages") or {}).items():
+        if page.get("module", "core") in on:
+            out.append({"kind": "page", "name": name, "icon": page.get("icon")})
+    for row in resolved.get("starting_rows") or []:
+        db = resolved["databases"].get(row.get("database")) or {}
+        if db.get("active"):
+            out.append({"kind": "row", "name": row.get("row"), "database": row.get("database"), "icon": row.get("icon")})
+    return out
+
+
+def icon_problems(resolved: dict) -> List[str]:
+    """What breaks the icons' rules in a resolved pack (every offered module on): a database, page
+    or named row with no icon or not one emoji, and an emoji used twice."""
+    problems, seen = [], {}
+    for target in icon_targets(resolved):
+        label = "%s %s" % (target["kind"], target["name"] if target["kind"] != "row" else "%s/%s" % (target["database"], target["name"]))
+        icon = target.get("icon")
+        if not valid_icon(icon):
+            problems.append("pack %s: the %s has %s, not one emoji or one Notion icon (icons/<name>_<color>)" % (
+                resolved["name"], label, "no icon" if icon is None else "the icon %r" % icon))
+            continue
+        if icon_key(icon) in seen:
+            problems.append("pack %s: the %s and the %s share the icon %s" % (resolved["name"], seen[icon_key(icon)], label, icon))
+        seen.setdefault(icon_key(icon), label)
+    catch = resolved.get("catch_all") or {}
+    if catch and not any(r.get("database") == catch.get("database") and r.get("row") == catch.get("row") for r in resolved.get("starting_rows") or []):
+        problems.append("pack %s: the catch-all %s is not among the starting rows, so it has no icon" % (resolved["name"], catch.get("row")))
+    return problems
+
+
+def row_icon(resolved: dict, database: str, title: Any = None) -> Optional[str]:
+    """The icon a new row of ``database`` takes: the pack's own for a row it names (the catch-all,
+    the starting dossiers), else its database's rows' icon (``rows_icon``: a hidden base whose own icon is a native Notion icon,
+    3.0.5, keeps the emoji on its rows), else its database's. For the skills and the import."""
+    name = " ".join(str(title or "").split())
+    for row in resolved.get("starting_rows") or []:
+        if row.get("database") == database and name and " ".join(str(row.get("row") or "").split()) == name:
+            return row.get("icon")
+    db = (resolved.get("databases") or {}).get(database) or {}
+    return db.get("rows_icon") or db.get("icon")
+
+
+def pack_counts(pack: dict, catalog: Optional[Dict[str, dict]] = None) -> Dict[str, int]:
+    """Counts with every offered module on. Fields are the properties each database declares or
+    receives from the pack's common lists (linked entities included), generated inverses not
+    included; relations are the relation properties so counted; closed selects are the select,
+    multi-select and status properties with a closed list of values."""
+    declared = pack.get("modules") or {}
+    offered = [m for m, spec in declared.items() if spec.get("offered", True) is not False]
+    resolved = resolve_pack(pack, offered, catalog)
+    counts = {"databases": 0, "fields": 0, "relations": 0, "two_way_relations": 0, "inverse_properties": 0,
+              "closed_selects": 0, "required_fields": 0, "rules": 0, "views": 0}
+    for db in resolved["databases"].values():
+        counts["databases"] += 1
+        counts["rules"] += len(db["rules"])
+        counts["views"] += len(db["views"])
+        for spec in db["properties"].values():
+            if spec.get("generated"):
+                counts["inverse_properties"] += 1
+                continue
+            counts["fields"] += 1
+            if spec["type"] == "relation":
+                counts["relations"] += 1
+                if spec.get("inverse"):
+                    counts["two_way_relations"] += 1
+            if spec["type"] in _CHOICE_TYPES and not spec.get("open") and (spec.get("values") or spec.get("module_values") or spec.get("values_from") == "databases"):
+                counts["closed_selects"] += 1
+            if spec.get("required"):
+                counts["required_fields"] += 1
+    return counts
+
+
+# ---------------------------------------------------------------------------------------------
+# Shapes: secrets and phones
+
+def _luhn(digits: str) -> bool:
+    total = 0
+    for index, char in enumerate(reversed(digits)):
+        value = int(char)
+        if index % 2 == 1:
+            value *= 2
+            if value > 9:
+                value -= 9
+        total += value
+    return total % 10 == 0
+
+
+def _card_brand(digits: str) -> bool:
+    if len(digits) == 15:
+        return digits[:2] in ("34", "37")
+    if len(digits) == 16:
+        if digits[0] == "4":
+            return True
+        if 51 <= int(digits[:2]) <= 55 or 2221 <= int(digits[:4]) <= 2720:
+            return True
+        return digits.startswith("6011") or digits.startswith("65") or 644 <= int(digits[:3]) <= 649
+    return False
+
+
+def _iban_ok(candidate: str) -> bool:
+    text = candidate.replace(" ", "").upper()
+    if not (15 <= len(text) <= 34):
+        return False
+    rearranged = text[4:] + text[:4]
+    digits = "".join(str(int(c, 36)) for c in rearranged)
+    return int(digits) % 97 == 1
+
+
+def _nir_ok(match: "re.Match") -> bool:
+    sex, year, month, dept, commune, order, key = match.groups()
+    month_value = int(month)
+    if not (1 <= month_value <= 12 or 20 <= month_value <= 42 or 50 <= month_value <= 99):
+        return False
+    dept_digits = {"2A": "19", "2B": "18"}.get(dept.upper(), dept)
+    number = int(sex + year + month + dept_digits + commune + order)
+    return 97 - (number % 97) == int(key)
+
+
+_SCRUB = re.compile(
+    r"https?://[^\s)\]>\"']*notion\.(?:so|site|com)[^\s)\]>\"']*|(?:collection|user|view)://[0-9A-Fa-f-]+|"
+    r"space_permission_group-[0-9A-Fa-f-]+|" + _UUID.pattern
+)
+
+_SECRET_PATTERNS: List[Tuple[str, "re.Pattern", Any]] = [
+    ("private key", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"), None),
+    ("API token", re.compile(
+        r"(?<![A-Za-z0-9])(?:sk-(?:ant-|proj-)?[A-Za-z0-9_\-]{20,}|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{22,}|"
+        r"xox[abposr]-[A-Za-z0-9\-]{10,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_\-]{35}|ntn_[A-Za-z0-9]{30,}|"
+        r"secret_[A-Za-z0-9]{30,}|glpat-[A-Za-z0-9_\-]{20,}|(?:sk|rk)_live_[A-Za-z0-9]{16,})"), None),
+    ("token (JWT)", re.compile(r"eyJ[A-Za-z0-9_\-]{8,}\.eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}"), None),
+    ("key or token", re.compile(
+        r"(?i)\b(?:api[_ -]?key|secret[_ -]?key|client[_ -]?secret|access[_ -]?key|auth[_ -]?token|access[_ -]?token|bearer|token|secret)"
+        r"\s*[:=]\s*[\"']?([A-Za-z0-9_\-./+=]{16,})"), "mixed"),
+    ("password", re.compile(r"(?i)\b(?:password|passwd|pwd|passcode|mot de passe|mdp)\s*[:=]\s*(\S{6,})"), "password"),
+    ("card number", re.compile(r"(?<![\w-])(\d(?:[ -]?\d){14,15})(?![\w-])"), "card"),
+    ("account number (IBAN)", re.compile(r"(?<![A-Za-z0-9])([A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){2,7}(?: ?[A-Z0-9]{1,4})?)(?![A-Za-z0-9])"), "iban"),
+    ("account number", re.compile(
+        r"(?i)\b(?:account (?:number|no\.?|#)|num[ée]ro de compte|n[°o] de compte|compte n[°o]|RIB)\b\D{0,15}?([A-Z0-9](?:[ -]?[A-Z0-9]){7,33})"), "digits8"),
+    ("social-security number", re.compile(
+        r"(?<![\w])([12]) ?(\d{2}) ?(\d{2}) ?(\d{2}|2[ABab]) ?(\d{3}) ?(\d{3}) ?(\d{2})(?![\w])"), "nir"),
+    ("social-security number", re.compile(r"(?<![\w-])(?!000|666|9\d\d)\d{3}-(?!00)\d{2}-(?!0000)\d{4}(?![\w-])"), None),
+    ("tax-reference number", re.compile(
+        r"(?i)\b(?:num[ée]ro fiscal|n[°o] fiscal|identifiant fiscal|r[ée]f[ée]rence fiscale|tax reference|tax id|taxpayer id|SPI|NIF|TIN)\b"
+        r"\D{0,20}?([0-3](?: ?\d){12})(?!\d)"), None),
+    ("access code", re.compile(
+        r"(?i)\b(?:digicode|code d['’]acc[eè]s|code (?:de la )?porte|access code|door code|code pin|pin(?: code)?)\b\s*[:=]?\s*([0-9A-Z#*]{4,10})\b"), "code"),
+]
+
+_PASSWORD_SYMBOLS = set("!@#$%^&*()-_=+[]{};:<>/?|~`\\")
+
+
+def _accept(kind: Any, match: "re.Match") -> bool:
+    if kind is None:
+        return True
+    value = match.group(1) if match.groups() else match.group(0)
+    if kind == "mixed":
+        return bool(re.search(r"[A-Za-z]", value) and re.search(r"\d", value))
+    if kind == "password":
+        value = value.rstrip(".,;:'\")")
+        if len(value) < 6 or set(value) <= set("*x•.") or value.startswith("<") or value.startswith("["):
+            return False
+        has_digit = any(c.isdigit() for c in value)
+        has_symbol = any(c in _PASSWORD_SYMBOLS for c in value)
+        has_case = any(c.isupper() for c in value) and any(c.islower() for c in value)
+        return has_digit or has_symbol or has_case
+    if kind == "card":
+        digits = re.sub(r"\D", "", value)
+        return _card_brand(digits) and _luhn(digits)
+    if kind == "iban":
+        return _iban_ok(value)
+    if kind == "digits8":
+        return len(re.sub(r"\D", "", value)) >= 8
+    if kind == "nir":
+        return _nir_ok(match)
+    if kind == "code":
+        return sum(c.isdigit() for c in value) >= 3
+    return True
+
+
+def find_secret_shapes(text: str) -> List[str]:
+    """The kinds of secret or identifier shapes found in text, Notion ids and
+    Notion URLs left out."""
+    if not text:
+        return []
+    clean = _SCRUB.sub(" ", text)
+    found: List[str] = []
+    for label, pattern, kind in _SECRET_PATTERNS:
+        for match in pattern.finditer(clean):
+            if _accept(kind, match):
+                if label not in found:
+                    found.append(label)
+                break
+    return found
+
+
+_PHONE_PATTERNS = [
+    re.compile(r"(?<![\w+])(?:\+|00)[1-9](?:[ .\-]?\(?\d\)?){7,14}(?![\w])"),
+    re.compile(r"(?<![\w])0[1-9]([ .\-]?)\d{2}(?:\1\d{2}){3}(?![\w])"),
+    re.compile(r"(?<![\w])\(?\d{3}\)?[ .\-]\d{3}[ .\-]\d{4}(?![\w])"),
+    re.compile(r"(?<![\w])\d{8,15}@(?:s\.whatsapp\.net|c\.us|g\.us|lid)\b"),
+    # France's code with no plus sign, in the usual groups only ("33 6 11 22 33 44", dots or
+    # hyphens, "(0)" allowed): the separator is required, so a contiguous
+    # 33 and nine digits (a run, message or session id as often as a phone) stays out.
+    re.compile(r"(?<![\w.+\-/@:=#~%$€£])33[ .\-]?\(?0?\)?[1-9]([ .\-])\d{2}(?:\1\d{2}){3}(?![\w\-/@]|[.,]\d)"),
+]
+
+
+def find_phone_shapes(text: str) -> List[str]:
+    """Phone-shaped strings in text (international, French, North American, messaging ids),
+    Notion ids and Notion URLs left out."""
+    if not text:
+        return []
+    clean = _SCRUB.sub(" ", text)
+    found: List[str] = []
+    for pattern in _PHONE_PATTERNS:
+        for match in pattern.finditer(clean):
+            if match.group(0) not in found:
+                found.append(match.group(0))
+    return found
+
+
+# ---------------------------------------------------------------------------------------------
+# Levels
+
+def _is_group_reference(value: str) -> bool:
+    """A group as Notion's MCP writes it (``space_permission_group-<uuid>``) or reads it back
+    (``space_permission_group://<uuid>``: the query tool's filter form, read on 02-12-2026; how a
+    fetch or the rows mode give a group in Access is UNVERIFIED). A value that names a group
+    anywhere counts, so that a group inside markup still makes the row shared."""
+    return "space_permission_group" in value.strip().lower()
+
+
+def level_of(access: Any, binding: dict) -> Optional[str]:
+    """The level an Access value gives: the company group -> internal; a group or
+    several entries -> shared; one person -> private; empty -> None. Every id a value names
+    counts (``_refs``): a value read in a form not yet seen is never taken for one person."""
+    values = [str(v) for v in _as_list(access)]
+    if not values:
+        return None
+    company = normalize_id(binding.get("company_group_id") or "")
+    groups = {normalize_id(g) for g in binding.get("group_ids") or []} | ({company} if company else set())
+    ids = _refs(values)
+    if company and company in ids:
+        return "internal"
+    if len(set(ids)) > 1 or any(_is_group_reference(v) for v in values) or any(i in groups for i in ids):
+        return "shared"
+    return "private"
+
+
+def _rank(level: Optional[str], levels: dict) -> int:
+    order = list(levels.get("order") or ["private", "shared", "internal", "public"])
+    return order.index(level) if level in order else -1
+
+
+def _who(value: str, binding: dict) -> str:
+    ident = normalize_id(value) or value
+    company = normalize_id(binding.get("company_group_id") or "")
+    if company and ident == company:
+        return "the company group (%s)" % value
+    if _is_group_reference(value) or ident in {normalize_id(g) for g in binding.get("group_ids") or []}:
+        return "the group %s" % value
+    return "the person %s" % value
+
+
+# ---------------------------------------------------------------------------------------------
+# Binding lookups
+
+def _view_ids(entry: Any) -> Set[str]:
+    """The view ids a binding's database entry records (``view_ids``), as 32 hex digits."""
+    if not isinstance(entry, dict):
+        return set()
+    views = entry.get("view_ids") or []
+    if isinstance(views, str):
+        views = [views]
+    return {i for i in (normalize_id(str(v)) for v in views if v) if i}
+
+
+def _binding_ids(binding: dict) -> Dict[str, str]:
+    """Every database, data source, view and page id recorded for a connection, with a label."""
+    recorded: Dict[str, str] = {}
+    for name, entry in (binding.get("databases") or {}).items():
+        entry = entry if isinstance(entry, dict) else {"database_id": entry}
+        for key in ("database_id", "data_source_id"):
+            ident = normalize_id(entry.get(key) or "")
+            if ident:
+                recorded[ident] = "the %s database" % name
+        for ident in _view_ids(entry):
+            recorded.setdefault(ident, "a view of the %s database" % name)
+    for name, entry in (binding.get("pages") or {}).items():
+        entry = entry if isinstance(entry, dict) else {"page_id": entry}
+        for key in ("page_id", "database_id", "data_source_id"):
+            ident = normalize_id(entry.get(key) or "")
+            if ident:
+                recorded[ident] = "the %s page" % name
+    for name, entry in wiki_entries(binding).items():
+        for key in ("page_id", "database_id", "data_source_id"):
+            ident = normalize_id(str(entry.get(key) or ""))
+            if ident:
+                recorded.setdefault(ident, "the wiki %s" % name)
+    for value in binding.get("page_ids") or []:
+        ident = normalize_id(value)
+        if ident:
+            recorded.setdefault(ident, "a page")
+    ident = normalize_id(binding.get("workspace_id") or "")
+    if ident:
+        recorded[ident] = "the workspace"
+    return recorded
+
+
+def wiki_entries(binding: dict) -> Dict[str, dict]:
+    """The wikis /abrain:connect recorded in the binding: name -> {"page_id", "data_source_id"}."""
+    return {str(n): e for n, e in (binding.get("wikis") or {}).items() if isinstance(e, dict)}
+
+
+def recorded_wiki(binding: dict, ident: Any) -> Optional[str]:
+    """The name of the recorded wiki whose page or data source ``ident`` is, else None."""
+    ident = normalize_id(str(ident or ""))
+    if not ident:
+        return None
+    for name, entry in wiki_entries(binding).items():
+        if ident in {normalize_id(str(entry.get(k) or "")) for k in ("page_id", "database_id", "data_source_id")}:
+            return name
+    return None
+
+
+def _target_in_binding(binding: dict, ident: str) -> Tuple[Optional[str], Optional[str]]:
+    """(name, 'database', 'page' or 'wiki') for a database, data source, page or wiki id of the binding."""
+    for name, entry in (binding.get("databases") or {}).items():
+        entry = entry if isinstance(entry, dict) else {"database_id": entry}
+        if ident in {normalize_id(entry.get(k) or "") for k in ("database_id", "data_source_id")}:
+            return name, "database"
+    for name, entry in (binding.get("pages") or {}).items():
+        entry = entry if isinstance(entry, dict) else {"page_id": entry}
+        if ident in {normalize_id(entry.get(k) or "") for k in ("page_id", "database_id", "data_source_id")}:
+            return name, "page"
+    wiki = recorded_wiki(binding, ident)
+    if wiki:
+        return wiki, "wiki"
+    return None, None
+
+
+def _view_in_binding(binding: dict, ident: Optional[str]) -> Optional[str]:
+    """The pack database whose views the binding lists ``ident`` among, or None. Kept apart from
+    ``_target_in_binding``, which judges a write's parent: a view is never a parent."""
+    if not ident:
+        return None
+    for name, entry in (binding.get("databases") or {}).items():
+        if ident in _view_ids(entry):
+            return name
+    return None
+
+
+def _other_workspace_findings(tool_input: Any, bindings: Dict[str, dict], here: Optional[str]) -> List[Finding]:
+    """Ids recorded for another connection, wherever they sit in the input: a bare id, or inside
+    an address (``https://app.notion.com/p/<32 hex>``, ``collection://<uuid>``, ``view://<uuid>``,
+    a pasted ``www.notion.so`` link). Addresses carry no workspace name (see the module's
+    docstring), so the binding's ids are the only way to tell the workspaces apart."""
+    findings = []
+    ids = _ids_in(tool_input)
+    for connection, binding in bindings.items():
+        if connection == here:
+            continue
+        recorded = _binding_ids(binding)
+        for ident in sorted(ids & set(recorded)):
+            if here is None:
+                reason = "%s belongs to the workspace of %s: write through that connection, so that the guard applies" % (recorded[ident], connection)
+            else:
+                reason = "%s of the %s workspace appears in a write through %s: no Notion link or address of one workspace in the other; write it through %s" % (
+                    recorded[ident], connection, here, connection)
+            findings.append(Finding(DENY, "other-workspace-id", reason))
+    return findings
+
+
+# ---------------------------------------------------------------------------------------------
+# The checks on one row
+
+def _cond(condition: dict, merged: dict) -> Optional[bool]:
+    """True, False, or None when a property it reads is unknown or empty."""
+    for prop, expected in (condition or {}).items():
+        if prop not in merged:
+            return None
+        values = [str(v) for v in _as_list(merged[prop])]
+        if not values:
+            return None
+        if isinstance(expected, dict) and "not" in expected:
+            if any(v in expected["not"] for v in values):
+                return False
+        elif not any(v in expected for v in values):
+            return False
+    return True
+
+
+def _text_values(props: Dict[str, Any], db: Optional[dict]) -> List[str]:
+    """Text a person reads: title and text properties, and unknown properties' strings;
+    contact properties, relations, people and files left out."""
+    texts = []
+    for name, value in props.items():
+        spec = (db or {}).get("properties", {}).get(name) if db else None
+        if spec is not None:
+            if spec.get("contact") or spec["type"] in _CONTACT_TYPES or spec["type"] in ("relation", "people", "files"):
+                continue
+            if spec["type"] not in _TEXT_TYPES and spec["type"] not in _CHOICE_TYPES:
+                continue
+        texts.extend(str(v) for v in _as_list(value) if isinstance(v, (str, int, float)))
+    return texts
+
+
+def _secret_findings(props: Dict[str, Any], content: str, db: Optional[dict]) -> List[Finding]:
+    texts = [content] if content else []
+    for name, value in props.items():
+        spec = (db or {}).get("properties", {}).get(name) if db else None
+        if spec is not None and spec["type"] in ("relation", "people", "files"):
+            continue
+        texts.extend(str(v) for v in _as_list(value) if isinstance(v, (str, int, float)))
+    found: List[str] = []
+    for text in texts:
+        for label in find_secret_shapes(text):
+            if label not in found:
+                found.append(label)
+    if found:
+        return [Finding(DENY, "secret-shape", "a %s shape is in the write: secrets and identifiers that open an account are never written in Notion: "
+                        "remove it and send the write again; the page may say where it is kept" % " and a ".join(found))]
+    return []
+
+
+def _row_findings(*, op: str, db: dict, pack: dict, binding: dict, write: Dict[str, Any], content: str,
+                  state: Optional[dict], complete: bool, context: dict, skip_required: bool = False,
+                  page_label: str = "this row") -> List[Finding]:
+    findings: List[Finding] = []
+    props = db["properties"]
+    name = db["name"]
+    waived: Set[str] = set()
+
+    merged: Dict[str, Any] = {}
+    if op == "create":
+        merged = {p: None for p in props}
+        merged.update(write)
+        complete = True
+    else:
+        merged = dict(state or {})
+        merged.update(write)
+        if complete:
+            for p in props:
+                merged.setdefault(p, None)
+
+    # Properties the database does not declare.
+    for prop in write:
+        if prop not in props:
+            findings.append(Finding(DENY, "undeclared-property", "%s declares no property %r: write only the properties its pack declares (a misspelt name, or one of another database or workspace)" % (
+                name, prop)))
+
+    # An open row never points to the confidential register: the link lives on the register's side.
+    if db.get("zone") != "confidential" and context.get("run") != "import":
+        for prop, value in write.items():
+            spec = props.get(prop)
+            target = (pack["databases"].get(str((spec or {}).get("to") or "")) or {}) if spec and spec["type"] == "relation" else {}
+            if target.get("zone") == "confidential":  # empty included: a session never removes a citation the import restored
+                findings.append(Finding(DENY, "register-link", REGISTER_LINK_REASON % (name, prop, target["name"], prop)))
+
+    # Properties and values of a module that is off.
+    for prop, value in write.items():
+        spec = props.get(prop)
+        if spec is None:
+            continue
+        if not spec["active"]:
+            off = sorted(spec["requires"] - ({"core"} | set(pack["modules_on"])))
+            findings.append(Finding(DENY, "module-off", module_off_reason("%s.%s" % (name, prop), off[0] if off else None)))
+            continue
+        for item in _as_list(value):
+            if str(item) in spec.get("off_values", {}):
+                findings.append(Finding(DENY, "module-off", module_off_reason("%s.%s = %s" % (name, prop, item), spec["off_values"][str(item)])))
+
+    # Closed selects, limits, numbers, single lines.
+    for prop, value in write.items():
+        spec = props.get(prop)
+        if spec is None or not spec["active"] or spec.get("auto"):
+            continue
+        items = _as_list(value)
+        allowed = spec.get("active_values")
+        if spec["type"] in _CHOICE_TYPES and allowed is not None and not spec.get("open"):
+            if spec["type"] in ("select", "status") and len(items) > 1:
+                findings.append(Finding(DENY, "closed-select", "%s.%s takes one value, not %d: send one of %s" % (
+                    name, prop, len(items), ", ".join(allowed))))
+            for item in items:
+                if str(item) not in allowed and str(item) not in spec.get("off_values", {}):
+                    findings.append(Finding(DENY, "closed-select", "%s.%s does not take %r: send one of its values, %s" % (
+                        name, prop, item, ", ".join(allowed))))
+        if spec["type"] == "relation" and spec.get("limit") and len(items) > int(spec["limit"]):
+            findings.append(Finding(DENY, "required", "%s.%s holds %d pages; it is limited to %s: keep the most specific" % (name, prop, len(items), spec["limit"])))
+        if spec["type"] == "number" and items:
+            rule = spec.get("number") or {}
+            try:
+                number = Decimal(str(items[0]))
+            except (InvalidOperation, ValueError):
+                findings.append(Finding(DENY, "pack-rule", "%s.%s takes a number, not %r: send the number alone" % (name, prop, items[0])))
+                continue
+            if "min" in rule and number < Decimal(str(rule["min"])) or "max" in rule and number > Decimal(str(rule["max"])):
+                check = "confidence-grid" if "step" in rule else "pack-rule"
+                findings.append(Finding(DENY, check, "%s.%s = %s is outside %s to %s: send a value from %s to %s" % (
+                    name, prop, number, rule.get("min"), rule.get("max"), rule.get("min"), rule.get("max"))))
+            elif "step" in rule and number % Decimal(str(rule["step"])) != 0:
+                findings.append(Finding(DENY, "confidence-grid", "%s.%s = %s is off the %s grid: send the nearest multiple of %s" % (
+                    name, prop, number, rule["step"], rule["step"])))
+        if spec.get("single_line") and items and "\n" in str(items[0]).strip():
+            findings.append(Finding(DENY, "pack-rule", "%s.%s is one line: keep it on one line and put the detail in the page's text" % (name, prop)))
+        if spec["type"] == "people":
+            # Notion takes one form only; the guard names it before Notion refuses.
+            wrong = [str(item) for item in items if not _PERSON_FORM.match(str(item).strip())]
+            if wrong:
+                findings.append(Finding(DENY, "person-form", "%s.%s does not take %r: write %s" % (
+                    name, prop, wrong[0], person_form_reason(binding))))
+
+    # Required fields.
+    if not skip_required:
+        for prop, spec in props.items():
+            if not spec.get("required") or not spec["active"] or spec.get("auto") or spec["type"] == "checkbox":
+                continue
+            if spec.get("carried") and context.get("run") != "import":
+                continue  # packs 3.0.0: a carried property is kept for what the import sends; a session's row is not held to it
+            if prop in waived and not (op == "update" and prop in write):
+                continue
+            if op == "create" and _is_empty(merged.get(prop)):
+                form = " (%s)" % person_form_reason(binding) if spec["type"] == "people" else ""
+                findings.append(Finding(DENY, "required", "%s needs %s%s" % (name, prop, form)))
+            elif op == "update" and prop in write and _is_empty(write[prop]):
+                findings.append(Finding(DENY, "required", "%s.%s cannot be emptied: leave it out of the write, or send its new value" % (name, prop)))
+        groups: List[Tuple[List[str], Dict[str, int], str]] = []
+        linked_active = [p for p in db["linked"] if props[p]["active"]]
+        if db["kind"] == "record" and pack["linked_at_least"] and linked_active:
+            groups.append((linked_active, {"at_least": pack["linked_at_least"]}, "at least one linked entity"))
+        for rule in db["rules"]:
+            if "group" not in rule:
+                continue
+            if rule.get("when") and _cond(rule["when"], merged) is not True:
+                continue  # a group rule of one Type of row (a Fact has one entity) leaves the others alone
+            members = linked_active if rule["group"] == "linked_entities" else [p for p in rule["group"] if props[p]["active"]]
+            bounds = {k: int(rule[k]) for k in ("at_least", "exactly") if k in rule}
+            groups.append((members, bounds, rule.get("why") or "a group of relations"))
+        for members, bounds, why in groups:
+            if not members:
+                continue
+            if op == "update" and not (complete or all(m in merged for m in members)):
+                continue
+            if op == "update" and not any(m in write for m in members):
+                continue
+            count = sum(len(_as_list(merged.get(m))) for m in members)
+            if "exactly" in bounds and count != bounds["exactly"]:
+                findings.append(Finding(DENY, "required", "%s: %s (%s); this write gives %d" % (name, why, ", ".join(members), count)))
+            elif "at_least" in bounds and count < bounds["at_least"]:
+                findings.append(Finding(DENY, "required", "%s: %s (%s)" % (name, why, ", ".join(members))))
+
+        # Conditional requirements and the databases' own rules.
+        for rule in db["rules"]:
+            if "group" in rule:
+                continue
+            why = rule.get("why") or "a rule of %s" % name
+            if "when_set" in rule:
+                triggered = [p for p in rule["when_set"] if p in write and not _is_empty(write[p]) and props[p]["active"]]
+                if not triggered:
+                    continue
+                for prop, expected in (rule.get("require_values") or {}).items():
+                    if prop not in merged or _is_empty(merged.get(prop)):
+                        if complete:
+                            findings.append(Finding(DENY, "pack-rule", "%s: %s" % (name, why)))
+                        continue
+                    if not all(str(v) in expected for v in _as_list(merged[prop])):
+                        findings.append(Finding(DENY, "pack-rule", "%s: %s" % (name, why)))
+                continue
+            holds = _cond(rule.get("when") or {}, merged)
+            if holds is not True:
+                continue
+            if op == "update" and not any(p in write for p in list((rule.get("when") or {}).keys()) + list(rule.get("require") or []) + list(rule.get("forbid") or [])):
+                continue
+            for prop in rule.get("require") or []:
+                if not props[prop]["active"] or prop in waived:
+                    continue
+                if prop in merged and _is_empty(merged[prop]):
+                    findings.append(Finding(DENY, "required", "%s: %s (%s missing)" % (name, why, prop)))
+            for prop in rule.get("forbid") or []:
+                if prop in merged and not _is_empty(merged[prop]):
+                    findings.append(Finding(DENY, "pack-rule", "%s: %s (%s must be empty)" % (name, why, prop)))
+            if rule.get("confirm") and any(p in write for p in (rule.get("when") or {})):
+                findings.append(Finding(ASK, "wide-scope", "%s: %s" % (name, rule["confirm"])))
+
+    # Where the row comes from: an evidence relation, or a line of its text.
+    if db.get("source") and op == "create" and not skip_required and not _has_source(db, merged, content):
+        findings.append(Finding(DENY, "source-missing", _source_reason(db, page_label)))
+
+    # Levels: Sensitive, the company group, HR and pay, phone shapes.
+    levels = pack.get("levels") or {}
+    access_prop = levels.get("access_property")
+    sensitive_cfg = levels.get("sensitive") or {}
+    sens_prop = sensitive_cfg.get("property")
+    if access_prop and sens_prop and sens_prop in props and props[sens_prop]["active"]:
+        none_value = sensitive_cfg.get("none", "None")
+        sens = _first(merged.get(sens_prop)) if sens_prop in merged else None
+        sensitive_known = sens_prop in merged and sens is not None
+        is_sensitive = sensitive_known and sens != none_value
+        company = normalize_id(binding.get("company_group_id") or "")
+        access_values = _as_list(merged.get(access_prop)) if access_prop in merged else []
+        if is_sensitive and access_values and (sens_prop in write or access_prop in write):
+            access_ids = set(_refs(access_values))  # every id a value names (UNVERIFIED read-back forms)
+            me = normalize_id(binding.get("bound_user_id") or "")
+            if not company and not (me and access_ids == {me}):
+                # No group to tell apart from a person: only the narrowest Access is known to be safe.
+                findings.append(Finding(DENY, "sensitive-company-group", "the binding of this connection names no company group, so the Access of a Sensitive row "
+                                        "can be checked only when it holds the person writing and no one else: set Access to that person alone, "
+                                        "or run /abrain:connect once the workspace has its company group"))
+            elif company in access_ids:
+                findings.append(Finding(DENY, "sensitive-company-group", "%s is Sensitive (%s): its Access never holds the company group: set Access to the "
+                                        "people who need it, without the group (reference/access.md)" % (page_label, sens)))
+        if op == "update" and is_sensitive and access_prop in write and state is not None and access_prop in state:
+            before = set(_refs(state.get(access_prop)))
+            after = {}
+            for v in _as_list(write.get(access_prop)):
+                for ref in _refs([v]):
+                    after.setdefault(ref, str(v))
+            added = [after[k] for k in after if k not in before]
+            if added:
+                who = ", ".join(_who(v, binding) for v in added)
+                findings.append(Finding(ASK, "sensitive-widening", "WARNING: %s of %s is marked Sensitive (%s); this change gives %s access to it. Confirm only if the person in the loop agrees." % (
+                    page_label, name, sens, who)))
+        owner_only = sensitive_cfg.get("owner_session_only") or []
+        written_mark = _first(write[sens_prop]) if sens_prop in write else None
+        # A row already marked owner-only is written, body included, from
+        # the owner's session only, whatever the write changes.
+        present_mark = _first(state.get(sens_prop)) if op == "update" and state and sens_prop in state else None
+        mark = written_mark if written_mark in owner_only else (present_mark if present_mark in owner_only else None)
+        if mark is not None:
+            owner = normalize_id(binding.get("owner_user_id") or "")
+            me = normalize_id(binding.get("bound_user_id") or "")
+            if not owner or not me:
+                findings.append(Finding(DENY, "hr-and-pay", "the binding of this connection does not name the workspace owner and this machine's Notion user; run /abrain:connect"))
+            elif owner != me and mark == written_mark:
+                findings.append(Finding(DENY, "hr-and-pay", "Sensitive %r is written from the workspace owner's session only: this session leaves it "
+                                        "unwritten and says so in the reply; the owner writes it from their own session" % mark))
+            elif owner != me:
+                findings.append(Finding(DENY, "hr-and-pay", "%s is marked Sensitive %r: it is written, body included, from the workspace owner's session only: "
+                                        "this session leaves it unwritten and says so in the reply; the owner writes it from their own session" % (page_label, mark)))
+
+    if access_prop and access_prop in props or db["no_phone"]:
+        level = level_of(merged.get(access_prop), binding) if access_prop and access_prop in merged else None
+        above = level is not None and _rank(level, levels) > _rank("private", levels)
+        if db["no_phone"] or above:
+            texts = ([content] if content else []) + _text_values(write, db)
+            shapes = [s for t in texts for s in find_phone_shapes(t)]
+            if shapes:
+                where = "a %s row" % name if db["no_phone"] else "a %s row at the %s level" % (name, level)
+                findings.append(Finding(DENY, "phone-shape", "a phone-shaped string (%s) is in %s; a number belongs in a contact field, or the row stays private" % (shapes[0], where)))
+    return findings
+
+
+def _unregistered_findings(agent_id: str, binding: dict, access: Any, connection: str) -> List[Finding]:
+    """An agent with no registry row writes at the private level only: Access holds the
+    session's own Notion user alone."""
+    values = [str(v) for v in _as_list(access)]
+    if not values:
+        return []
+    me = normalize_id(binding.get("bound_user_id") or "")
+    if not me:
+        return [Finding(DENY, "agent-scope", "agent %s has no row in the Agents registry of %s, so it writes for this session's person only, and the binding does not name this machine's Notion user: run /abrain:connect" % (agent_id, connection))]
+    ids = set(_refs(values))
+    if ids != {me} or any(_is_group_reference(v) for v in values):
+        return [Finding(DENY, "agent-scope", "agent %s has no row in the Agents registry of %s on this machine, so it writes at the private level only, Access holding this session's own Notion user alone, with Agent left empty (it has no registry row to name); to write wider, run /abrain:setup in its repository, then /abrain:connect" % (agent_id, connection))]
+    return []
+
+
+# What /abrain:setup owns on an agent's registry row, and sends on a re-run; the rest, Enabled,
+# May write, Highest level and Access, is the scope a person sets.
+SETUP_OWNED = ("Name", "Agent id", "Kind", "Repository", "Person", "Workspaces")
+
+
+def _own_registry_update(agent_id: str, db: dict, write: Optional[dict], state: Optional[dict]) -> bool:
+    """Whether an update is an agent's re-run of setup on its own registry row: the row the session read names this agent's id, and
+    the update writes only what setup owns (its entity relations among them), its id unchanged. Then its May write does not apply
+    (it never lists the registry); its Enabled still does, and the scope a person sets stays under the usual rule."""
+    if not write or state is None or db.get("kind") != "registry" or _first(state.get("Agent id")) != agent_id:
+        return False
+    owned = set(SETUP_OWNED) | {n for n, s in db["properties"].items() if s.get("type") == "relation"}
+    return set(write) <= owned and _first(write.get("Agent id", agent_id)) == agent_id
+
+
+def _agent_findings(context: dict, binding: dict, pack: Optional[dict], db: Optional[dict],
+                    level: Optional[str], connection: str, access: Any = None,
+                    write: Optional[dict] = None, state: Optional[dict] = None) -> List[Finding]:
+    agent_id = context.get("agent_id")
+    if not agent_id:
+        return []
+    row = (binding.get("agents") or {}).get(agent_id)
+    if row is None:
+        if SCHEMA_MARKER in set(context.get("markers") or []):
+            return []
+        if db is not None and db["kind"] == "registry":
+            return []
+        return _unregistered_findings(agent_id, binding, access, connection)
+    if not row.get("enabled", False):
+        return [Finding(DENY, "agent-scope", "agent %s is not Enabled in the Agents registry of %s: this session writes nothing there and says so "
+                        "in the reply; a person ticks Enabled on its registry row in Notion, then /abrain:connect on this machine reads it" % (agent_id, connection))]
+    if db is not None and _own_registry_update(agent_id, db, write, state):
+        return []
+    findings = []
+    if db is not None:
+        may_write = row.get("may_write") or []
+        if db["name"] not in may_write and not set(db.get("formerly") or []) & set(may_write):
+            findings.append(Finding(DENY, "agent-scope", "agent %s may not write %s (its May write: %s): this session leaves it unwritten and says so "
+                                    "in the reply; a person adds %s to May write on its registry row in Notion, then /abrain:connect on this machine reads it" % (
+                                        agent_id, db["name"], ", ".join(may_write) or "none", db["name"])))
+        highest = row.get("highest_level")
+        levels = (pack or {}).get("levels") or {}
+        if highest and level and _rank(level, levels) > _rank(highest, levels):
+            findings.append(Finding(DENY, "agent-scope", "agent %s writes at most at the %s level; this row would be %s: narrow its Access to that "
+                                    "level (reference/access.md); a person may raise Highest level on its registry row" % (agent_id, highest, level)))
+    return findings
+
+
+# ---------------------------------------------------------------------------------------------
+# The tool calls
+
+def parse_tool_name(tool_name: str) -> Tuple[Optional[str], str]:
+    """``mcp__<connection>__<tool>`` -> (connection, tool); a bare tool name -> (None, tool)."""
+    if tool_name.startswith("mcp__"):
+        rest = tool_name[len("mcp__"):]
+        if "__" in rest:
+            server, tool = rest.rsplit("__", 1)
+            return server, tool
+    return None, tool_name
+
+
+def _resolved_for(binding: dict, packs: Dict[str, dict]) -> dict:
+    pack_name = binding.get("pack")
+    if pack_name not in packs:
+        raise PackError("the binding of %s names the pack %r, which is not loaded" % (binding.get("connection"), pack_name))
+    return resolve_pack(packs[pack_name], binding.get("modules"), packs)
+
+
+def _database_by_name(pack: dict, name: Optional[str]) -> Optional[dict]:
+    """The pack database of that name, or the one that had that name in an earlier pack
+    (``formerly``): a workspace not renamed yet is judged by the present rules."""
+    if not name:
+        return None
+    db = pack["databases"].get(name)
+    if db is None:
+        db = next((d for d in pack["databases"].values() if name in (d.get("formerly") or [])), None)
+    return db
+
+
+def current_name(pack: dict, name: str) -> str:
+    """The pack's present name for a database a binding or a settings page names."""
+    db = _database_by_name(pack, name)
+    return db["name"] if db else name
+
+
+def _candidates(pack: dict, write: Dict[str, Any]) -> List[dict]:
+    keys = [k for k in write if k != "title"]
+    if not keys:
+        return []
+    # A database of a module that is off is no candidate (3.0.6: the video module's Générations carries Sensitive too).
+    return [db for db in pack["databases"].values() if db.get("active", True) and all(k in db["properties"] for k in keys)]
+
+
+def _common(findings_per_db: List[Tuple[List[Finding], str]]) -> List[Finding]:
+    """The findings of the checks that every candidate database raises: a write whose database
+    is unknown is refused only for what no database of the pack would accept."""
+    if not findings_per_db:
+        return []
+    keyed = []
+    for findings, _name in findings_per_db:
+        by_check: Dict[Tuple[str, str], Finding] = {}
+        for f in findings:
+            by_check.setdefault((f.outcome, f.check), f)
+        keyed.append(by_check)
+    shared = set(keyed[0])
+    for k in keyed[1:]:
+        shared &= set(k)
+    return [keyed[0][k] for k in keyed[0] if k in shared]
+
+
+def check_tool_call(tool_name: str, tool_input: Optional[dict], bindings: Dict[str, dict],
+                    packs: Dict[str, dict], context: Optional[dict] = None) -> Verdict:
+    """Judge one Notion MCP call before it reaches Notion."""
+    context = context or {}
+    tool_input = tool_input or {}
+    connection, tool = parse_tool_name(tool_name)
+    if tool not in GUARDED_TOOLS:
+        return Verdict(ALLOW, "", ())
+    binding = bindings.get(connection) if connection else None
+    if binding is None:
+        # Not an abrain connection: only a write into a bound workspace is refused.
+        return _verdict(_other_workspace_findings(tool_input, bindings, None))
+    if tool in _NO_RULE_TOOLS:
+        return Verdict(ALLOW, "", ())
+    try:
+        pack = _resolved_for(binding, packs)
+    except PackError as error:
+        return _verdict([Finding(DENY, "binding", "the binding of %s cannot be read against its pack (%s): run /abrain:connect" % (connection, error))])
+    findings = _other_workspace_findings(tool_input, bindings, connection)
+    markers = set(context.get("markers") or [])
+    findings.extend(_target_findings(tool, tool_input, binding, pack, context))
+
+    if tool == "notion-create-pages":
+        findings.extend(_create_pages(connection, tool_input, binding, bindings, pack, context))
+    elif tool == "notion-update-page":
+        findings.extend(_update_page(connection, tool_input, binding, pack, context))
+    elif tool == "notion-move-pages":
+        parent = tool_input.get("new_parent") or {}
+        ident = normalize_id((parent or {}).get("data_source_id") or (parent or {}).get("database_id") or "") if isinstance(parent, dict) else None
+        db = None
+        if ident:
+            name, kind = _target_in_binding(binding, ident)
+            db = _database_by_name(pack, name) if kind == "database" else None
+            if db is None and kind == "database" and name in (pack.get("emptied") or {}) and context.get("run") != "import":
+                findings.append(Finding(DENY, "emptied-database", _emptied_reason(pack, name)))
+            if db is not None and not db["active"]:
+                findings.append(Finding(DENY, "module-off", module_off_reason("the %s database" % db["name"], db["module"])))
+        findings.extend(_agent_findings(context, binding, pack, db, None, connection))
+    elif tool == "notion-duplicate-page":
+        findings.extend(_agent_findings(context, binding, pack, None, None, connection))
+    elif tool == "notion-create-database":
+        title = str(tool_input.get("title") or tool_input.get("database_type") or "").strip()
+        names = {name.lower() for key, db in pack["databases"].items() for name in [key] + list(db.get("formerly") or [])}  # its names, and those it had
+        if SCHEMA_MARKER not in markers and title.lower() in names:
+            findings.append(Finding(DENY, "schema-tool", "a database named %s is one of the pack's: its schema is made only by build-workspace, add-entity-type or "
+                                    "module, which the workspace admin types (/abrain:build-workspace, /abrain:add-entity-type, /abrain:module)" % title))
+        findings.extend(_agent_findings(context, binding, pack, None, None, connection))
+    elif tool == "notion-update-data-source":
+        ident = normalize_id(str(tool_input.get("data_source_id") or ""))
+        name, kind = _target_in_binding(binding, ident) if ident else (None, None)
+        if kind == "database" and SCHEMA_MARKER not in markers:
+            findings.append(Finding(DENY, "schema-tool", "the %s database's schema is changed only by build-workspace, add-entity-type or module, which "
+                                    "the workspace admin types (/abrain:build-workspace, /abrain:add-entity-type, /abrain:module)" % name))
+        findings.extend(_agent_findings(context, binding, pack, None, None, connection))
+    return _verdict(findings)
+
+
+# ---------------------------------------------------------------------------------------------
+# The tools ruled on their target (HOSTED_TOOLS)
+
+UNSEEN_TARGET = ("%s was not read in this session, so the guard cannot tell whether it is an entity page or a page kept as written, "
+                 "which %s may not touch: fetch it with notion-fetch, then send the same call again")
+_KIND_WORDS = {"entity": "is an entity page", "history": "is an older history page, kept as it is", "database": "is one of the brain's databases",
+               "parent": "holds the brain's databases",
+               "frozen": "is kept as written (a Timeline / Evidence row, a fact or take of Facts & Beliefs, or a decision of the register once Accepted)"}
+_RESTORE = ("notion-restore-version would put it back to a past time, undoing what was written since with no timeline row saying so. "
+            "Restoring it is a person's act in the Notion app; a wrong compiled truth is rewritten with update_content, a wrong "
+            "Timeline / Evidence row corrected by a new row (abrain:ingest)")
+_ACCEPT = ("accepting a suggested edit applies a change the guard never sees, with no timeline row saying so. A person accepts it in "
+           "the Notion app, or the change is ingested with abrain:ingest; rejecting it is not refused")
+_SKILL = ("notion-convert-page-to-skill would make it a Notion Skill, which notion-upload-skill then rewrites whole: it stays what it "
+          "is; a Skill is made from a page of its own")
+_UPLOAD = ("notion-upload-skill replaces a page's title and body: this page is no Skill's; a Skill is uploaded to a page of its own, and "
+           "what changed for an entity goes to a Timeline / Evidence row (abrain:ingest)")
+_MEETING_NOTE = ("notion-create-meeting-note appends the note to that page's text: a meeting is a row of the Meetings database "
+                 "(reference/meetings.md), and the Timeline / Evidence row that cites it is linked to the entity")
+_MOVE = ("notion-move-pages would take it out of the place it belongs to with no timeline row saying so: moving it is a person's "
+         "act in the Notion app (or the mover's, a script)")
+_DUPLICATE = ("its copy would repeat a record kept as it is: an older history page is not copied, and what happened goes to a "
+              "Timeline / Evidence row linked to the entity (abrain:ingest)")
+_DELETE = ("notion-delete-pages would move it to the Trash with no timeline row saying so: abrain never trashes an entity page, an "
+           "older history page or a row kept as written; a wiki page that leaves is retired (abrain:ingest, \"Retiring a page\") and archived by a person")
+_DELETE_DATABASE = ("notion-delete-databases would move it to the Trash with every row, entity pages and their timeline included: "
+                    "the brain's databases are removed by the admin in the Notion app, never by a session")
+_MEETINGS_DATABASE = ("converting it to a Meetings database changes what its rows are and may add date and attendee properties, "
+                      "while its schema is made only by build-workspace, add-entity-type or module; whether the brain's Meetings "
+                      "database becomes Notion's meeting-notes database is for the workspace's owner to decide, in the Notion app")
+
+
+def target_ids(tool: str, tool_input: Optional[dict]) -> List[str]:
+    """The page ids a tool ruled on its target names, as 32 hex digits, for the hook to look up in what the
+    session read (``context["targets"]``); databases are told from the binding alone."""
+    tool_input = tool_input if isinstance(tool_input, dict) else {}
+    raw: List[Any] = []
+    if tool == "notion-restore-version":
+        raw = [tool_input.get("page")]
+    elif tool == "notion-resolve-suggested-edit" and tool_input.get("action") == "accept":
+        raw = [tool_input.get("suggested_edit_url")]
+    elif tool == "notion-convert-page-to-skill":
+        raw = [tool_input.get("page_url")]
+    elif tool in ("notion-upload-skill", "notion-duplicate-page"):
+        raw = [tool_input.get("page_id")]
+    elif tool == "notion-create-meeting-note":
+        parent = tool_input.get("parent")
+        raw = [parent.get("url")] if isinstance(parent, dict) and parent.get("type") == "page" else []
+    elif tool == "notion-move-pages":
+        parent = tool_input.get("new_parent")
+        raw = list(_as_list(tool_input.get("page_or_database_ids"))) + ([parent.get("page_id")] if isinstance(parent, dict) else [])
+    elif tool == "notion-delete-pages":
+        raw = list(_as_list(tool_input.get("page_ids")))
+    found = []
+    for value in raw:
+        ident = normalize_id(str(value or ""))
+        if ident and ident not in found:
+            found.append(ident)
+    return found
+
+
+def _target_kind(ident: Optional[str], binding: dict, pack: dict, context: dict) -> Tuple[str, str]:
+    """(kind, label) of a tool's target: "database" (one of the binding's, by its database, data source or
+    view id), "parent" (the page the brain's databases were built under), "entity" (a row of an entity
+    database the session read, or the catch-all row the binding names), "history" (a history page the
+    session saw), "page" (any other page the session read or the binding names), "unread", "unnamed"."""
+    if not ident:
+        return "unnamed", "the page"
+    name, kind = _target_in_binding(binding, ident)
+    view = _view_in_binding(binding, ident)
+    if kind == "database" or view:
+        return "database", "the %s database" % (name or view)
+    if ident == normalize_id(str(binding.get("parent_page_id") or "")):
+        return "parent", "the page %s" % ident
+    catch = binding.get("catch_all") or {}
+    if ident == normalize_id(str(catch.get("page_id") or "")):
+        return "entity", "the catch-all row %s" % (catch.get("row") or ident)
+    entry = None
+    for key, value in (context.get("targets") or {}).items():
+        if normalize_id(str(key)) == ident:
+            entry = value
+            break
+    if isinstance(entry, dict):
+        label = _page_named(entry, pack, {"page_id": ident})
+        if entry.get("history"):
+            return "history", label
+        db = _database_by_name(pack, entry.get("database")) if entry.get("database") else None
+        if db is not None and db["kind"] != "entity" and frozen_target(db, _normalize_properties(entry.get("properties"), db.get("title"))
+                                                                       if entry.get("properties") is not None else None, bool(entry.get("complete"))):
+            return "frozen", label
+        return ("entity" if db is not None and db["kind"] == "entity" else "page"), label
+    if kind == "page":
+        return "page", "the %s page" % name
+    if ident in {normalize_id(str(v)) for v in binding.get("page_ids") or []}:
+        return "page", "the page %s" % ident
+    return "unread", "the page %s" % ident
+
+
+def _target_findings(tool: str, tool_input: dict, binding: dict, pack: dict, context: dict) -> List[Finding]:
+    """The rule HOSTED_TOOLS gives a tool on its target, for the tools it rules so; [] for the others."""
+    findings: List[Finding] = []
+
+    def pages(idents: Iterable[Any], consequence: str, refused: Set[str] = frozenset({"entity", "history", "frozen"}),
+              unnamed_ok: bool = False) -> None:
+        for raw in idents:
+            ident = normalize_id(str(raw or ""))
+            kind, label = _target_kind(ident, binding, pack, context)
+            if kind in refused:
+                findings.append(Finding(DENY, "entity-target", "%s %s: %s" % (label, _KIND_WORDS[kind], consequence)))
+            elif kind == "unread":
+                findings.append(Finding(DENY, "unseen-target", UNSEEN_TARGET % (label, tool)))
+            elif kind == "unnamed" and not unnamed_ok:
+                findings.append(Finding(DENY, "unseen-target", "%s names no page the guard can tell, so it cannot rule out an entity "
+                                        "page or a page kept as written: name the page by its id or address" % tool))
+
+    def databases(idents: Iterable[Any], consequence: str) -> None:
+        for raw in idents:
+            kind, label = _target_kind(normalize_id(str(raw or "")), binding, pack, context)
+            if kind == "database":
+                findings.append(Finding(DENY, "entity-target", "%s %s: %s" % (label, _KIND_WORDS[kind], consequence)))
+
+    if tool == "notion-restore-version":
+        pages([tool_input.get("page")], _RESTORE, refused={"entity", "history", "frozen", "database", "parent"})
+    elif tool == "notion-resolve-suggested-edit":
+        if tool_input.get("action") == "accept":
+            pages([tool_input.get("suggested_edit_url")], _ACCEPT)
+    elif tool == "notion-convert-page-to-skill":
+        pages([tool_input.get("page_url")], _SKILL)
+    elif tool == "notion-upload-skill":
+        pages([tool_input.get("page_id")], _UPLOAD)
+    elif tool == "notion-create-meeting-note":
+        parent = tool_input.get("parent")
+        if isinstance(parent, dict) and parent.get("type") == "page":
+            pages([parent.get("url")], _MEETING_NOTE)
+    elif tool == "notion-convert-to-meetings-database":
+        address = str(tool_input.get("databaseUrl") or "")
+        databases([address], _MEETINGS_DATABASE)
+        kind = _target_kind(normalize_id(address), binding, pack, context)[0]
+        if address.strip().lower().startswith("view://") and kind != "database":
+            findings.append(Finding(DENY, "unseen-target", "%s is a view the binding does not list, so the guard cannot tell whether its "
+                                    "database is one of the brain's: name the database by its own address" % address))
+    elif tool == "notion-move-pages":
+        moved = [i for i in _as_list(tool_input.get("page_or_database_ids"))
+                 if _target_kind(normalize_id(str(i or "")), binding, pack, context)[0] != "database"]  # a database moves with its rows
+        pages(moved, _MOVE)
+        parent = tool_input.get("new_parent")
+        if isinstance(parent, dict) and parent.get("page_id"):
+            pages([parent["page_id"]], "nothing goes under it; what happened goes to a Timeline / Evidence row linked to the entity (abrain:ingest)", refused={"history"})
+    elif tool == "notion-duplicate-page":
+        pages([tool_input.get("page_id")], _DUPLICATE, refused={"history"})
+    elif tool == "notion-delete-pages":
+        pages(_as_list(tool_input.get("page_ids")), _DELETE)
+    elif tool == "notion-delete-databases":
+        databases(_as_list(tool_input.get("database_ids")), _DELETE_DATABASE)
+    return findings
+
+
+PARENT_KEYS = ("data_source_id", "database_id", "page_id", "teamspace_id")  # notion-create-pages' parent forms (its schema, 03-12-2026)
+
+
+UNSEEN_PARENT = ("the page %s, under which this page would go, was not read in this session, so the guard cannot tell what it is part of "
+                 "(an entity page, a wiki page, or neither): fetch it with notion-fetch first. Lasting knowledge is a wiki page, written through "
+                 "the abrain:ingest skill; an agent's run report is written nowhere in Notion")
+UNSEEN_PAGE = ("the page %s was not read in this session, so the guard cannot tell whether its text is a knowledge or wiki page's: "
+               "fetch it with notion-fetch, then send the same edit again")
+STUB_REASON = ("%s is too long to read in one fetch: this session's latest notion-fetch of it came back saved to a file (%s, over Claude "
+               "Code's output limit), so only a preview of it was read, and an edit copies its exact text from a read. Nothing is written to "
+               "it in this turn: the last message names it, with its link, as not written. A later fetch that returns it whole lifts this")
+STUB_PARENT_REASON = ("%s is too long to read in one fetch: this session's latest notion-fetch of it came back saved to a file (%s, over Claude "
+                      "Code's output limit), so only a preview of it was read, and a page created under it lands in its text unseen (what "
+                      "it holds is not known). Nothing is written to it or under it in this "
+                      "turn: the last message names it, with its link, as not written. A later fetch that returns it whole lifts this")
+CONTENT_COMMANDS = ("replace_content", "update_content", "insert_content", "apply_template")  # apply_template appends another page's text
+
+MEMORY_ARCHIVE_REASON = ("in a pack before 3.0.0 the Memory database is the archive of the earlier system and takes no new row: run /abrain:doctor, "
+                         "then the workspace admin types /abrain:build-workspace again, to bring the workspace to the current packs, where it is "
+                         "Timeline / Evidence and abrain:ingest appends its rows; a note kept for one person is written to Notion's own memory (abrain:remember)")
+REWRITE_REASON = ("%s is an entity page: replace_content would rewrite it whole, the template's button and views included. Rewrite its "
+                  "compiled truth with update_content (old_str its heading and its text, which ends before the first block), and append what "
+                  "happened as a Timeline / Evidence row (abrain:ingest)")
+ENTITY_TEMPLATE_REASON = ("%s is an entity page: apply_template would append another page's text at its end, a second compiled truth among "
+                          "it, out of the guard's sight. Its compiled truth is rewritten with update_content")
+REGISTER_LINK_REASON = ("%s.%s points to the %s: an open row never points to a register row, since its readers would see that a "
+                        "confidential record exists, and a session never writes that relation. Leave %s out of the write (what the row "
+                        "already holds stays as the import restored it) and link from the register's side: the register row names this "
+                        "row in its text (a page mention), which only the register's readers see")
+HISTORY_REASON = ("this edit touches a dated line of the page's old ④ History, kept as a record and never edited: what happened goes to a "
+                  "Timeline / Evidence row (a correction is a new row, Action Correction), and the compiled truth is rewritten with an old_str inside it alone")
+
+
+def _emptied_reason(pack: dict, name: str) -> str:
+    entry = (pack.get("emptied") or {}).get(name) or {}
+    into = entry.get("into") or "another database"
+    kind = {"concept-offer": "Offer", "concept-tool": "Tool"}.get(str(entry.get("rule") or ""), "")
+    return ("%s is emptied into %s: the mover moves its rows, then it is archived, and it takes no new row "
+            "or edit from a session. Write the row in %s%s; a row moved there keeps its page" % (
+                name, into, into, (", Kind %s" % kind) if kind else ""))
+
+
+def is_memory_archive(db: dict) -> bool:
+    """Whether a pack database is the old Memory database, whatever name the pack gives it now."""
+    return db["name"] in MEMORY_ARCHIVE_NAMES or bool(set(db.get("formerly") or []) & MEMORY_ARCHIVE_NAMES)
+
+
+# ---------------------------------------------------------------------------------------------
+# The write rules of the back office and the agents' zone: Timeline / Evidence is append-only, a fact of Facts & Beliefs goes
+# Active → Superseded, a decision is immutable once Accepted, an Agent Memory row enters To validate. GBrain keeps the same rule
+# for its timeline
+# (https://github.com/garrytan/gbrain/blob/555ccfb/docs/guides/compiled-truth.md?plain=1#L108-L110: "Timeline entries are
+# immutable ... add a NEW entry correcting it"). The guard's own table, as HOSTED_TOOLS is: each rule prevents a wrong write,
+# none restrains a read. The import (run: import) and the mover are scripts with their own read-backs, not held.
+# - frozen: "always", or {property: [values]} (the present value that freezes the row); editable: what still changes on a
+#   frozen row (a mark of upkeep, its access); transitions: {property: {from: [to, ...]}} on a frozen row; pair: {value:
+#   relation}: a row set to that value needs its successor, the row whose relation names it (seen as the relation's inverse,
+#   in the write, in the row as read, or among the rows this session wrote); create_require, create_values, create_forbid:
+#   what a new row carries, takes, or never takes; source_urls: url properties that name a row's source, beside the pack's
+#   evidence relations and source line.
+
+WRITE_RULES = {
+    "Timeline / Evidence": {
+        "frozen": "always", "editable": ("Compiled?", "Access", "Sensitive"),
+        "create_forbid": {"Type": ("Decision",), "Imported type": ("Decision",)}, "source_urls": ("Source URL",),  # 3.0.6: its contract name
+        "what": "a row of Timeline / Evidence, the timeline: appended, never edited",
+        "fix": ("a wrong row stays as written and a new row corrects it (Action Correction, its text quoting the wrong one and "
+                "linking it); on a row only Compiled? (ticked once the entity page's compiled truth carries it), Access and "
+                "Sensitive change"),
+        "create_why": ("a decision is a row of Decisions, the register (its Evidence links this timeline row); a Timeline row "
+                       "takes Action Decision for the event of deciding, never the archive's Type (Imported type) Decision, which "
+                       "the mover moved to Decisions"),
+        # One row per source and entity in a session, a correction excepted; no doubt as evidence.
+        "one_row": {"exempt": {"Action": ("Correction", "Supersedes")}},
+        "no_doubt": True,
+    },
+    "Facts & Beliefs": {
+        "frozen": "always", "editable": ("Status", "Valid to", "Resolved on", "Outcome", "Access", "Sensitive"),
+        "transitions": {"Status": {"Active": ("Superseded", "Retracted")}}, "pair": {"Superseded": "Supersedes"},
+        "what": "a fact or a take of Facts & Beliefs: one dated claim, kept as written",
+        "fix": ("a value that changes is a new row, Status Active, whose Supersedes names this one, created first; this one then "
+                "goes Active → Superseded, with Valid to; a claim found wrong goes Active → Retracted, and a Timeline row, Action "
+                "Correction, says why; a bet that resolves takes Resolved on and Outcome, and nothing else"),
+    },
+    "Decisions": {
+        "frozen": {"Status": ("Accepted", "Superseded", "Rejected")}, "editable": ("Status", "Access", "Sensitive"),
+        "transitions": {"Status": {"Accepted": ("Superseded",)}}, "pair": {"Superseded": "Supersedes"},
+        "what": "a decision of the register, kept as written once Accepted",
+        "scoped": True,  # a new row names its Scope and its Why
+        "fix": ("a new decision supersedes it: a new row whose Supersedes names this one, created first; this one then goes "
+                "Accepted → Superseded, and nothing else of it changes"),
+    },
+    "Agent Memory": {
+        "create_require": ("Scope", "Agent"), "create_values": {"Status": ("To validate",)},
+        "what": "a row of Agent Memory, the agents' shared lessons and guardrails",
+        "create_why": ("an agent's observation, lesson or guardrail names its Scope and its agent (Agent: this repository's "
+                       "Agents registry row; a session with no registered agent writes none, and a person's own note goes to "
+                       "Notion's memory with abrain:remember), and enters To validate: a person validates it in the governance "
+                       "cockpit"),
+    },
+}
+
+
+def _sentence(text: str) -> str:
+    return text[:1].upper() + text[1:] if text else text
+
+
+def write_rule(db: Optional[dict]) -> Optional[dict]:
+    """The write rule of a pack database, by its name or a name it had (``formerly``), or None."""
+    if not db:
+        return None
+    for name in [db.get("name")] + list(db.get("formerly") or []):
+        if name in WRITE_RULES:
+            return WRITE_RULES[name]
+    return None
+
+
+def pair_relation(database: Optional[str]) -> Optional[str]:
+    """The relation through which a row of that database names the row it supersedes (``pair``), or None."""
+    rule = WRITE_RULES.get(str(database or "")) or {}
+    pairs = list((rule.get("pair") or {}).values())
+    return pairs[0] if pairs else None
+
+
+def _frozen_state(rule: dict, state: Optional[dict], complete: bool) -> Optional[bool]:
+    """True when the row is frozen, False when it is not, None when its present state does not tell."""
+    frozen = rule.get("frozen")
+    if frozen == "always":
+        return True
+    if not isinstance(frozen, dict) or not frozen:
+        return False
+    prop, values = next(iter(frozen.items()))
+    if state is None or (prop not in state and not complete):
+        return None
+    return _first(state.get(prop)) in values
+
+
+def _pair_seen(db: dict, pair: str, write: Dict[str, Any], state: Optional[dict], context: dict, page_id: Optional[str]) -> bool:
+    inverse = (db["properties"].get(pair) or {}).get("inverse")
+    for values in (write.get(inverse) if inverse else None, (state or {}).get(inverse) if inverse else None):
+        if not _is_empty(values):
+            return True
+    for key, rows in (context.get("superseded_by") or {}).items():
+        if page_id and normalize_id(str(key)) == page_id and rows:
+            return True
+    return False
+
+
+def _write_rule_findings(*, op: str, db: dict, write: Dict[str, Any], state: Optional[dict], complete: bool,
+                         tool_input: dict, context: dict, label: str, page_id: Optional[str] = None) -> List[Finding]:
+    rule = write_rule(db)
+    if rule is None or context.get("run") == "import":
+        return []
+    props = db["properties"]
+    findings: List[Finding] = []
+    if op == "create":
+        missing = [p for p in rule.get("create_require") or () if p in props and _is_empty(write.get(p))]
+        wrong = {p: allowed for p, allowed in (rule.get("create_values") or {}).items()
+                 if p in props and not (_as_list(write.get(p)) and all(str(v) in allowed for v in _as_list(write.get(p))))}
+        banned = {p: [str(v) for v in _as_list(write.get(p)) if str(v) in values] for p, values in (rule.get("create_forbid") or {}).items()}
+        banned = {p: v for p, v in banned.items() if v}
+        if missing or wrong or banned:
+            parts = (["%s missing" % ", ".join(missing)] if missing else []) + ["%s %s" % (p, " or ".join(a)) for p, a in wrong.items()] \
+                + ["%s %s refused" % (p, ", ".join(v)) for p, v in banned.items()]
+            findings.append(Finding(DENY, "write-rule", "%s: a new row needs %s: %s" % (db["name"], "; ".join(parts), rule.get("create_why") or rule["what"])))
+        return findings
+    command = tool_input.get("command")
+    frozen = _frozen_state(rule, state, complete)
+    touches = bool(write) or command in CONTENT_COMMANDS
+    if frozen is None and touches and rule.get("frozen"):
+        prop = next(iter(rule["frozen"]))
+        return [Finding(DENY, "unseen-row", "the present %s of %s is not known in this session, and whether it may change depends on it "
+                        "(%s): fetch the page with notion-fetch, then retry the same update" % (prop, label, rule["what"]))]
+    if frozen:
+        if command in CONTENT_COMMANDS:
+            findings.append(Finding(DENY, "write-rule", "%s is %s: its text is not rewritten. %s" % (label, rule["what"], _sentence(rule["fix"]))))
+        links = {(props.get(pair) or {}).get("inverse") for pair in (rule.get("pair") or {}).values()}  # the successor's link
+        fixed = [p for p in write if p not in (rule.get("editable") or ()) and p not in links]
+        if fixed:
+            findings.append(Finding(DENY, "write-rule", "%s is %s: %s %s not change. %s" % (
+                label, rule["what"], ", ".join(fixed), "does" if len(fixed) == 1 else "do", _sentence(rule["fix"]))))
+    for prop, table in (rule.get("transitions") or {}).items():
+        if prop not in write:
+            continue
+        new = _first(write.get(prop))
+        old = _first((state or {}).get(prop)) if state else None
+        if state is None or (prop not in state and not complete):
+            findings.append(Finding(DENY, "unseen-row", "the present %s of %s is not known in this session, and this change of %s depends "
+                            "on it: fetch the page with notion-fetch, then retry the same update" % (prop, label, prop)))
+            continue
+        if new == old:
+            continue
+        if frozen and str(new) not in table.get(str(old), ()):
+            findings.append(Finding(DENY, "write-rule", "%s is %s: %s %s → %s is not a change it takes. %s" % (
+                label, rule["what"], prop, old or "(empty)", new or "(empty)", _sentence(rule["fix"]))))
+            continue
+        pair = (rule.get("pair") or {}).get(str(new))
+        if pair and not _pair_seen(db, pair, write, state, context, page_id):
+            inverse = (props.get(pair) or {}).get("inverse") or "its inverse"
+            findings.append(Finding(DENY, "write-rule", "%s goes to %s only with its superseding pair, the row whose %s names it, made "
+                            "first: none is seen (not in this write's %s, not in the row as read, not among the rows this session "
+                            "wrote). %s" % (label, new, pair, inverse, _sentence(rule["fix"]))))
+    return findings
+
+
+def frozen_target(db: Optional[dict], state: Optional[dict], complete: bool) -> bool:
+    """Whether a hosted tool that rewrites, restores, moves or removes a page is aimed at a row its write rule keeps as
+    written: a frozen row, or one whose freezing value the session did not read (fail closed)."""
+    rule = write_rule(db)
+    if rule is None or not rule.get("frozen"):
+        return False
+    return _frozen_state(rule, state, complete) is not False
+
+
+# ---------------------------------------------------------------------------------------------
+# A Timeline / Evidence row is never edited, so a second row for one event, or a doubt written as evidence, stays in the
+# workspace beside whatever corrects it. Both are refused at the create, with the fix.
+
+def timeline_keys(db: dict, props: Dict[str, Any]) -> Tuple[Set[str], Set[str]]:
+    """(sources, entities) of a timeline row: the pages its evidence relations cite and the address its Source URL gives (a
+    Notion page's address counts as that page), then the entity pages its linked-entity relations name. One form whatever
+    the row was read or sent in (a list, a JSON string, an address or a bare id)."""
+    sources: Set[str] = set()
+    for relation in (db.get("source") or {}).get("relations") or []:
+        if relation in db["properties"]:
+            sources.update(i for i in (normalize_id(r) for r in _refs(props.get(relation))) if i)
+    for prop in _source_urls(db):
+        for value in _as_list(props.get(prop)):
+            text = str(value).strip()
+            if text.lower().strip(".") in _PLACEHOLDERS:
+                continue
+            sources.add(normalize_id(text) or "url:" + text.rstrip("/").lower())
+    entities = {i for p in db.get("linked") or [] if p in db["properties"] for i in (normalize_id(r) for r in _refs(props.get(p))) if i}
+    return sources, entities
+
+
+# The conversation's own Sources row (ingest step 2: « Claude conversation DD-MM-YYYY — [entity] », Channel Chat), which the
+# one-row rule does not hold: found by the session's cache (``session.chat_sources``).
+CHAT_SOURCE = {"database": "Sources", "property": "Channel", "value": "Chat"}
+
+_ONE_ROW = ("%s: %s cites the same source, for the same entity, as %s: one event is one Timeline row, which holds all of it and "
+            "links every entity it is about, and a row is never edited. Who acts: the agent, now. ")
+ONE_ROW_WRITTEN = _ONE_ROW + ("The fix: no second row for that source; what this one adds hangs on that row: a decision is a Decisions "
+                              "row whose Evidence is that row, a value or a belief a Facts & Beliefs row whose Evidence is that row; "
+                              "another event cites its own source (the meeting where it was agreed, the mail, the document); a "
+                              "mistake in that row is corrected by a new row, Action Correction, that quotes it and links it")
+ONE_ROW_SAME_CALL = _ONE_ROW + ("Neither is written yet. The fix: send the call again with one row for that source and entity, its body "
+                                "holding all that was said there (who said what, the decision in their words), its Action the "
+                                "weightiest (Decision over Fact); the decision then a Decisions row whose Evidence is that row, a "
+                                "value or a belief a Facts & Beliefs row whose Evidence is that row")
+
+
+def _row_named(row: dict, db: dict) -> str:
+    title = plain_text(_first((row.get("properties") or {}).get(db["title"])) or "") or "a row"
+    ident = normalize_id(str(row.get("page_id") or ""))
+    return "the row « %s »%s" % (title, " that this session wrote (https://app.notion.com/p/%s)" % ident if ident else " sent earlier in this same call")
+
+
+def _one_row_findings(db: dict, write: Dict[str, Any], earlier: List[dict], label: str, chat: Iterable[str] = ()) -> List[Finding]:
+    """A second timeline row of this session citing a source an earlier one cites, for an entity both link (or when either
+    links none). Keyed on the source and a shared entity, never the source alone: one conversation that changes two entities
+    gives two events; rows read but not written in this session do not count (a meeting cited before stays citable).
+    The conversation's own Sources row (``chat``: Channel Chat) is not held: two things said at two moments of a session are
+    two events, and the first row, never edited, cannot take the second."""
+    rule = (write_rule(db) or {}).get("one_row")
+    if not rule:
+        return []
+    if any(str(v) in allowed for prop, allowed in (rule.get("exempt") or {}).items() for v in _as_list(write.get(prop))):
+        return []
+    sources, entities = timeline_keys(db, write)
+    sources -= {normalize_id(str(c)) for c in chat}
+    if not sources:
+        return []
+    for row in earlier:
+        theirs, their_entities = timeline_keys(db, row.get("properties") or {})
+        if sources & theirs and (not entities or not their_entities or entities & their_entities):
+            reason = ONE_ROW_WRITTEN if normalize_id(str(row.get("page_id") or "")) else ONE_ROW_SAME_CALL
+            return [Finding(DENY, "one-row-per-source", reason % (db["name"], label, _row_named(row, db)))]
+    return []
+
+
+# The words of a doubt, in English and French. « to check » and « to verify » count only where they end a
+# clause (« date to check. »), so that « asked us to check the order flow » stays an event.
+_DOUBT = re.compile(
+    r"(?<![\w-])(maybe|perhaps|probably|possibly|might|i think|i believe|i guess|a guess|his guess|her guess|my guess|their guess"
+    r"|wonder(?:s|ed|ing)? (?:whether|if)|not sure|unsure|seem(?:s|ed)?|(?:my|his|her|their|an?) impression"
+    r"|to (?:check|verify|be checked|be verified|be confirmed)(?=\s*(?:[).;,:!?\]]|$))"
+    r"|peut[- ]être|probablement|sans doute|je pense|je crois|il me semble|semble|semblait|pas sûr|pas certain"
+    r"|à vérifier|à confirmer|(?:se|me|te) demande(?:r)? si|se demander si)(?![\w-])",
+    re.IGNORECASE)
+_QUOTED = re.compile(r"«[^»]*»|“[^”]*”|\"[^\"\n]*\"|<mention[^>]*>.*?</mention[^>]*>|<mention[^>]*/>", re.DOTALL)
+
+DOUBT_REASON = ("%s carries a doubt (« %s »): a Timeline / Evidence row records what was said or done, for certain, and is never "
+                "edited, so a doubt written there would stand as evidence. Who acts: the agent, now. The fix: a guess or a doubt "
+                "is a Facts & Beliefs row, Kind Hunch (an opinion: Take), its Weight and Confidence below 1, its Holder who "
+                "holds it; it needs no Timeline row. Or leave it out and ask the person")
+
+
+def doubt_marker(title: Any, content: Any) -> Optional[str]:
+    """The first doubt word of a timeline row, read in its title whole and in its body outside quotes and page mentions (a
+    person's words are quoted there, and a mentioned page's title is not the row's claim); None when it holds none."""
+    for text in (str(title or ""), _QUOTED.sub(" ", str(content or ""))):
+        match = _DOUBT.search(text)
+        if match:
+            return match.group(1)
+    return None
+
+
+def _doubt_findings(db: dict, write: Dict[str, Any], content: str, label: str) -> List[Finding]:
+    if not (write_rule(db) or {}).get("no_doubt"):
+        return []
+    marker = doubt_marker(_first(write.get(db["title"])), content)
+    return [Finding(DENY, "doubt-as-evidence", DOUBT_REASON % (_sentence(label), marker))] if marker else []
+
+
+# A decision is scoped when it is captured and always carries its context. A Decisions row a session writes names its Scope and
+# its Why; an imported row is not held to it (it keeps what the earlier system held).
+SCOPED_SINCE = (3, 0, 5)  # the packs that declare Why: a workspace built with an earlier pack has no such property yet
+
+DECISION_REASON = ("%s needs %s: a decision holds for the case it was taken for, and is read with its reason and its reach, so a "
+                   "row without them is later read as a rule for every case. Who acts: the agent, now; the person, when the reach "
+                   "was not said. The fix: Scope is This question (the one case it answered), This entity (the entity its relations "
+                   "name) or %s only on the person's own words; Why holds the reason and the circumstances, and whether the reach was "
+                   "targeted or generalisable, in the person's words or a fetched source's. When the person did not say how far it "
+                   "holds, ask in one short question (this time, for this entity, or as a rule) before writing the row")
+
+
+def _version(value: Any) -> Tuple[int, ...]:
+    try:
+        return tuple(int(part) for part in str(value or "").strip().split("."))
+    except ValueError:
+        return ()
+
+
+def _decision_findings(db: dict, write: Dict[str, Any], binding: dict, label: str) -> List[Finding]:
+    """A Decisions row a session writes with no Scope, or no Why (a placeholder counts as none). Why is asked only of a workspace
+    whose settings name packs 3.0.5 or later (or name none): an earlier one has no « Why » property until build-workspace runs."""
+    if not (write_rule(db) or {}).get("scoped"):
+        return []
+    props = db["properties"]
+    built = _version(binding.get("pack_version"))
+    wanted = [p for p in ("Scope", "Why") if p in props and props[p]["active"] and (p != "Why" or not built or built >= SCOPED_SINCE)]
+    missing = [p for p in wanted if str(plain_text(_first(write.get(p))) or "").strip().lower() in _PLACEHOLDERS]
+    if not missing:
+        return []
+    widest = [v for v in (props.get("Scope") or {}).get("values") or [] if v not in ("This question", "This entity")]
+    return [Finding(DENY, "decision-scope", DECISION_REASON % (_sentence(label), "its " + " and its ".join(missing),
+                                                                "« %s »" % widest[0] if widest else "the widest"))]
+
+
+# ---------------------------------------------------------------------------------------------
+# The compiled truth's size: 2,048 bytes of the section's text in the hosted fetch's Markdown,
+# measured as the text under the heading, stripped, in UTF-8 bytes,
+# ending at the next heading, at a line that opens a block tag, or at the template's evidence line.
+
+COMPILED_TRUTH_DEFAULT = {"heading": "Compiled truth", "max_bytes": 2048, "headings": ["Compiled truth", "① Current state"], "evidence_line": ""}
+_MD_HEADING = re.compile(r"^(#{1,6})[ \t]+(.*?)[ \t]*$")
+_BLOCK_TAG = re.compile(r"^\s*<(?!/?(?:empty-block|mention(?:-[a-z]+)?|br|span|a|b|i|u|s|code|em|strong)\b)", re.I)
+
+
+def _same_words(a: Any, b: Any) -> bool:
+    return " ".join(str(plain_text(a) or "").replace("*", "").split()).casefold() == " ".join(str(b or "").split()).casefold()
+
+
+def compiled_truth_text(markdown: Any, pack: Optional[dict] = None) -> Optional[str]:
+    """The text of the compiled truth a Markdown text holds (the pack's heading, or « ① Current state » on a hub not
+    relabelled yet), stripped; None when it holds no such heading."""
+    spec = (pack or {}).get("compiled_truth") or COMPILED_TRUTH_DEFAULT
+    evidence = str(spec.get("evidence_line") or "").strip()
+    lines = str(markdown or "").split("\n")
+    for at, line in enumerate(lines):
+        found = _MD_HEADING.match(line)
+        if not found or not any(_same_words(found.group(2), h) for h in spec.get("headings") or [spec["heading"]]):
+            continue
+        out = []
+        for nxt in lines[at + 1:]:
+            if _MD_HEADING.match(nxt) or _BLOCK_TAG.match(nxt) or (evidence and nxt.strip() == evidence):
+                break
+            out.append(nxt)
+        return "\n".join(out).strip()
+    return None
+
+
+def compiled_truth_bytes(text: Any) -> int:
+    return len(str(text or "").strip().encode("utf-8"))
+
+
+def apply_to_compiled_truth(current: Optional[str], tool_input: dict, pack: Optional[dict] = None) -> Optional[str]:
+    """The compiled truth an update_content leaves, from the text the session read (``current``): an update whose new text
+    holds the heading gives it whole; one whose old text sits inside it is applied there; None when neither tells."""
+    if tool_input.get("command") != "update_content":
+        return None
+    result, changed = current, False
+    for update in tool_input.get("content_updates") or []:
+        old, new = str((update or {}).get("old_str") or ""), str((update or {}).get("new_str") or "")
+        whole = compiled_truth_text(new, pack)
+        if whole is not None:
+            result, changed = whole, True
+        elif isinstance(result, str) and old.strip() and old.strip() in result:
+            result, changed = result.replace(old.strip(), new.strip(), 1), True
+    return result if changed else None
+
+
+def _compiled_truth_findings(tool_input: dict, pack: dict, known: Optional[dict], label: str, content: Optional[str] = None) -> List[Finding]:
+    spec = pack.get("compiled_truth")
+    if not spec:
+        return []
+    texts: List[str] = []
+    if content is not None:
+        found = compiled_truth_text(content, pack)
+        if found is not None:
+            texts.append(found)
+    elif tool_input.get("command") == "insert_content":
+        found = compiled_truth_text(tool_input.get("content"), pack)
+        if found is not None:
+            texts.append(found)
+    elif tool_input.get("command") == "update_content":
+        found = apply_to_compiled_truth((known or {}).get("compiled_truth"), tool_input, pack)
+        if found is not None:
+            texts.append(found)
+    if tool_input.get("command") == "update_content" and content is None:
+        evidence = str(spec.get("evidence_line") or "").strip()
+        for update in tool_input.get("content_updates") or []:
+            old, new = str((update or {}).get("old_str") or ""), str((update or {}).get("new_str") or "")
+            dropped = [line.strip() for line in old.split("\n") if line.strip() and (_BLOCK_TAG.match(line) or (evidence and line.strip() == evidence))
+                       and line.strip() not in new]
+            if dropped:
+                return [Finding(DENY, "template-block", "%s: this edit's old text holds a block the new text drops (%s): the Log evidence button, its "
+                                "line and the views follow the compiled truth's text and are the template's, made in the app. The old text ends "
+                                "where the compiled truth's text ends, before the first block" % (label, dropped[0][:60]))]
+    cap = int(spec["max_bytes"])
+    over = [compiled_truth_bytes(t) for t in texts if compiled_truth_bytes(t) > cap]
+    if not over:
+        return []
+    return [Finding(DENY, "compiled-truth-size", "%s's compiled truth would hold %d bytes of text, over its %d: it says "
+                    "where the entity stands today in plain Markdown, one screen at most, and the detail goes to its wiki page, linked "
+                    "from it. Rewrite it shorter, as one section: old_str its heading and its whole text, new_str the heading and the new "
+                    "text" % (label, max(over), cap))]
+
+
+HISTORY_MARKS = (" · source: ", " · by: ")  # the fixed words of a ④ line after its first part (packs: page_structure.history_line); one form only
+
+
+# ---------------------------------------------------------------------------------------------
+# History pages (the bound on an entity page). An entity's ④ lines go on plain child pages of its row,
+# titled by the pack (« History — {entity} ({n}) »), at most ``max_lines`` lines each, appended
+# at the end and never edited; the next line past the cap opens page n + 1 under the entity, which
+# lands at the entity page's end, under ④. The ④ heading of the entity page lists them.
+
+_BREAK = re.compile(r"<br\s*/?>|\n", re.IGNORECASE)
+_EMPTY_BLOCK = re.compile(r"^<empty-block\s*/?>$", re.IGNORECASE)
+def history_page(pack: dict) -> Optional[dict]:
+    """``{"title", "max_lines"}`` of the history pages a pack declares (resolved or not), or None."""
+    if "history_page" in pack:
+        return pack.get("history_page")
+    return _history_page_spec(pack)
+
+
+def _history_shape(pack: dict) -> "re.Pattern":
+    """The shape a title must have to be held as a history page's: the pack's whole title, its em dash
+    and its number in parentheses both required (« History — <entity> (<n>) »), case and spaces read
+    leniently (spaces collapsed; the em dash with or without spaces around it). Another dash, a title
+    with no number, or text after the number is not that shape: « History — early days » and
+    « History - early days » are a knowledge or wiki page's titles."""
+    pattern = re.escape(" ".join(history_page(pack)["title"].split()))
+    pattern = pattern.replace(re.escape(" \u2014 "), r"\s*\u2014\s*").replace(re.escape(" "), r"\s+")
+    pattern = pattern.replace(re.escape("{entity}"), r"(?P<entity>\S.*?)").replace(re.escape("{n}"), r"(?P<n>[1-9]\d*)")
+    return re.compile("^%s$" % pattern, re.IGNORECASE)
+
+
+def is_history_title(title: Any, pack: dict) -> bool:
+    """Whether a page's title is a history page's: the shape of the pack's whole history title
+    (``_history_shape``). A title of that shape not written exactly as the pack gives it (another case,
+    other spaces) is still held as a history page, the stricter side, and a create under an entity is
+    then refused with the exact form (``_history_form``). False when the pack declares none. The prefix alone does not count: it
+    would hold « History — early days » as a history page."""
+    spec = history_page(pack)
+    if not spec or not isinstance(title, str) or not title.strip():
+        return False
+    return bool(_history_shape(pack).match(" ".join(str(plain_text(title) or "").split())))
+
+
+def _history_form(pack: dict) -> "re.Pattern":
+    """The exact form a new history page's title takes: the pack's title, any entity's name, a number from 1."""
+    pattern = re.escape(history_page(pack)["title"])
+    pattern = pattern.replace(re.escape("{entity}"), r"(?P<entity>\S.*?)").replace(re.escape("{n}"), r"(?P<n>[1-9]\d*)")
+    return re.compile("^%s$" % pattern)
+
+
+def _history_title_shown(pack: dict, entity: str = "[the entity's name]", n: Any = "n") -> str:
+    return history_page(pack)["title"].replace("{entity}", str(entity)).replace("{n}", str(n))
+
+
+def _history_pieces(text: Any) -> List[str]:
+    """The lines of a text as a history page holds them: one per paragraph, lines joined with
+    ``<br>`` counted one by one, blank lines and empty blocks left out."""
+    pieces = [piece.strip() for piece in _BREAK.split(str(text or ""))]
+    return [piece for piece in pieces if piece and not _EMPTY_BLOCK.match(piece)]
+
+
+def history_line_count(text: Any) -> int:
+    """How many ④ lines a text holds (``HISTORY_LINE``), however they are joined."""
+    return sum(1 for piece in _history_pieces(text) if HISTORY_LINE.match(piece))
+
+
+def history_page_lines(text: Any) -> int:
+    """How many lines a history page's fetched text holds toward its cap: every paragraph that is
+    not blank, a line in another form included, so that the count never runs low."""
+    return len(_history_pieces(text))
+
+
+def _history_like_count(text: Any) -> int:
+    """The ④ lines of a text, a line without its date counted by its fixed words (``HISTORY_MARKS``),
+    as ``history-line-edit`` reads an old text."""
+    return sum(1 for piece in _history_pieces(text) if HISTORY_LINE.match(piece) or any(mark in piece for mark in HISTORY_MARKS))
+
+
+def _only_history_lines(text: Any) -> bool:
+    return all(HISTORY_LINE.match(piece) for piece in _history_pieces(text))
+
+
+def _page_title(write: Dict[str, Any]) -> Optional[str]:
+    """The title a create or an update gives a page that is no row: its ``title`` property."""
+    for key, value in (write or {}).items():
+        if str(key).casefold() == "title":
+            first = _first(value)
+            return None if first is None else str(plain_text(first))
+    return None
+
+
+def _history_label(known: dict, tool_input: dict) -> str:
+    title = _first((known.get("properties") or {}).get("title"))
+    return "the history page « %s »" % plain_text(title) if title else "the history page %s" % (tool_input.get("page_id") or "?")
+
+
+def _history_how(pack: dict) -> str:
+    spec = history_page(pack)
+    return ("its ④ lines go on its history pages, plain child pages « %s » of at most %d lines each, appended and never edited. Fetch the "
+            "latest one (the last listed under ④) and append the line with insert_content, position {\"type\": \"end\"}; when it holds %d "
+            "lines, or the entity has none, open the next one with notion-create-pages: parent this entity's row page (page_id), that title "
+            "with the next number (1 for the first), and the line as its content" % (_history_title_shown(pack), spec["max_lines"], spec["max_lines"]))
+
+
+_TO_THE_TIMELINE = ("what happened goes to a Timeline / Evidence row linked to the entity, with its detail and source (abrain:ingest), "
+                    "and the page stays as it is")
+HISTORY_ONLY_INSERT = "%s is an older history page of an entity, kept as a record: " + _TO_THE_TIMELINE
+HISTORY_PAGE_EDIT = ("%s is an older history page of an entity, kept as it was written: a wrong line there is corrected by a Timeline / Evidence "
+                     "row, Action Correction, linked to the entity (abrain:ingest), and the page stays as it is")
+HISTORY_UNREAD = "%s is an older history page of an entity that this session has not read: " + _TO_THE_TIMELINE
+HISTORY_FULL = "%s holds %d lines, its cap being %d: " + _TO_THE_TIMELINE
+HISTORY_TITLE_REASON = ("« %s » has the form of an older entity's history page title: a wiki page takes another title, and what happened goes to "
+                        "a Timeline / Evidence row (abrain:ingest)")
+
+
+def _entity_parent(parent: Any, binding: dict, pack: dict, context: dict) -> Optional[str]:
+    """The entity's row a page is created under: an entity row the session has read
+    (``context["parent_page"]``), or the catch-all row the binding names, read or not."""
+    if not isinstance(parent, dict) or not parent.get("page_id"):
+        return None
+    entry = context.get("parent_page") or {}
+    db = _database_by_name(pack, entry.get("database")) if entry.get("database") else None
+    if db is not None and db["kind"] == "entity":
+        return "the %s row" % db["name"]
+    catch = binding.get("catch_all") or {}
+    ident = normalize_id(str(parent["page_id"]))
+    if ident and ident == normalize_id(str(catch.get("page_id") or "")):
+        catch_db = _database_by_name(pack, catch.get("database"))
+        if catch_db is not None and catch_db["kind"] == "entity":
+            return "the catch-all row %s" % (catch.get("row") or catch["page_id"])
+    return None
+
+
+def _history_create_findings(title: Optional[str], content: str, pack: dict, where: str) -> List[Finding]:
+    """A history page made under an entity's row needs no Sources section; its title has
+    the pack's form and its content is ④ lines only, at most ``max_lines`` of them."""
+    spec = history_page(pack)
+    findings: List[Finding] = []
+    if pack.get("compiled_truth"):  # what happened goes to the timeline: no new history page is taught
+        shown = "« %s » is an older history page's title, under %s: " % (title, where)
+        if not _history_form(pack).match(" ".join(str(title or "").split())) or not _only_history_lines(content):
+            findings.append(Finding(DENY, "history-page", shown + _TO_THE_TIMELINE))
+        if history_line_count(content) > spec["max_lines"]:
+            findings.append(Finding(DENY, "history-page-full", shown + _TO_THE_TIMELINE))
+        return findings
+    if not _history_form(pack).match(" ".join(str(title or "").split())):
+        findings.append(Finding(DENY, "history-page", "a history page under %s is titled « %s », with the entity's name as its row gives it "
+                                "and the page's number: « %s » is not of that form" % (where, _history_title_shown(pack), title)))
+    if not _only_history_lines(content):
+        findings.append(Finding(DENY, "history-page", "a history page under %s holds ④ lines only, each in the dated ④ line form "
+                                "(DD-MM-YYYY · what changed: before → after · source: … · by: …): no heading, no other text, no Sources section" % where))
+    count = history_line_count(content)
+    if count > spec["max_lines"]:
+        findings.append(Finding(DENY, "history-page-full", "a history page takes at most %d lines, and this one would be made with %d: put the "
+                                "lines past %d on the next page, « %s »" % (spec["max_lines"], count, spec["max_lines"], _history_title_shown(pack, n="n + 1"))))
+    return findings
+
+
+def _history_page_update_findings(tool_input: dict, known: dict, pack: dict) -> List[Finding]:
+    """On a history page, insert_content of ④ lines at its end, and no more
+    lines than its pack's ``max_lines`` in all, counted from what the session read of it."""
+    spec = history_page(pack) or {"max_lines": 50}
+    label = _history_label(known, tool_input)
+    command = tool_input.get("command")
+    if tool_input.get("is_skill") is True:  # a history page made a Skill could be rewritten whole by notion-upload-skill
+        return [Finding(DENY, "entity-target", "%s is an older history page: is_skill would make it a Notion Skill, which notion-upload-skill "
+                        "then rewrites whole; leave is_skill out, and the page stays as it is" % label)]
+    if command in ("replace_content", "update_content"):
+        return [Finding(DENY, "history-line-edit", HISTORY_PAGE_EDIT % label)]
+    if command != "insert_content":
+        return [Finding(DENY, "history-page", HISTORY_ONLY_INSERT % label)]
+    findings: List[Finding] = []
+    position = tool_input.get("position")
+    content = tool_input.get("content") or ""
+    if not (isinstance(position, dict) and position.get("type") == "end") or not _history_pieces(content) or not _only_history_lines(content):
+        findings.append(Finding(DENY, "history-page", HISTORY_ONLY_INSERT % label))
+    count = known.get("history_lines")
+    adding = history_line_count(content)
+    if not isinstance(count, int) or isinstance(count, bool):
+        findings.append(Finding(DENY, "history-page-full", HISTORY_UNREAD % label))
+    elif count + adding > spec["max_lines"]:
+        findings.append(Finding(DENY, "history-page-full", HISTORY_FULL % (label, count, spec["max_lines"])))
+    return findings
+
+
+def _entity_page_findings(tool_input: dict, label: str, pack: Optional[dict] = None) -> List[Finding]:
+    """An entity's row page (an entity database's row) keeps its ① and ④ structure: no whole rewrite,
+    no edit of a ④ line (best effort: a dated line, or a part of one that holds its fixed words
+    « · source: » or « · by: », in the old text of a targeted edit; a fragment of a line's
+    values alone is not seen, the cache holding no page text). Where the pack declares history
+    pages, no new ④ line on the page itself: an insert that holds one, or a targeted edit
+    whose new text holds more of them than its old text (a line without its date is seen by its fixed words).
+    And the commands and flags of notion-update-page that would change ① or ④ out of the guard's sight:
+    apply_template (another page's text appended, under ④), is_skill (the page made a Skill, which
+    notion-upload-skill rewrites whole) and allow_deleting_content (a history page, a child of the page, deleted)."""
+    command = tool_input.get("command")
+    held = []
+    if command == "apply_template":
+        held.append(Finding(DENY, "entity-target", ENTITY_TEMPLATE_REASON % label))
+    if tool_input.get("is_skill") is True:
+        held.append(Finding(DENY, "entity-target", "%s is an entity page: is_skill would make it a Notion Skill, which "
+                            "notion-upload-skill then rewrites whole; leave is_skill out, and the entity page stays what it is" % label))
+    if tool_input.get("allow_deleting_content") is True and command in ("replace_content", "update_content"):
+        held.append(Finding(DENY, "entity-target", "%s is an entity page: allow_deleting_content would delete the child pages the "
+                            "new text leaves out, with no Timeline / Evidence row saying so. Leave allow_deleting_content out and rewrite "
+                            "the compiled truth alone with update_content; a page that leaves is retired (abrain:ingest, \"Retiring a page\")" % label))
+    if held:
+        return held
+    if command == "replace_content":
+        return [Finding(DENY, "subject-page-rewrite", REWRITE_REASON % label)]
+    if command == "update_content":
+        for update in tool_input.get("content_updates") or []:
+            old = str((update or {}).get("old_str") or "")
+            if any(HISTORY_LINE.match(line) for line in old.splitlines()) or any(mark in old for mark in HISTORY_MARKS):
+                return [Finding(DENY, "history-line-edit", HISTORY_REASON)]
+    if pack is None or not history_page(pack):
+        return []
+    added = False
+    if command == "insert_content":
+        added = _history_like_count(tool_input.get("content")) > 0
+    elif command == "update_content":
+        added = any(_history_like_count((u or {}).get("new_str")) > _history_like_count((u or {}).get("old_str"))
+                    for u in tool_input.get("content_updates") or [])
+    if added:
+        how = ("what happened goes to a Timeline / Evidence row linked to it, with its detail and source (abrain:ingest)" if pack.get("compiled_truth")
+               else _history_how(pack))
+        return [Finding(DENY, "history-on-subject-page", "%s is an entity page, and no new dated line goes on it (the lines already there "
+                        "stay as they are): %s" % (label, how))]
+    return []
+
+
+def _create_pages(connection: str, tool_input: dict, binding: dict, bindings: Dict[str, dict], pack: dict,
+                  context: dict) -> List[Finding]:
+    findings: List[Finding] = []
+    parent = tool_input.get("parent")
+    pages = tool_input.get("pages") or []
+    db = None
+    if isinstance(parent, dict) and parent.get("page_id"):
+        stub = _stub_seen(context, normalize_id(str(parent["page_id"])))
+        if stub is not None:  # a page made under it lands in its text, which the session saw as a preview only
+            return [Finding(DENY, "stub-page", STUB_PARENT_REASON % (
+                _page_named(context.get("parent_page") or {}, pack, {"page_id": parent["page_id"]}), stub.get("size") or "over the limit"))]
+    if parent == "memory":
+        # The tool's own parent "memory" ("Pass "memory" to save a personal memory"; Notion's guidance
+        # notion://docs/memory): the person's native memory, the place abrain:remember writes.
+        # Allowed; the pages' secret check below still applies, and the agent's own
+        # registry row (enabled or not) is still read at the end.
+        pass
+    elif tool_input.get("creation_mode") == "draft" or parent in (None, "", {}):
+        findings.append(Finding(DENY, "no-parent", "a page created with no named parent is a private page outside the workspace's databases: name the database or page it belongs to"))
+    elif not isinstance(parent, dict) or not any(parent.get(k) for k in PARENT_KEYS):
+        # A parent such as {"data_source_url": ...} names none that Notion
+        # reads: judged as no parent rather than let through.
+        findings.append(Finding(DENY, "no-parent", "the parent names no %s, so the page would have no named parent: name the database or page it belongs to, "
+                                "as {\"type\": \"data_source_id\", \"data_source_id\": \"<its id>\"}" % ", ".join(PARENT_KEYS)))
+    elif isinstance(parent, dict):
+        raw = parent.get("data_source_id") or parent.get("database_id")
+        if raw:
+            ident = normalize_id(str(raw)) or str(raw)
+            name, kind = _target_in_binding(binding, ident)
+            if name is None:
+                owner = next((c for c, b in bindings.items() if c != connection and ident in _binding_ids(b)), None)
+                if owner:
+                    findings.append(Finding(DENY, "wrong-connection", "this data source is the %s workspace's (%s): write it through %s" % (owner, _binding_ids(bindings[owner])[ident], owner)))
+                else:
+                    findings.append(Finding(DENY, "wrong-connection", "this data source is not in the binding of %s: name a database of this workspace, or run /abrain:connect if it is new" % connection))
+            elif kind == "database":
+                db = _database_by_name(pack, name)
+                if db is None and name in (pack.get("emptied") or {}):
+                    if context.get("run") != "import":
+                        findings.append(Finding(DENY, "emptied-database", _emptied_reason(pack, name)))
+                elif db is None:
+                    findings.append(Finding(DENY, "wrong-connection", "the binding of %s names a database %s that the %s pack does not declare; run /abrain:doctor" % (connection, name, pack["name"])))
+                elif not db["active"]:
+                    findings.append(Finding(DENY, "module-off", module_off_reason("the %s database" % name, db["module"])))
+                    db = None
+                elif is_memory_archive(db) and write_rule(db) is None and context.get("run") != "import":
+                    findings.append(Finding(DENY, "memory-archive", MEMORY_ARCHIVE_REASON))  # a pack before 3.0.0: the archive took no row
+            else:
+                page = pack["pages"].get(name)
+                if page and page["module"] not in {"core"} | set(pack["modules_on"]):
+                    findings.append(Finding(DENY, "module-off", module_off_reason("the %s page" % name, page["module"])))
+    wiki_parent = _wiki_parent(parent, binding, pack, context) if db is None else None
+    entity_parent = _entity_parent(parent, binding, pack, context) if db is None and history_page(pack) else None
+    under_history = bool(db is None and isinstance(parent, dict) and parent.get("page_id") and (context.get("parent_page") or {}).get("history"))
+    sent_before: List[dict] = []  # the timeline rows sent earlier in this call
+    if (db is None and wiki_parent is None and isinstance(parent, dict) and parent.get("page_id")
+            and context.get("parent_seen") is False):
+        # The guard knows what a page is part of from what the session read. A parent it never
+        # read could be an entity's row or a wiki page: the write is refused, not let through.
+        findings.append(Finding(DENY, "unseen-parent", UNSEEN_PARENT % parent["page_id"]))
+    for page in pages:
+        if not isinstance(page, dict):
+            continue
+        write = _normalize_properties(page.get("properties"), db["title"] if db else None)
+        content = page.get("content") or ""
+        findings.extend(_secret_findings(write, content, db))
+        title = _page_title(write) if db is None else None
+        if under_history:
+            findings.append(Finding(DENY, "history-page", HISTORY_ONLY_INSERT % _history_label(context.get("parent_page") or {}, {"page_id": parent.get("page_id")})))
+        elif is_history_title(title, pack) and entity_parent and not page.get("as_template"):
+            findings.extend(_history_create_findings(title, content, pack, entity_parent))
+        elif is_history_title(title, pack) and wiki_parent:
+            findings.append(Finding(DENY, "history-title", HISTORY_TITLE_REASON % title))
+        elif wiki_parent and not page.get("as_template"):
+            findings.extend(_wiki_findings(content, pack, wiki_parent))
+        level = None
+        access = None
+        if db is not None:
+            # A template itself is not held to the required fields. A row made from a template is,
+            # in a database that names its source (Memory): the guard cannot see what a template fills.
+            skip = bool(page.get("as_template") or (page.get("template_id") and not db.get("source")))
+            findings.extend(_row_findings(op="create", db=db, pack=pack, binding=binding, write=write, content=content,
+                                          state=None, complete=True, context=context, skip_required=skip,
+                                          page_label="this new row"))
+            if not page.get("as_template"):
+                findings.extend(_write_rule_findings(op="create", db=db, write=write, state=None, complete=True, tool_input=tool_input,
+                                                     context=context, label="this new row"))
+                if write_rule(db) and context.get("run") != "import":
+                    # This session's rows of that database, then the rows sent before this one in the same call.
+                    earlier = [r for r in context.get("created_rows") or [] if r.get("database") in [db["name"]] + list(db.get("formerly") or [])]
+                    named = plain_text(_first(write.get(db["title"])) or "")
+                    label = "the new row « %s »" % named if named else "this new row"
+                    doubt = _doubt_findings(db, write, content, label)  # a doubt gets its own fix alone, and is no row to merge into
+                    findings.extend(doubt or _one_row_findings(db, write, earlier + sent_before, label, context.get("chat_sources") or ()))
+                    findings.extend(_decision_findings(db, write, binding, label))
+                    if not doubt:
+                        sent_before.append({"page_id": None, "database": db["name"], "properties": write})
+            if db["kind"] == "entity" and context.get("run") != "import":
+                findings.extend(_compiled_truth_findings(tool_input, pack, None, "this new entity page", content=content))
+            access_prop = (pack.get("levels") or {}).get("access_property")
+            if access_prop and access_prop in write:
+                access = write[access_prop]
+                level = level_of(access, binding)
+        findings.extend(_agent_findings(context, binding, pack, db, level, connection, access))
+    if not pages:
+        findings.extend(_agent_findings(context, binding, pack, db, None, connection))
+    return findings
+
+
+_PLACEHOLDERS = {"", "n/a", "na", "none", "unknown", "-", "?", "tbd", "todo", "nil", "null"}
+
+
+def _source_line(db: dict, content: str) -> bool:
+    """Whether the text ends its account with a line that names a source: the pack's word for it
+    (``Source:``) followed by something other than a placeholder. The guard cannot tell a true
+    source from a false one; it refuses an absent or an empty one."""
+    line = str((db.get("source") or {}).get("line") or "Source:")
+    for text in (content or "").splitlines():
+        text = text.strip()
+        if text.lower().startswith(line.lower()) and text[len(line):].strip().strip(".").lower() not in _PLACEHOLDERS:
+            return True
+    return False
+
+
+def _source_urls(db: dict) -> List[str]:
+    return [u for u in (write_rule(db) or {}).get("source_urls") or () if u in db["properties"] and db["properties"][u]["active"]]
+
+
+def _has_source(db: dict, merged: Dict[str, Any], content: str) -> bool:
+    relations = [r for r in (db.get("source") or {}).get("relations") or [] if db["properties"][r]["active"]] + _source_urls(db)
+    return any(not _is_empty(merged.get(r)) and str(_first(merged.get(r)) or "").strip().lower() not in _PLACEHOLDERS for r in relations) or _source_line(db, content)
+
+
+def _source_reason(db: dict, page_label: str) -> str:
+    source = db.get("source") or {}
+    relations = [r for r in source.get("relations") or [] if db["properties"][r]["active"]] + _source_urls(db)
+    line = str(source.get("line") or "Source:")
+    return "%s: %s names where it comes from: set %s, or end its text with a line \"%s <the conversation with its date and the person, the file, or the link>\"" % (
+        db["name"], page_label, " or ".join(relations) or "an evidence relation", line)
+
+
+def _wiki_parent(parent: Any, binding: dict, pack: dict, context: dict) -> Optional[str]:
+    """What a page created under ``parent`` hangs from, when that is part of a wiki: "the wiki
+    root" (the pack's wiki page, or its data source when it is a Notion wiki) or "the <database> row" (an entity's row the session has read,
+    ``context["parent_page"]``). None for any other parent: the guard decides only on what it knows."""
+    if not isinstance(parent, dict):
+        return None
+    entry = (binding.get("pages") or {}).get("wiki") or {}
+    source = normalize_id(str(parent.get("data_source_id") or parent.get("database_id") or ""))
+    if source:  # a root turned into a Notion wiki: its pages are rows of its one data source
+        if source == normalize_id(str(entry.get("data_source_id") or "")):
+            return "the wiki root"
+        named = recorded_wiki(binding, source)  # a wiki the binding records
+        return "the wiki %s" % named if named else None
+    if not parent.get("page_id"):
+        return None
+    ident = normalize_id(str(parent["page_id"]))
+    wiki = normalize_id(str(entry.get("page_id") or ""))
+    if ident and wiki and ident == wiki:
+        return "the wiki root"
+    named = recorded_wiki(binding, ident)
+    if named:
+        return "the wiki %s" % named
+    entry = context.get("parent_page") or {}
+    if entry.get("wiki"):
+        return "a wiki page"  # a page the session saw listed under a wiki page, or made there itself
+    db = _database_by_name(pack, entry.get("database")) if entry.get("database") else None
+    if db is not None and db["kind"] == "entity":
+        return "the %s row" % db["name"]
+    return None
+
+
+def wiki_sources_heading(pack: dict) -> str:
+    return str(((pack.get("pages") or {}).get("wiki") or {}).get("sources_heading") or "Sources")
+
+
+_MENTION = re.compile(r"<mention-|<page |https?://|\]\(|[0-9a-fA-F]{32}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-")
+INDEX_ONLY = "none: this page lists the pages beneath it"
+
+
+def _sources_section(content: str, pack: dict) -> Optional[str]:
+    """The text under the page's sources heading, or None when the page has no such heading."""
+    heading = wiki_sources_heading(pack).lower()
+    lines = [line.strip() for line in (content or "").splitlines()]
+    at = next((i for i, line in enumerate(lines) if line.startswith("#") and line.lstrip("#").strip().lower() == heading), None)
+    return None if at is None else "\n".join(line for line in lines[at + 1:] if not line.startswith("#"))
+
+
+def _wiki_findings(content: str, pack: dict, where: str) -> List[Finding]:
+    """A wiki page ends with the section that says what it rests on: the
+    pack's heading for it, with at least one mention or address under it. A page that only
+    lists the pages beneath it says so there, in the words of ``INDEX_ONLY``."""
+    section = _sources_section(content, pack)
+    if section is not None and (_MENTION.search(section) or section.strip().lower().startswith(INDEX_ONLY)):
+        return []
+    return [Finding(DENY, "wiki-sources", "a knowledge or wiki page under %s ends with a \"%s\" heading under which it mentions the Meetings or Sources rows it rests on, "
+                    "each as a Notion mention or an address (a page that only lists the pages beneath it writes there: \"None: this page lists the pages beneath it.\"). "
+                    "A page that rests on no meeting or source of the workspace, such as an agent's run report, is not written" % (
+                        where, wiki_sources_heading(pack)))]
+
+
+def _wiki_update_findings(tool_input: dict, pack: dict) -> List[Finding]:
+    """An edit of a page the session knows as a wiki page keeps its sources section: a whole
+    replacement is judged as a new page; a targeted edit may not take the heading away."""
+    command = tool_input.get("command")
+    if command == "replace_content":
+        return _wiki_findings(tool_input.get("new_str") or "", pack, "a wiki")
+    if command == "update_content":
+        heading = wiki_sources_heading(pack).lower()
+        for update in tool_input.get("content_updates") or []:
+            old, new = str((update or {}).get("old_str") or ""), str((update or {}).get("new_str") or "")
+            names = lambda text: any(l.strip().startswith("#") and l.strip().lstrip("#").strip().lower() == heading for l in text.splitlines())  # noqa: E731
+            if names(old) and not names(new):
+                return [Finding(DENY, "wiki-sources", "this edit removes the \"%s\" heading of a knowledge or wiki page: such a page keeps the section that says what it rests on" % wiki_sources_heading(pack))]
+    return []
+
+
+def _source_update_findings(tool_input: dict, db: dict, merged: Dict[str, Any], label: str) -> List[Finding]:
+    """A memory keeps its source when its text is rewritten: a whole replacement names it again
+    (or the row holds an evidence relation the session has read); a targeted edit may not take
+    the source line away."""
+    relations = [r for r in (db.get("source") or {}).get("relations") or [] if db["properties"][r]["active"]]
+    if any(not _is_empty(merged.get(r)) for r in relations):
+        return []
+    command = tool_input.get("command")
+    line = str((db.get("source") or {}).get("line") or "Source:").lower()
+    if command == "replace_content" and not _source_line(db, tool_input.get("new_str") or ""):
+        return [Finding(DENY, "source-missing", _source_reason(db, label))]
+    if command == "update_content":
+        for update in tool_input.get("content_updates") or []:
+            old, new = str((update or {}).get("old_str") or ""), str((update or {}).get("new_str") or "")
+            if any(l.strip().lower().startswith(line) for l in old.splitlines()) and not _source_line(db, new):
+                return [Finding(DENY, "source-missing", _source_reason(db, label))]
+    return []
+
+
+def write_skill_refusal(markers: Any, tool: str, tool_input: Optional[dict], binding: dict) -> Optional[Verdict]:
+    """A write to a bound workspace from a session that
+    has loaded none of the plugin's write skills, and typed none of its commands that write, is
+    refused, so that every write passes through a step that states the rules of a write. A
+    session's loads are recorded by ``hooks/observe.py`` (``WRITE_MARKER``); a schema command's
+    marker counts too. None when the write may go on to the other checks."""
+    held = set(markers or [])
+    if WRITE_MARKER in held or SCHEMA_MARKER in held:
+        return None
+    tool_input = tool_input if isinstance(tool_input, dict) else {}
+    skill = "abrain:remember for a note in Notion's own memory, abrain:ingest for an entity page and the rows it needs"
+    if tool in ("notion-create-database", "notion-update-data-source", "notion-create-view", "notion-update-view"):
+        skill = "the typed command that builds the structure (/abrain:build-workspace, /abrain:module or /abrain:add-entity-type)"
+    elif tool == "notion-create-pages" and isinstance(tool_input.get("parent"), dict):
+        parent = tool_input["parent"]
+        raw = normalize_id(str(parent.get("data_source_id") or parent.get("database_id") or ""))
+        name, kind = _target_in_binding(binding, raw) if raw else (None, None)
+        if name in MEMORY_ARCHIVE_NAMES:
+            skill = "abrain:ingest (it appends Timeline / Evidence rows with their source; a note for one person goes to Notion's memory with abrain:remember)"
+        elif kind == "database" or parent.get("page_id") or kind == "page":
+            skill = "abrain:ingest"
+    elif tool == "notion-create-pages" and tool_input.get("parent") == "memory":
+        skill = "abrain:remember"
+    return _verdict([Finding(DENY, "no-write-skill", "this session has loaded none of the plugin's write skills: load %s with the Skill tool, "
+                             "follow its steps, then send the call again" % skill)])
+
+
+def _accepts(spec: dict, value: Any) -> bool:
+    """Whether a property would take every item of value (a closed select checks its values)."""
+    allowed = spec.get("active_values")
+    if spec["type"] not in _CHOICE_TYPES or allowed is None or spec.get("open"):
+        return True
+    items = _as_list(value)
+    return bool(items) and all(str(item) in allowed for item in items)
+
+
+def _owner_session(binding: dict) -> bool:
+    """Whether this machine's Notion user is the workspace owner, both named by the binding."""
+    owner = normalize_id(binding.get("owner_user_id") or "")
+    me = normalize_id(binding.get("bound_user_id") or "")
+    return bool(owner and me and owner == me)
+
+
+def _state_needs(pack: dict, write: Dict[str, Any], db: Optional[dict], owner_gate: bool = False) -> List[str]:
+    """The properties of a row's present state that an update needs to be judged: Access and
+    Sensitive for a change of Access. With ``owner_gate``
+    (a session not bound to the workspace owner, in a pack with owner-only marks), Sensitive for
+    any update, body included, so that a row marked "HR and pay" is not written by skipping the
+    read. With the database unknown, every database of the pack that
+    could hold the write and take its values counts; a body-only write could be any of them."""
+    levels = pack.get("levels") or {}
+    access = levels.get("access_property")
+    sensitive = (levels.get("sensitive") or {}).get("property")
+    needs: List[str] = []
+
+    def need(*names: str) -> None:
+        for n in names:
+            if n and n not in needs:
+                needs.append(n)
+
+    if db is not None:
+        candidates = [db]
+    elif write:
+        candidates = _candidates(pack, write)
+    else:
+        candidates = list(pack["databases"].values()) if owner_gate else []
+    for candidate in candidates:
+        props = candidate["properties"]
+        if owner_gate and sensitive and sensitive in props and props[sensitive]["active"]:
+            need(sensitive)
+        if access and access in write and access in props:
+            need(access)
+            if sensitive and sensitive in props and props[sensitive]["active"]:
+                need(sensitive)
+    return needs
+
+
+def _written_properties(tool_input: dict) -> Optional[dict]:
+    """The properties an update names, whatever its command: Notion's schema requires a command
+    and reads them under ``update_properties``, but a call that sends them otherwise is judged on
+    them all the same (with no command, for instance), never let through."""
+    properties = tool_input.get("properties")
+    return properties if isinstance(properties, dict) else None
+
+
+def _stub_seen(context: dict, page_id: Optional[str]) -> Optional[dict]:
+    """The stub the session saw for this page in its latest fetch (``context["stubs"]``), or None."""
+    for key, value in (context.get("stubs") or {}).items():
+        if page_id and normalize_id(str(key)) == page_id:
+            return value if isinstance(value, dict) else {}
+    return None
+
+
+def _page_named(known: dict, pack: dict, tool_input: dict) -> str:
+    """« its name » and its id, as the session read them; its id alone when nothing names it."""
+    db = _database_by_name(pack, known.get("database")) if known.get("database") else None
+    key = db["title"] if db is not None and db.get("title") else "title"
+    props = _normalize_properties(known.get("properties") or {}, db["title"] if db is not None else None)
+    name = _first(props.get(key))
+    ident = tool_input.get("page_id") or "?"
+    return "the page « %s » (%s)" % (plain_text(name), ident) if name else "the page %s" % ident
+
+
+def _update_page(connection: str, tool_input: dict, binding: dict, pack: dict, context: dict) -> List[Finding]:
+    page_id = normalize_id(str(tool_input.get("page_id") or ""))
+    known = (context.get("pages") or {}).get(page_id or "") or {}
+    if not known and page_id:
+        for key, value in (context.get("pages") or {}).items():
+            if normalize_id(key) == page_id:
+                known = value
+                break
+    stub = _stub_seen(context, page_id)
+    if stub is not None and tool_input.get("command") in CONTENT_COMMANDS:
+        # Seen as a stub: a preview was read, not the page. Its properties stay judged below.
+        return [Finding(DENY, "stub-page", STUB_REASON % (_page_named(known, pack, tool_input), stub.get("size") or "over the limit"))]
+    if not known and context.get("page_seen") is False and tool_input.get("command") in CONTENT_COMMANDS:
+        # As for a create under an unread parent: the text of a page the session never
+        # read is not rewritten on trust.
+        return [Finding(DENY, "unseen-page", UNSEEN_PAGE % tool_input.get("page_id"))]
+    if not known and context.get("page_seen") is False and tool_input.get("is_skill") is True:
+        return [Finding(DENY, "unseen-target", UNSEEN_TARGET % ("the page %s" % tool_input.get("page_id"), "is_skill"))]
+    catch = binding.get("catch_all") or {}
+    if not known and page_id and page_id == normalize_id(str(catch.get("page_id") or "")) and context.get("run") != "import":
+        # The catch-all row is an entity the binding names, so the guard lets a session edit it
+        # unread: its ① and ④ are held the same as a fetched entity's.
+        catch_db = _database_by_name(pack, catch.get("database"))
+        if catch_db is not None and catch_db["kind"] == "entity":
+            held = _entity_page_findings(tool_input, "the catch-all row %s" % (catch.get("row") or page_id), pack)
+            held += _compiled_truth_findings(tool_input, pack, known, "the catch-all row %s" % (catch.get("row") or page_id))
+            if held:
+                return held
+    if known.get("deleted"):
+        # Read in the trash (``<page url=... deleted>``): whatever its
+        # database, the update is refused until a new fetch shows the page restored.
+        return [Finding(DENY, "trashed-row", TRASHED_REASON)]
+    if known.get("pack_row") is False:
+        # Read in this session and no row of a pack database: the pack's row checks do not apply.
+        # A page of the pack (the wiki: ``pack_page``) still follows its module.
+        write = _normalize_properties(_written_properties(tool_input))
+        parts = [tool_input.get("new_str") or "", tool_input.get("content") or ""]
+        parts.extend(str((u or {}).get("new_str") or "") for u in tool_input.get("content_updates") or [])
+        findings = _secret_findings(write, "\n".join(p for p in parts if p), None)
+        if known.get("history"):
+            findings.extend(_history_page_update_findings(tool_input, known, pack))
+        elif known.get("wiki"):
+            findings.extend(_wiki_update_findings(tool_input, pack))
+            if is_history_title(_page_title(write), pack):  # a rename
+                findings.append(Finding(DENY, "history-title", HISTORY_TITLE_REASON % _page_title(write)))
+        page = pack["pages"].get(known.get("pack_page") or "")
+        if page and page["module"] not in {"core"} | set(pack["modules_on"]):
+            findings.append(Finding(DENY, "module-off", module_off_reason("the %s page" % page["name"], page["module"])))
+        findings.extend(_agent_findings(context, binding, pack, None, None, connection))
+        return findings
+    if known.get("database") in (pack.get("emptied") or {}) and _database_by_name(pack, known.get("database")) is None:
+        if context.get("run") == "import":
+            return []
+        return [Finding(DENY, "emptied-database", _emptied_reason(pack, known["database"]))]
+    db = _database_by_name(pack, known.get("database"))
+    state = _normalize_properties(known.get("properties"), db["title"] if db else None) if known.get("properties") is not None else None
+    complete = bool(known.get("complete", True)) and state is not None
+    command = tool_input.get("command")
+    write = _normalize_properties(_written_properties(tool_input), db["title"] if db else None)
+    parts = []
+    if command == "replace_content":
+        parts.append(tool_input.get("new_str") or "")
+    elif command == "insert_content":
+        parts.append(tool_input.get("content") or "")
+    elif command == "update_content":
+        parts.extend(str((u or {}).get("new_str") or "") for u in tool_input.get("content_updates") or [])
+    content = "\n".join(p for p in parts if p)
+    label = "the row %s" % (tool_input.get("page_id") or "?")
+    if db is not None and db["title"] and state and not _is_empty(state.get(db["title"])):
+        label = "the row %r" % _first(state.get(db["title"]))
+
+    findings = _secret_findings(write, content, db)
+    owner_only = ((pack.get("levels") or {}).get("sensitive") or {}).get("owner_session_only") or []
+    # An update that writes no property and no content (an icon or a cover only: notion-update-page's
+    # "To change only the icon or cover, use update_properties and omit properties") changes nothing
+    # the present state decides.
+    bare = not write and not content and command in (None, "update_properties")
+    needs = [] if bare else _state_needs(pack, write, db, owner_gate=bool(owner_only) and not _owner_session(binding))
+    missing = [p for p in needs if state is None or (p not in state and not complete)]
+    if missing:
+        changed = [p for p in needs if p in write]
+        what = "changing " + " and ".join(changed) if changed else "this update"
+        findings.append(Finding(DENY, "unseen-row", "the present %s of %s %s not known in this session, and %s depends on %s: fetch the page with notion-fetch, then retry the same update" % (
+            " and ".join(missing), label, "are" if len(missing) > 1 else "is", what, "them" if len(missing) > 1 else "it")))
+    if db is not None:
+        if not db["active"]:
+            findings.append(Finding(DENY, "module-off", module_off_reason("the %s database" % db["name"], db["module"])))
+            return findings
+        if db["kind"] == "entity" and context.get("run") != "import":
+            findings.extend(_entity_page_findings(tool_input, label, pack))
+            findings.extend(_compiled_truth_findings(tool_input, pack, known, label))
+        findings.extend(_write_rule_findings(op="update", db=db, write=write, state=state, complete=complete, tool_input=tool_input,
+                                             context=context, label=label, page_id=page_id))
+        findings.extend(_row_findings(op="update", db=db, pack=pack, binding=binding, write=write, content=content,
+                                      state=state, complete=complete, context=context, page_label=label))
+        if db.get("source"):
+            findings.extend(_source_update_findings(tool_input, db, dict(state or {}, **write), label))
+        access_prop = (pack.get("levels") or {}).get("access_property")
+        merged_access = write.get(access_prop) if access_prop in write else (state or {}).get(access_prop)
+        level = level_of(merged_access, binding) if access_prop else None
+        findings.extend(_agent_findings(context, binding, pack, db, level, connection, merged_access, write=write, state=state))
+        return findings
+
+    # The database is unknown: judge by what every database that could hold these properties says.
+    candidates = _candidates(pack, write)
+    held = sorted(d["name"] for d in candidates if write_rule(d) and all(_accepts(d["properties"][k], v) for k, v in write.items() if k in d["properties"])
+                  and (write_rule(d).get("frozen") or any(k in (write_rule(d).get("transitions") or {}) for k in write)))
+    if held and context.get("run") != "import":
+        # A row of a database whose write rule keeps it as written cannot be told apart unread (fail closed).
+        findings.append(Finding(DENY, "unseen-row", "%s was not read in this session, and these properties (%s) could be those of a row "
+                                "of %s, which a write rule keeps as written: fetch the page with notion-fetch, then retry the same update" % (
+                                    label, ", ".join(sorted(write)), " or ".join(held))))
+    if write and not candidates:
+        full = [d for d in pack["databases"].values() if all(k in d["properties"] for k in write if k != "title")]
+        if full and all(not d["active"] or any(not d["properties"][k]["active"] for k in write if k in d["properties"]) for d in full):
+            findings.append(Finding(DENY, "module-off", module_off_reason("these properties (%s)" % ", ".join(sorted(write)), None)))
+    per_db = []
+    for candidate in candidates:
+        if not candidate["active"]:
+            per_db.append(([Finding(DENY, "module-off", module_off_reason("the %s database" % candidate["name"], candidate["module"]))], candidate["name"]))
+            continue
+        found = _row_findings(op="update", db=candidate, pack=pack, binding=binding, write=write, content=content,
+                              state=None, complete=False, context=context, page_label=label)
+        access_prop = (pack.get("levels") or {}).get("access_property")
+        access = write.get(access_prop) if access_prop and access_prop in write else None
+        level = level_of(access, binding) if access is not None else None
+        found.extend(_agent_findings(context, binding, pack, candidate, level, connection, access))
+        per_db.append((found, candidate["name"]))
+    findings.extend(_common(per_db))
+    if not candidates:
+        findings.extend(_agent_findings(context, binding, pack, None, None, connection))
+    return findings
+
+
+def check_page_write(connection: str, database: str, properties: Optional[dict], content: str,
+                     bindings: Dict[str, dict], packs: Dict[str, dict], op: str = "create",
+                     page_id: Optional[str] = None, context: Optional[dict] = None) -> Verdict:
+    """The same judgement for a script that writes one row of a named database (the import), or
+    one page of a page the pack declares, such as the wiki (``database`` names a key of the
+    binding's ``pages``)."""
+    binding = bindings.get(connection)
+    if binding is None:
+        return Verdict(DENY, "abrain guard refused this write: %s has no binding on this machine: run /abrain:connect" % connection,
+                       [Finding(DENY, "wrong-connection", "%s has no binding: run /abrain:connect" % connection)])
+    entry = (binding.get("databases") or {}).get(database)
+    pack_page = None
+    if entry is None and database in (binding.get("pages") or {}):
+        pack_page = binding["pages"][database]
+        pack_page = pack_page if isinstance(pack_page, dict) else {"page_id": pack_page}
+    entry = entry if isinstance(entry, dict) else ({"database_id": entry} if entry else {})
+    target = entry.get("data_source_id") or entry.get("database_id")
+    if pack_page is not None:
+        parent = ({"data_source_id": pack_page["data_source_id"]} if pack_page.get("data_source_id")
+                  else {"page_id": pack_page["page_id"]} if pack_page.get("page_id") else None)
+    else:
+        parent = {"data_source_id": target} if target else None
+    tool = "mcp__%s__%s" % (connection, "notion-create-pages" if op == "create" else "notion-update-page")
+    if op == "create":
+        tool_input = {"parent": parent, "pages": [{"properties": properties or {}, "content": content or ""}]}
+        if parent is None:
+            return Verdict(DENY, "abrain guard refused this write: the binding of %s has no id for %s: run /abrain:doctor" % (connection, database),
+                           [Finding(DENY, "wrong-connection", "no id for %s: run /abrain:doctor" % database)])
+    else:
+        context = dict(context or {})
+        pages = dict(context.get("pages") or {})
+        known = dict(pages.get(page_id or "") or {})
+        if pack_page is not None:
+            known.update(pack_row=False, pack_page=database)
+            known.pop("database", None)
+        else:
+            known.setdefault("database", database)
+        pages[page_id or ""] = known
+        context["pages"] = pages
+        tool_input = {"page_id": page_id, "command": "update_properties", "properties": properties or {}}
+        if content:
+            tool_input = {"page_id": page_id, "command": "replace_content", "new_str": content}
+            if properties:
+                first = check_tool_call(tool, {"page_id": page_id, "command": "update_properties", "properties": properties}, bindings, packs, context)
+                # The body is judged on the row as this same write leaves it (a head and its date).
+                after = dict(known)
+                after["properties"] = dict(known.get("properties") or {}, **properties)
+                if known.get("properties") is None:
+                    after["complete"] = False
+                second = check_tool_call(tool, tool_input, bindings, packs, dict(context, pages=dict(pages, **{page_id or "": after})))
+                return _verdict(list(first.findings) + list(second.findings))
+    return check_tool_call(tool, tool_input, bindings, packs, context)
+
+
+# ---------------------------------------------------------------------------------------------
+# A number of rows stated in the turn's last message comes with those rows listed.
+# Read by the Stop hook (``hooks/reply.py``) on ``last_assistant_message`` (https://code.claude.com/docs/en/hooks#stop-input),
+# given what each linked page is as the session read it.
+
+_COUNT_WORDS = {"two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10, "eleven": 11,
+                "twelve": 12, "deux": 2, "trois": 3, "quatre": 4, "cinq": 5, "sept": 7, "huit": 8, "neuf": 9, "dix": 10, "onze": 11,
+                "douze": 12}
+# The rows a reply counts, by database: its nouns in English and French, and the names the database has had.
+COUNTED_ROWS = (
+    ("Decisions", r"d[ée]cisions?", ("Decisions",)),
+    ("Tasks", r"t[âa]ches?|tasks?", ("Tasks",)),
+    ("Facts & Beliefs", r"faits?|facts?", ("Facts & Beliefs",)),
+    ("Meetings", r"r[ée]unions?|meetings?", ("Meetings",)),
+    ("Timeline / Evidence", r"(?:lignes?|rows?|entr[ée]es|entries)\s+(?:de\s+(?:la\s+)?|du\s+)?(?:timeline|chronologie)|timeline\s+(?:rows?|entries)"
+     r"|lignes?\s+timeline", tuple(sorted(MEMORY_ARCHIVE_NAMES))),
+)
+_NUMBER = r"(?<![\w.,/:-])(\d{1,2}|%s)(?![\w.,/:-])" % "|".join(_COUNT_WORDS)
+# The words a count may carry between its number and its noun (« 3 open tasks », « 2 nouvelles lignes Timeline »): a closed
+# list, so that an amount (« the 45 EUR fact ») is no count.
+_COUNT_ADJECTIVES = (r"open|new|latest|last|recent|other|more|older|earlier|linked|imported|active|accepted|existing|previous|past|current"
+                     r"|pending|closed|dropped|done|project|client|ouvert(?:e|s|es)?|nouvel(?:le|les)?|nouveaux|derni(?:er|ère|ers|ères)"
+                     r"|autres|li(?:é|ée|és|ées)|import(?:é|ée|és|ées)|acti(?:f|ve|fs|ves)|accept(?:é|ée|és|ées)|existant(?:e|s|es)?"
+                     r"|récent(?:e|s|es)?|ancien(?:ne|s|nes)?")
+_COUNTS = [(name, names, re.compile(_NUMBER + r"\s+(?:(?:%s)\s+)?(?:%s)(?!\w)" % (_COUNT_ADJECTIVES, nouns), re.IGNORECASE))
+           for name, nouns, names in COUNTED_ROWS]
+_LIST_ITEM = re.compile(r"^(\s*)(?:[-*+]|\d+[.)])\s+")
+_ADDRESS = re.compile(r"https?://[^\s)\]>\"']+")
+
+COUNT_REASON = ("the last message states « %s » but lists %s. A number of rows is stated only with those rows listed: the count is "
+                "of the links to that database's rows in the line that states it and the list it heads, since a number beside "
+                "another list misstates the brain. Who acts: you, before this turn ends. The fix: write the whole last message "
+                "again, as it is read alone: the number equal to the rows listed, each with its link, or no number")
+
+
+def _block(lines: List[str], at: int) -> List[str]:
+    """The line that states a number and the list it heads: the items under it (a list item's own sub-items), one blank line
+    allowed before the list."""
+    head = lines[at]
+    item = _LIST_ITEM.match(head)
+    block = [head]
+    if item:
+        depth = len(item.group(1))
+        for line in lines[at + 1:]:
+            if not line.strip() or len(line) - len(line.lstrip()) <= depth:
+                break
+            block.append(line)
+        return block
+    rest = lines[at + 1:]
+    if rest and not rest[0].strip():
+        rest = rest[1:]
+    for line in rest:
+        if not line.strip() or not (_LIST_ITEM.match(line) or line.startswith((" ", "\t"))):
+            break
+        block.append(line)
+    return block
+
+
+def _linked(text: str, names: Sequence[str], database_of: Callable[[str], Optional[str]]) -> Tuple[List[str], List[str]]:
+    """(the pages linked in text that the session read as rows of that database, the pages linked that it could not place)."""
+    rows: List[str] = []
+    unplaced: List[str] = []
+    for address in _ADDRESS.findall(text):
+        ident = normalize_id(address)
+        if not ident or ident in rows or ident in unplaced:
+            continue
+        database = database_of(ident)
+        if database in names:
+            rows.append(ident)
+        elif database is None:
+            unplaced.append(ident)
+    return rows, unplaced
+
+
+def count_mismatches(text: Any, database_of: Callable[[str], Optional[str]]) -> List[str]:
+    """Each number of rows the text states (« 4 décisions », « two Timeline rows ») that the rows it links do not match, as a
+    reason; [] when every count matches. Only a count whose block (the line and the list it heads) links at least one page the
+    session read as a row of that database is checked: a count in prose or over plain
+    bullets (a coding session's « 3 tasks left ») has nothing the guard can check it against. A linked page the session could
+    not place (seen only through a search) may be one of them: the count is flagged when it is below the rows read, or above
+    them with every page it could not place. ``database_of`` gives a linked page's database as the session read it, or None."""
+    text = str(text or "")
+    lines = text.split("\n")
+    out: List[str] = []
+    for at, line in enumerate(lines):
+        for name, names, pattern in _COUNTS:
+            for match in pattern.finditer(line):
+                word = match.group(1).lower()
+                stated = int(word) if word.isdigit() else _COUNT_WORDS[word]
+                if stated < 1:
+                    continue
+                rows, unplaced = _linked("\n".join(_block(lines, at)), names, database_of)
+                if not rows:
+                    continue  # nothing the session read to count it against
+                if stated < len(rows) or stated > len(rows) + len(unplaced):
+                    what = "%d row%s of %s" % (len(rows), "" if len(rows) == 1 else "s", name)
+                    if unplaced:
+                        what += " and %d page%s this session did not read" % (len(unplaced), "" if len(unplaced) == 1 else "s")
+                    out.append(COUNT_REASON % (match.group(0).strip(), what))
+    return out

@@ -1,0 +1,129 @@
+# The guard
+
+The guard is a [`PreToolUse` hook](https://code.claude.com/docs/en/hooks#pretooluse-decision-control). It runs before each Notion write that Claude makes, in every connected workspace. It reads the call, the binding, the pack, and what the session has read so far. It never calls Notion.
+
+It has three answers: let the call through, ask you, or refuse it with the reason and the fix. Claude reads the refusal and corrects its call. If the guard cannot run, [the call is blocked](https://code.claude.com/docs/en/hooks#block-the-action-when-a-hook-fails).
+
+Reading and searching are never restricted.
+
+- [Before any write](#before-any-write)
+- [On an entity page](#on-an-entity-page)
+- [On evidence, decisions and facts](#on-evidence-decisions-and-facts)
+- [On wiki pages](#on-wiki-pages)
+- [On access](#on-access)
+- [On agents](#on-agents)
+- [In any text](#in-any-text)
+- [On the databases themselves](#on-the-databases-themselves)
+- [When it asks you](#when-it-asks-you)
+- [What it does not cover](#what-it-does-not-cover)
+
+## Before any write
+
+| Refused | The fix it gives |
+|---|---|
+| The session loaded neither `ingest` nor `remember`, and no abrain command that writes was typed | Load the skill, follow its steps, send the call again |
+| It rewrites, moves or deletes a page this session never read, or adds a page under one | Fetch it first |
+| The last fetch was cut because the page is too long | Nothing is written there until a fetch returns it whole |
+| The row is in the Trash | A person restores it |
+| The write goes to a database the binding does not know, or carries an id of the other workspace | Use the right connection |
+| A page with no parent | Name where it goes |
+| A required field is missing, or a row links to no entity | Fill it. The catch-all row takes what has no home |
+| A value that is not in a closed list, or a property the pack does not declare | Use a declared one |
+
+A subagent writes with the skills its parent session loaded.
+
+## On an entity page
+
+| Refused | Why |
+|---|---|
+| Replacing the whole page | Its layout and views would go with it. Only the compiled truth is rewritten |
+| A compiled truth over 2,048 bytes | It has to stay readable at a glance |
+| Moving the page, or sending it to the Trash | Its history would be lost. A page is retired, not deleted |
+| Restoring an old version, accepting a suggested edit, turning the page into a Notion skill | These change the text without passing through the guard |
+
+## On evidence, decisions and facts
+
+| Refused | Why |
+|---|---|
+| Editing a timeline row (its `Compiled?` box and its access excepted) | A record that can change proves nothing. A new row corrects it |
+| A timeline row with no source | Nobody could check it |
+| A timeline row that says "maybe", "probably", "I think", "to verify" | A doubt belongs in Facts & Beliefs, as a hunch. English and French words are known. In the row's text, words between quotes are not checked; the title always is |
+| A second timeline row in one session for the same source and entity | One event, one row |
+| A decision without `Scope` or `Why` | Someone would read it as a rule for every case |
+| Rewriting an accepted decision | A new decision replaces it |
+| Moving or deleting one of these rows, or restoring an old version of it | The record would change without a trace |
+| Marking a decision or a fact superseded before its replacement exists | The current value would be lost |
+| Any other change to an active fact, except retracting it or settling a bet | The old value stays readable |
+| An Agent Memory row that does not enter as `To validate`, or has no scope or agent | A person validates what other agents will follow |
+
+## On wiki pages
+
+| Refused | Why |
+|---|---|
+| Creating or rewriting a page without a `Sources` section that links something | Lasting knowledge has to be checkable |
+
+This covers the company's main wiki, the wikis recorded in the binding, and pages under an entity page.
+
+## On access
+
+In a company workspace:
+
+| Refused | Why |
+|---|---|
+| A sensitive row whose `Access` holds the company group | See [who sees a row](workspace.md#who-sees-a-row) |
+| A row marked `HR and pay`, unless the workspace owner's session writes it | Pay and reviews are the owner's to record |
+| Changing `Access` on a row the session has not read | It could widen a private row by accident |
+| A phone number in the text of a row that more than one person can read | It belongs in the person's contact fields |
+| A row outside the Confidential register that links to it | The link alone would reveal that the record exists |
+| A person or a group written in a form Notion does not accept | The refusal gives the right form |
+
+## On agents
+
+An agent is a repository registered with [`/abrain:setup`](commands.md#abrainsetup).
+
+| Refused | Who can change it |
+|---|---|
+| Any write by an agent that is not `Enabled` | A person, on its row in the Agents registry |
+| A write to a database outside its `May write` | The same |
+| A row wider than its `Highest level` | The same |
+| A row that others can read, written by an agent this Mac does not know yet | `/abrain:connect` |
+| A registered agent changing its own rights | The same |
+
+After a change in the registry, `/abrain:connect` brings it to this Mac.
+
+## In any text
+
+These shapes are refused wherever they appear in a write:
+
+- private keys, API tokens, JSON web tokens, and anything written like `api_key: ...` or `password: ...`;
+- card numbers, IBANs and account numbers;
+- French and US social security numbers, tax reference numbers;
+- door codes and PINs.
+
+It recognises shapes, not meaning. A secret written in an unusual way gets through.
+
+## On the databases themselves
+
+| Refused | Instead |
+|---|---|
+| Creating a database of the pack, or changing its properties | Only `/abrain:build-workspace`, `/abrain:module` and `/abrain:add-entity-type` do that |
+| Deleting one, or converting it to a Notion meetings database | A person does it in the app |
+| Writing to a database whose module is off | The admin turns it on with `/abrain:module` |
+
+## When it asks you
+
+Two writes are put to you, with the reason:
+
+- a decision whose scope is the whole company, or the whole workspace;
+- adding someone to the `Access` of a sensitive row.
+
+## What it does not cover
+
+- **Edits made in the Notion app.** The guard is in Claude Code.
+- **Other AI tools**, and Claude Code sessions where the plugin is off.
+- **Notion's Custom Agents.** Claude can start one, and that agent then writes inside Notion with its own rights. The guard does not see it.
+- **Comments, attachments, folders, favourites, calendar events.** They do not change a page's text, so they pass.
+- **Whether a sentence is true.** It checks shape, sources and access. The [second look](how-it-works.md#the-second-look) compares the reply with what was read, and can miss things too.
+- **Who can really open a page.** It reads the `Access` property. Notion's sharing settings decide.
+
+It is a safety net for an assistant that means well. It is not a security boundary against someone who wants to get around it. To report a hole, see [SECURITY.md](../SECURITY.md).

@@ -1,0 +1,15 @@
+{
+  "name": "alexbouchez",
+  "description": "Claude Code plugins by Alexandre Bouchez: abrain, a Notion workspace as the shared brain of people and agents.",
+  "owner": {
+    "name": "Alexandre Bouchez",
+    "url": "https://alexandre-bouchez.fr"
+  },
+  "plugins": [
+    {
+      "name": "abrain",
+      "description": "Turns a Notion workspace into the shared brain of a company, or of one person, and its Claude Code agents: one page per client, project or person that says what is true now, skills that record what changes, and a guard that refuses a write of the wrong shape.",
+      "source": "./"
+    }
+  ]
+}

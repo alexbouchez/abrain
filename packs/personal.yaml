@@ -1,0 +1,730 @@
+# abrain pack: personal
+#
+# The shape of a person's own workspace: an optional second pack, for a person who keeps one beside a company workspace. It is
+# the company pack reduced to what one member needs: hubs People, Organizations and Dossiers (which play the part of Projects);
+# the evidence in Timeline / Evidence, Decisions, Facts & Beliefs, Meetings, Sources; Agent Memory; Tasks, Content and the Agents
+# registry; a Brain manual and a main wiki with a « Delivery & Clients » root. No Concepts, no Deals, no private teamspace, no
+# confidential register: those exist to separate readers or verification cycles, and with one member none differs. Agents find
+# the same layout on both sides.
+#
+# Same vocabulary as packs/company.yaml (see its header, lib/checks.py, "Pack vocabulary", and lib/workspace.py); its
+# icons are the company pack's for the same database. No Access, Level or Sensitive while one
+# person is the only member.
+
+api_version: abrain-pack-v1
+name: personal
+version: 3.0.8
+description: What a person's own workspace holds - hubs (dossiers and sub-dossiers, the people and organizations of their life and work) each read in thirty seconds from its properties and a compiled truth under 2 KB, with its knowledge in the main wiki and its decisions, facts and timeline as views; the back office of evidence in a container page; Agent Memory and a Brain manual; tasks; one member, no levels.
+
+modules:
+  crm: {offered: false, adds: "nothing: no sales pipeline here; a freelance opportunity is a sub-dossier of Administrative"}
+  content: {default_on: true, adds: "the Content database only; there is no Brand Kit database on this side"}
+  wiki: {default_on: false, adds: "nothing: v3's wikis (the Brain manual and the main wiki) are core, in ``wikis``; the module stays declared so that a binding built before it still resolves"}
+
+# Modules an earlier pack declared and this one has retired (2.4.0).
+retired_modules:
+  agent-memory: "the 2.x option of an agent's own memory in Notion; the Agent Memory database is core, not this module"
+  routines: "nothing reads it: no command writes a routine's registry row"
+
+levels:
+  none: "one member: no Access field, no level, no Sensitive mark"
+
+catch_all: {database: Dossiers, row: "Administrative", kind: "Standing"}
+
+starting_rows:
+  - {database: Dossiers, row: "Administrative", icon: "📥", note: "the catch-all, made by the build"}
+
+pages:
+  - {name: settings, title: "abrain settings", module: core, icon: "icons/gear_gray", note: "written only by build-workspace, module and add-entity-type; the Brain manual's bootstrap page is generated from it; it sits in the Agents container"}
+
+# The page the admin names with --parent: since 3.0.5 the « Data foundation » of the three containers below, as in the company pack.
+parent_page: {icon: "icons/database_gray", title: "Data foundation", formerly: ["Brain"], fate: renamed, note: "the back office's container, renamed in place from « Brain » in 3.0.5; the hubs and the agents' bases sit in the containers beside it"}
+
+# ---------------------------------------------------------------- the containers (since 3.0.5)
+# Three locked pages hold the bases, in this order: the hubs in front, the evidence behind them, the agents' own. « Data foundation »
+# is the page the admin names with --parent (role: parent) and stays the binding's parent_page_id; « Hubs » and « Agents » sit beside
+# it, made by the admin in the app (as --place and --wiki pages are: no hosted tool reads a page's own parent, and a page made with no
+# parent would be private) and named with --container "<name>=<page>". Each database names its container (``container``); the
+# settings page records each container's page (``containers``), and a database whose container is not recorded goes under the parent
+# page, as before 3.0.5. Each container opens on a gray callout (``callout``); « Lock page » is the admin's act in the app (``lock``):
+# no hosted tool exposes it, and it blocks no API write.
+containers:
+  - {name: Hubs, title: "Hubs", icon: "🏛", lock: page, callout: "One page per dossier, person and organization, with Tasks, Meetings and Content. You read them daily; agents read a hub's compiled truth first."}
+  - {name: "Data foundation", title: "Data foundation", role: parent, icon: "icons/database_gray", lock: page, callout: "The evidence behind the hubs: Timeline / Evidence, Decisions, Facts & Beliefs, Sources. Agents read it by filtered query; you through a hub's bottom views."}
+  - {name: Agents, title: "Agents", icon: "icons/robot_gray", lock: page, callout: "Agent Memory, the Agents registry and abrain's settings page. Agents read them; the brain's referent checks them from the governance cockpit."}
+
+zones:
+  front: {holds: "the hubs, Tasks, Meetings and Content, inside Hubs; the wikis and the cockpits at the top level", reads: "the person, daily; agents first read a hub's compiled truth"}
+  back: {holds: "Timeline / Evidence, Facts & Beliefs, Decisions, Sources, inside Data foundation (parent_page)", reads: "agents by filtered query; the person through the views at the bottom of a hub", hidden: "placed out of the sidebar; not restricted"}
+  agents: {holds: "Agent Memory, the Agents registry and the abrain settings page, inside Agents; the Brain manual's bootstrap page, the repositories' CLAUDE.md", reads: "agents"}
+  person: {holds: "Notion's native memory, private to its person; no database", reads: "that person's own agent"}
+
+# The workspace's teamspace and its private section stay as they are: nothing is created.
+teamspaces: []
+
+wiki_properties:
+  - {name: Status, type: select, values: ["Active", "Draft", "Archived"], colors: {Active: blue, Draft: yellow, Archived: gray}, note: "on every wiki"}
+  - {name: AI summary, type: rich_text, ai_autofill: summary, note: "one sentence; its autofill is switched on in the app"}
+
+wikis:
+  - name: Brain manual
+    fate: new
+    icon: "📖"
+    gbrain: {types: "note: how this brain works, written by its admins", readable_by: "the workspace's one member"}
+    teamspace: "the workspace's own"
+    verification: none
+    writing: admins
+    pages:
+      - {title: "Where to file what", icon: "🗺", note: "a short list of questions that sends each piece of knowledge to its place"}
+      - {title: "Bootstrap index and schema", icon: "🔌", generated_from: settings, note: "each base, its id and its role, generated from the settings page's database index; ids stay in Notion, never in Git"}
+      - {title: "Verification charter, the 2 KB cap and rituals", icon: "📏"}
+      - {title: "Access rules and memory sealing", icon: "🛡"}
+  - name: Main wiki
+    fate: kept
+    icon: "📚"
+    gbrain: {types: "concept, analysis and note (https://github.com/garrytan/gbrain/blob/555ccfb/src/core/schema-pack/base/gbrain-base-v2.yaml?plain=1#L206-L219)", status: "Status (Active, Draft, Archived): GBrain's draft and archived", tier: "Confidence (Confirmed, Reported, To verify) beside Notion's verification: https://github.com/garrytan/gbrain/blob/555ccfb/docs/guides/memory-trust.md?plain=1#L14-L21", readable_by: "the page's own access, native", related: "a root's Dossier (about), GBrain's related_to: https://github.com/garrytan/gbrain/blob/555ccfb/src/core/link-extraction.ts?plain=1#L1664"}
+    teamspace: "the workspace's own"
+    verification: {days: 180}
+    note: "the person's wiki: the knowledge of each dossier under one root, and a « Delivery & Clients » root for client work; a private root is restricted before it is moved in"
+    properties:
+      - {name: Confidence, type: select, values: ["Confirmed", "Reported", "To verify"], colors: {Confirmed: blue, Reported: default, "To verify": yellow}, note: "the degree of confidence held in the knowledge base, beside Notion's verification; written on every placed page (properties do not inherit inside a wiki)"}
+      - {name: Dossier, type: relation, to: Dossiers, meaning: about, note: "the dossier a page documents, so a hub's « Wiki pages » view finds it (properties do not inherit inside a wiki); one-way"}
+    pages:
+      - {title: "Delivery & Clients", note: "the root of client work, one page per mission or client"}
+
+hub_template:
+  properties_first: [Aliases, Status, AI summary]
+  properties_note: "read by agents first: Aliases, Status, Notion's Verification (180 days, the database's), AI summary, the relations between hubs"
+  compiled_truth: {heading: "Compiled truth", color: blue_bg, max_bytes: 2048, line: "Where this entity stands today, in plain Markdown under 2 KB: rewritten in place when the evidence changes, never added to. The detail goes to its wiki page.", note: "2,048 bytes of the section's text in the hosted fetch's Markdown, measured on the page itself"}
+  button: {label: "+ Log evidence", database: "Timeline / Evidence", opens: side peek, in_app: "a button block made in the app: « Add page to » Timeline / Evidence, the new row linked to this page, opened in side peek"}
+  evidence_line: "The Log evidence button adds a Timeline / Evidence row linked to this entity: what happened, its date and its source."
+  evidence_line_note: "a line that begins with « + » reads back as a bullet, so it begins with a word"
+  replaces: {current: compiled_truth, knowledge: evidence_line, around: related, note: "the 2.x template lines (page_structure's ①, ② and ③ lines) each new line takes the place of, on the templates only; an existing hub page keeps its own ② and ④ blocks until a person migrates it"}
+  related: {heading: "③ Related", color: gray_bg, line: "This entity's wiki pages, decisions, active facts and timeline, and its meetings, tasks and sub-items, as views filtered on this page. Nothing to write here.", note: "the existing ③ heading and views kept (nothing deleted); the three views below follow them, at the bottom"}
+  divider_before_views: true
+  views:
+    - {heading: "Wiki pages", color: gray_bg, sources: [wikis], note: "each wiki whose data source has a relation to the hub: the main wiki's Dossier relation"}
+    - {heading: "Decisions and active facts", color: gray_bg, sources: ["Decisions", "Facts & Beliefs"], filters: {"Facts & Beliefs": '"Status" = "Active"'}, note: "two linked views under one heading: a linked view shows one data source"}
+    - {heading: "Timeline", color: gray_bg, sources: ["Timeline / Evidence"], sort: 'SORT BY "Date" DESC', note: "newest first; it shows the last date, so no rollup"}
+  rollup: {built: false, why: "it needs a back side from each hub to Timeline, which would lengthen the hub's fetch with every row"}
+  lock: {in_app: "lock the database once a test page reads right and a write through the API still passes on a locked one"}
+  gbrain:
+    reference: "https://github.com/garrytan/gbrain/blob/555ccfb/docs/guides/page-anatomy.md?plain=1#L46-L52"
+    parts: {frontmatter: "the hub's properties", compiled_truth: "the « Compiled truth » section", timeline: "the Timeline / Evidence rows linked to the hub (the « Timeline » view)", facts_fence: "the Facts & Beliefs rows whose Kind is Fact", takes_fence: "the Facts & Beliefs rows whose Kind is Take, Bet or Hunch"}
+
+cockpits:
+  - name: Accueil
+    fate: kept
+    note: "the home page, completed as the operational cockpit; « Accueil » is the page's name"
+    views:
+      - {name: Latest decisions, color: gray_bg, database: Decisions, type: table, dsl: 'FILTER "Date" >= "one_month_ago"; SORT BY "Date" DESC', window: "the last month, counted back from today"}
+  - name: Brain governance cockpit
+    fate: written
+    icon: "🧹"
+    views:
+      - {name: To compile, color: yellow_bg, database: "Timeline / Evidence", type: table, dsl: 'FILTER "Compiled?" = FALSE AND "Written by" != "Import"; SORT BY "Date" DESC', note: "rows not yet compiled into their hub, the import's left out"}
+      - {name: Verification expired, color: yellow_bg, databases: [Dossiers, People, Organizations], wikis: [Main wiki], type: table, dsl: "", in_app: "one linked view per database or wiki, filtered Verification is Expired: Notion's verification is a page feature the view DSL does not filter"}
+      - {name: Agent memories to validate, color: yellow_bg, database: Agent Memory, type: table, dsl: 'FILTER "Status" = "To validate"'}
+      - {name: Decisions an agent proposed, color: yellow_bg, database: Decisions, type: table, dsl: 'FILTER "Status" = "Proposed" AND "Written by" = "Agent"'}
+      - {name: Superseded facts, color: gray_bg, database: "Facts & Beliefs", type: table, dsl: 'FILTER "Status" = "Superseded"; SORT BY "Valid to" DESC', note: "the wiki pages that cite a superseded fact are its backlinks, listed for review"}
+
+# GBrain's base pack link types (https://github.com/garrytan/gbrain/blob/555ccfb/src/core/schema-pack/base/gbrain-base-v2.yaml?plain=1#L425-L467).
+link_types:
+  - {name: partner_of, inverse: partner_of, line: 426, how: "not placed: a partnership between two of one person's organizations (a bank, an insurer) is not followed here; an @-mention says it"}
+  - {name: relates_to, inverse: relates_to, line: 428, placed: ["Decisions.Related decisions"]}
+  - {name: mentions, line: 430, how: "Notion's own @-mentions in a page's text and its backlinks: no relation property"}
+  - {name: discusses, line: 431, placed: ["Meetings.Dossiers", "Meetings.People", "Meetings.Organizations", "Sources.Dossiers", "Sources.People", "Sources.Organizations"]}
+  - {name: owes_to, line: 434, placed: ["Tasks.Owed to"], how: "a follow-up: it lives in Tasks, one task per open loop"}
+  - {name: awaiting_reply_from, line: 435, placed: ["Tasks.Waiting on"], how: "a follow-up: it lives in Tasks, one task per open loop"}
+  - {name: founded, inverse: founded_by, line: 439, how: "not placed: the personal side follows one person's life and work, not who founded the organizations around it; an @-mention says it"}
+  - {name: works_at, inverse: employs, line: 444, placed: ["People.Works at"]}
+  - {name: invested_in, inverse: investor_of, line: 449, how: "not placed, as founded"}
+  - {name: advises, inverse: advised_by, line: 454, how: "not placed, as founded"}
+  - {name: sourced_from, line: 459, how: "our reading of the verb: GBrain declares it with no inference rule and no example", placed: ["Timeline / Evidence.Evidence meeting", "Timeline / Evidence.Evidence sources", "Decisions.Evidence", "Facts & Beliefs.Evidence"]}
+  - {name: derived_from, line: 460, how: "our reading of the verb, as sourced_from", placed: ["Content.Derived from"]}
+  - {name: supersedes, line: 461, placed: ["Decisions.Supersedes", "Facts & Beliefs.Supersedes", "Timeline / Evidence.Supersedes"]}
+  - {name: redirects_to, line: 462, how: "not placed: Notion has no page redirect; another name of an entity goes to its Aliases"}
+  - {name: attended, inverse: attended_by, line: 463, placed: ["Meetings.Attendees"]}
+  - {name: authored, inverse: authored_by, line: 465, how: "not placed as a relation: who wrote a row is its Author (a people property, a Notion user) and Notion's Created by"}
+  - {name: attributed_to, line: 467, placed: ["Facts & Beliefs.Holder", "Facts & Beliefs.Holder organization"], how: "our reading: the person or the organization a take is attributed to, the takes fence's holder (`who`, https://github.com/garrytan/gbrain/blob/555ccfb/docs/guides/fence-format.md?plain=1#L91); the facts fence's attributed_to column (user, assistant, other; L55) is Written by"}
+
+own_verbs:
+  about: "a record's tie to its linked entities; GBrain keeps a timeline line on the entity's own page, so it has no edge for it (page-anatomy L52)"
+  sub_dossier_of: "a dossier inside another"
+  holds: "the inverse of sub_dossier_of"
+  contact: "a person a dossier deals with"
+  contact_in: "the inverse of contact"
+  subsidiary_of: "an organization inside another"
+  parent_of: "an organization's subsidiaries, and a task's sub-items"
+  child_of: "the inverse of parent_of"
+  delegated_to: "the agent a task is delegated to"
+  blocked_by: "a task's blockers (Notion's dependencies)"
+  blocks: "the inverse of blocked_by"
+  produces: "a task's piece of content"
+  produced_by: "the inverse of produces"
+  raised: "the tasks a meeting raised"
+  raised_in: "the inverse of raised"
+  from: "a source's sender"
+  to: "a source's recipients"
+  derived_into: "the inverse of derived_from"
+  research: "a piece of content's research rows"
+  written_by_agent: "the agent that wrote a row (provenance)"
+  serves: "the entities an agent is tied to"
+  superseded_by: "the inverse of supersedes"
+  source_of: "the inverse of sourced_from: the decision a timeline row is evidence for"
+  supports: "the inverse of based_on"
+  based_on: "the timeline rows a decision rests on, as the import sent them (the archive's own verb)"
+  corrects: "an imported memory that corrects another"
+  corrected_by: "the inverse of corrects"
+  records_task: "an old memory about a task, as the import sent it"
+  recorded_in: "the inverse of records_task"
+  decided_by: "who took an imported decision, as the import sent it"
+  asked_of: "whom an imported question was asked of, as the import sent it"
+  about_project: "an agent memory's dossier, when its Scope is Project"
+  memory_of: "an agent memory's agent, when its Scope is Agent"
+
+gbrain:
+  pack: "gbrain-base-v2 1.7.0 at 555ccfb (https://github.com/garrytan/gbrain/blob/555ccfb/src/core/schema-pack/base/gbrain-base-v2.yaml?plain=1#L43-L54)"
+  frontmatter: [type, title, tags, aliases, email, emails, visibility, status, event_date, slug, subtype, trust_tier, ingested_at, source_kind, ingested_via]
+  left_out:
+    type: "the database a row sits in is its type"
+    slug: "a Notion page is addressed by its id, which a move keeps"
+    tags: "a select of each database carries its classification; free tags would compete with it"
+    ingested_at: "Notion's own Created time"
+    source_kind: "Written by (Person, Agent, Import) on a record, and Original path on an imported row"
+    ingested_via: "as source_kind"
+    trust_tier: "Written by (Person, Agent, Import) on a record holds three of GBrain's six tiers (https://github.com/garrytan/gbrain/blob/555ccfb/docs/guides/memory-trust.md?plain=1#L14-L21); on Meetings, Source plays tool_observed, or external_untrusted for a third party's transcript"
+    visibility: "one member: no Access, no level (levels.none)"
+  edge_map:
+    reference: "the engine's built-in map from a frontmatter key to an edge, applied under every pack, base-v2 included (https://github.com/garrytan/gbrain/blob/555ccfb/src/core/link-extraction.ts?plain=1#L1645-L1665, L2049-L2052); each key below names the property that plays its edge here, or why none does"
+    company: "works_at (L1647): People.Works at"
+    companies: "as company"
+    founded: "founded (L1648): an @-mention here (the personal pack follows no founding)"
+    key_people: "works_at, incoming (L1650): the back side of People.Works at, on Organizations"
+    investors: "invested_in, incoming: on a company (L1652-L1653), an @-mention here (the personal pack follows no investment); on a deal (L1655-L1656), no Deals here"
+    lead: "led_round (L1657-L1658): no Deals here"
+    partner: "yc_partner (L1651): not applicable"
+    attendees: "attended (L1660): Meetings.Attendees"
+    sources: "discussed_in (L1662): the back side of Sources' linked-entity relations, whose verb is the base pack's discusses (no normaliser joins the two strings); a dossier has none, its sources being a query of Sources on Dossiers"
+    source: "source (L1663): Timeline / Evidence's Evidence meeting, Evidence sources and Source URL, with the base pack's sourced_from"
+    related: "related_to (L1664): Decisions.Related decisions (relates_to); between two dossiers, Parent dossier or an @-mention"
+    see_also: "as related"
+  company_brain:
+    reference: "GBrain's company-brain pack, contributed, which extends gbrain-base-v2, for its decision type and its edge (https://github.com/garrytan/gbrain/blob/555ccfb/src/core/schema-pack/base/company-brain.yaml?plain=1#L139-L144)"
+    link_types:
+      - {name: decided_in, line: 139, placed: ["Decisions.Evidence meeting"]}
+
+# Legacy (2.4.0, kept): the page structure of an entity in memory model v2, which existing hubs keep until they are
+# migrated and whose history pages the guard reads. A new hub's template is ``hub_template``.
+page_structure:
+  sections:
+    - {key: current, heading: "① Current state", line: "Where this entity stands today, in a few lines. Rewritten whole at each publish, never added to."}
+    - {key: knowledge, heading: "② Knowledge", line: "This entity's documentation: its subpages, plain pages that inherit its access, as a tree. Only what is certain."}
+    - {key: around, heading: "③ Related", line: "The meetings, tasks and items linked to this entity, as views. Nothing to write here."}
+    - {key: history, heading: "④ History", line: "This entity's history pages, subpages of at most 50 lines, the oldest first: one dated, sourced line per change of state, appended at the end of the latest page, never edited; a wrong line is corrected by a new line."}
+  history_line: "DD-MM-YYYY · <what changes>: <before> → <after> · source: <link to a Meetings or Sources row> · by: <agent id or person>"
+  history_page: {title: "History — {entity} ({n})", max_lines: 50}
+
+linked_entities:
+  at_least: 1
+  inverse: named after the record database (People.Tasks, ...); Timeline / Evidence, Decisions and Facts & Beliefs have none (links_one_way), and Dossiers has none from Tasks, Meetings and Sources (one_way on their Dossiers relation)
+  relations:
+    - {name: Dossiers, to: Dossiers, meaning: about}
+    - {name: People, to: People, meaning: about}
+    - {name: Organizations, to: Organizations, meaning: about}
+
+record_properties:
+  - {name: Author, type: people, required: true, filled_by: [agent, import], note: "on whose behalf it was written"}
+  - {name: Written by, type: select, required: true, values: ["Person", "Agent", "Import"], filled_by: [agent, import]}
+  - {name: Agent, type: relation, to: Agents registry, meaning: written_by_agent, filled_by: [agent], note: "provenance only, grants nothing; one-way"}
+  - {name: Original path, type: rich_text, filled_by: [import]}
+  - {name: Folder, type: rich_text, filled_by: [import], note: "the sub-path of the old folder the record came from, used to group a view; filled by the import, never required, never guarded"}
+  - {name: Parent dossier, type: rollup, auto: true, relation: Dossiers, target: Parent dossier, function: "show original", rollup_function: show_original, note: "its Dossiers, then their Parent dossier, so a top-level head reaches its sub-dossiers' rows; Notion does not show a rollup's function back"}
+
+record_rules:
+  - {when: {Written by: ["Agent"]}, require: [Agent], why: "Written by Agent names its agent: set Agent to this repository's Agents registry row, or Written by to Person"}
+
+entity_properties:
+  - {name: Original path, type: rich_text, filled_by: [import]}
+
+contract:
+  prefix: "Imported "
+  applied: true
+  follows_the_rename: {"Timeline / Evidence": [Type, Status, Confidence, Owner, Scope], note: "the archive's 2.x rules and views name these carried properties: the rename rewrites them too"}
+  keeps_names: "a property a v3 reader names (a cockpit, the hub template, a new database's views or rules, a GBrain field) is not carried, so the contract never renames it: Written by, Author, Decided by, and Decisions' Owner, Scope and Evidence meeting"
+  databases: ["Timeline / Evidence", "Decisions"]
+
+databases:
+
+  # ---------------------------------------------------------------- hubs (front office)
+
+  - name: Dossiers
+    kind: entity
+    zone: front
+    container: Hubs
+    fate: kept
+    verification: {days: 180}
+    gbrain: {type: project, fields: {title: Name, aliases: Aliases, status: Status}, left_out: {email: "a dossier has no address of its own", emails: "as email", event_date: "a dossier is an entity, dated by Start and End", subtype: "ours: GBrain's project declares no subtype (https://github.com/garrytan/gbrain/blob/555ccfb/docs/architecture/type-taxonomy.md?plain=1#L69-L75); Kind is abrain's classification"}}
+    template:
+      title: "Dossier page"
+      around:
+        - {heading: "People", database: People, relation: "Dossiers"}
+        - {heading: "Sub-dossiers", database: Dossiers, relation: "Parent dossier"}
+        - {heading: "Tasks", database: Tasks, relation: "Dossiers"}
+        - {heading: "Meetings", database: Meetings, relation: "Dossiers"}
+    hidden_on_pages: ["Memories"]
+    icon: "📁"
+    title: Name
+    properties:
+      - {name: Name, type: title, required: true, note: "\"Taxes\", \"Tax return <year>\", \"<matter>, <years>\", \"<property>\""}
+      - {name: Aliases, type: rich_text, note: "other names, to avoid duplicates (GBrain's aliases)", since: "3.0.0"}
+      - {name: AI summary, type: rich_text, ai_autofill: summary, note: "one sentence; its autofill is switched on in the app", since: "3.0.0"}
+      - {name: Parent dossier, type: relation, to: Dossiers, limit: 1, inverse: Sub-dossiers, meaning: sub_dossier_of, inverse_meaning: holds, notion_feature: sub-items, note: "empty on a top-level dossier; one page on a sub-dossier"}
+      - {name: Kind, type: select, required: true, values: ["Standing", "Mission", "Tax year", "Multi-year matter", "Property", "Lease", "Workstream", "Series", "Offer", "Video", "Venture", "Opportunity", "Matter"]}
+      - name: Status
+        type: status
+        required: true
+        groups: {to_do: ["Planned"], in_progress: ["Active", "Waiting"], complete: ["Done", "Dormant", "Dropped"]}
+      - {name: Summary, type: rich_text, note: "one line: what lives here"}
+      - {name: Year, type: number, note: "the year it concerns (tax years)"}
+      - {name: Start, type: date}
+      - {name: End, type: date, note: "a standing dossier has no end"}
+      - {name: Last reviewed, type: date, note: "when its head was last rewritten"}
+      - {name: Repository, type: url, note: "the repository of the work this dossier holds, when it has one"}
+      - {name: Drive folder, type: url, note: "heavy files"}
+      - {name: Folder, type: rich_text, filled_by: [import], note: "the sub-path of the old folder the record came from, used to group a view; filled by the import, never required, never guarded"}
+      - {name: Contacts, type: relation, to: People, inverse: Dossiers, meaning: contact, inverse_meaning: contact_in, filled_by: [import, agent], note: "a dossier lists its people as a company project lists its contacts"}
+    rules:
+      - {when: {Kind: {not: ["Standing", "Mission"]}}, require: [Parent dossier], why: "a dossier of a Kind other than Standing or Mission has exactly one Parent dossier"}
+      - {when: {Kind: ["Standing", "Mission"]}, forbid: [Parent dossier], why: "a top-level dossier (Standing or Mission) has no parent"}
+      - {when: {Kind: ["Standing", "Mission"]}, require: [Last reviewed], why: "Last reviewed: top-level, yes"}
+    views:
+      - {name: Top-level, shows: "Parent dossier empty", type: table, dsl: 'FILTER "Parent dossier" IS EMPTY'}
+      - {name: Active sub-dossiers, shows: "Parent dossier set, Status Active, sorted by Parent dossier (no view groups by a relation)", type: table, dsl: 'FILTER "Parent dossier" IS NOT EMPTY AND "Status" = "Active"; SORT BY "Parent dossier" ASC'}
+      - {name: Waiting, shows: "Status Waiting", type: table, dsl: 'FILTER "Status" = "Waiting"'}
+      - {name: Done this year, shows: "Status Done, End this year", window: "this calendar year", type: table, dsl: 'FILTER "Status" = "Done"', in_app: "filter End is within this year"}
+
+  - name: People
+    kind: entity
+    zone: front
+    container: Hubs
+    fate: kept
+    verification: {days: 180}
+    gbrain: {type: person, fields: {title: Name, aliases: Aliases, email: Email, emails: Other emails, status: Status, relationship: Relationship}, left_out: {event_date: "a person is an entity, not dated", subtype: "GBrain's person declares none (https://github.com/garrytan/gbrain/blob/555ccfb/docs/architecture/type-taxonomy.md?plain=1#L69-L75); Relationship is GBrain's relationship key (https://github.com/garrytan/gbrain/blob/555ccfb/skills/enrich/SKILL.md?plain=1#L206)"}}
+    template:
+      title: "Person page"
+      around:
+        - {heading: "Dossiers", database: Dossiers, relation: "Contacts"}
+        - {heading: "Tasks", database: Tasks, relation: "People"}
+        - {heading: "Meetings", database: Meetings, relation: "People"}
+    hidden_on_pages: ["Memories"]
+    icon: "📇"
+    title: Name
+    back_relation_names: {Meetings: Meetings about}
+    properties:
+      - {name: Name, type: title, required: true, filled_by: [import, agent]}
+      - {name: Aliases, type: rich_text, filled_by: [import, agent]}
+      - {name: AI summary, type: rich_text, ai_autofill: summary, note: "one sentence; its autofill is switched on in the app", since: "3.0.0"}
+      - {name: Email, type: email, contact: true, filled_by: [import, agent]}
+      - {name: Other emails, type: rich_text, contact: true, filled_by: [import, agent]}
+      - {name: Phone, type: phone_number, contact: true, filled_by: [import, agent], note: "allowed here: the workspace has one member"}
+      - {name: Role, type: rich_text, filled_by: [agent]}
+      - {name: Works at, type: relation, to: Organizations, inverse: People, meaning: works_at, inverse_meaning: employs, filled_by: [import, agent]}
+      - {name: Relationship, type: select, required: true, values: ["Family", "Friend", "Mission contact", "Service contact", "Brand contact", "Other"], filled_by: [import, agent]}
+      - {name: Status, type: select, required: true, values: ["Active", "Dormant", "Left"], filled_by: [agent]}
+      - {name: Notion user, type: people, filled_by: [person]}
+      - {name: Carried by, type: people, filled_by: [person]}
+      - {name: LinkedIn, type: url, contact: true, filled_by: [import]}
+    views:
+      - {name: All, shows: "every row", type: table, dsl: ""}
+      - {name: No organization (to fix), shows: "Works at empty", type: table, dsl: 'FILTER "Works at" IS EMPTY'}
+      - {name: Dormant, shows: "Status Dormant", type: table, dsl: 'FILTER "Status" = "Dormant"'}
+
+  - name: Organizations
+    kind: entity
+    zone: front
+    container: Hubs
+    fate: kept
+    verification: {days: 180}
+    gbrain: {type: company, fields: {title: Name, aliases: Aliases, status: Status}, left_out: {email: "an organization is matched by its Domain, not by one address", emails: "as email", event_date: "an organization is an entity, not dated", subtype: "ours: Kind is abrain's classification of an organization a person deals with, not base-v2's company subtypes (https://github.com/garrytan/gbrain/blob/555ccfb/src/core/schema-pack/base/gbrain-base-v2.yaml?plain=1#L89-L98)"}}
+    template:
+      title: "Organization page"
+      around:
+        - {heading: "People", database: People, relation: "Works at"}
+        - {heading: "Tasks", database: Tasks, relation: "Organizations"}
+        - {heading: "Meetings", database: Meetings, relation: "Organizations"}
+    hidden_on_pages: ["Memories"]
+    icon: "🏢"
+    title: Name
+    properties:
+      - {name: Name, type: title, required: true, filled_by: [import, agent]}
+      - {name: AI summary, type: rich_text, ai_autofill: summary, note: "one sentence; its autofill is switched on in the app", since: "3.0.0"}
+      - {name: Kind, type: select, required: true, values: ["Administration", "Insurer", "Bank", "Landlord", "Utility", "Client", "Intermediary", "Platform", "Other"], filled_by: [import, agent]}
+      - {name: Status, type: select, required: true, values: ["Active", "Dormant", "Archived"], filled_by: [agent]}
+      - {name: Sector, type: select, open: true, filled_by: [import, agent]}
+      - {name: Website, type: url, contact: true, filled_by: [import, agent]}
+      - {name: Domain, type: rich_text, contact: true, filled_by: [import, agent]}
+      - {name: Aliases, type: rich_text, filled_by: [import, agent]}
+      - {name: Account owner, type: people, filled_by: [person]}
+      - {name: Parent organization, type: relation, to: Organizations, inverse: Subsidiaries, meaning: subsidiary_of, inverse_meaning: parent_of, filled_by: [agent]}
+      - {name: Drive folder, type: url, filled_by: [import]}
+
+  # ---------------------------------------------------------------- back office: the evidence and the registers
+
+  - name: "Timeline / Evidence"
+    kind: record
+    zone: back
+    container: "Data foundation"
+    fate: renamed
+    icon: "icons/timeline_gray"
+    rows_icon: "📝"
+    title: Title
+    formerly: ["Memory archive (old OS)", "Memories", "Memory"]
+    links_one_way: true
+    source: {relations: [Evidence meeting, Evidence sources], line: "Source:"}
+    note: "the append-only journal of dated evidence. A row's one-line summary is Title, its event date Date, its source meeting Evidence meeting, its linked entities the one-way relations to the hubs, plus Decisions. Every other property comes from the 2.x memory database this one replaces, carried and hidden; « Status » there is an imported value, history and not current"
+    gbrain: {type: timeline row, fields: {title: Title, event_date: Date}, timeline_row: {date: Date, source: "Source URL, Evidence meeting, Evidence sources", summary: Title, page: "the linked-entity relations (the row sits on its hubs' timelines)"}, left_out: {aliases: "a dated row has no other names", email: "a row has no address", emails: "as email", subtype: "Action, and the archive's carried Type", status: "the archive's Status is an imported value, history and not current, read as Imported status"}, reference: "https://github.com/garrytan/gbrain/blob/555ccfb/docs/guides/page-anatomy.md?plain=1#L81-L97"}
+    properties:
+      - {name: Title, type: title, required: true, single_line: true, filled_by: [agent], note: "a one-line summary, in its author's language"}
+      - {name: Date, type: date, required: true, filled_by: [agent], note: "happened on, decided on, or true from; not the day it was written"}
+      - {name: Action, type: select, values: ["Fact", "Decision", "Correction", "Supersedes"], filled_by: [agent], since: "3.0.0"}
+      - {name: Source URL, type: url, filled_by: [agent], since: "3.0.0"}
+      - {name: "Compiled?", type: checkbox, filled_by: [agent], note: "ticked once the row is compiled into its hub's compiled truth; the governance cockpit lists the unticked ones", since: "3.0.0"}
+      - {name: Evidence meeting, type: relation, to: Meetings, meaning: sourced_from, filled_by: [agent], note: "the source meeting; one-way: a meeting does not list the rows that cite it"}
+      - {name: Evidence sources, type: relation, to: Sources, meaning: sourced_from, filled_by: [agent], note: "one-way"}
+      - {name: Type, type: select, required: true, values: ["Decision", "Event", "Fact", "Report"], filled_by: [agent], hidden: true, carried: true, note: "the archive's; Report rows stay here as evidence"}
+      - {name: Status, type: select, required: true, values: ["Draft", "Active", "Superseded", "Archived"], filled_by: [agent], hidden: true, carried: true, note: "the archive's; history, not current"}
+      - {name: Confidence, type: select, required: true, values: ["Certain", "Probable", "To check"], filled_by: [agent], hidden: true, carried: true}
+      - {name: Supersedes, type: relation, to: "Timeline / Evidence", inverse: Superseded by, meaning: supersedes, inverse_meaning: superseded_by, filled_by: [agent], hidden: true, carried: true}
+      - {name: Owner, type: people, filled_by: [agent], hidden: true, carried: true, note: "a Decision only: the person who took it"}
+      - {name: Scope, type: select, values: ["This question", "This entity", "The whole workspace"], filled_by: [agent], hidden: true, carried: true, note: "a Decision only: how far it holds; This question for an answer about one case, This entity for the person's firm decision about a named entity, the widest only on their words"}
+      - {name: Author, type: people, filled_by: [agent, import], hidden: true, note: "on whose behalf it was written; not carried: append-only rows keep their provenance"}
+      - {name: Written by, type: select, values: ["Person", "Agent", "Import"], filled_by: [agent, import], hidden: true, note: "read by the governance cockpit, so not carried"}
+      - {name: Original path, type: rich_text, filled_by: [import], hidden: true, carried: true}
+      - {name: Folder, type: rich_text, filled_by: [import], hidden: true, carried: true}
+      - {name: Old status, type: rich_text, filled_by: [import], hidden: true, carried: true}
+      - {name: Old ID, type: rich_text, filled_by: [import], hidden: true, carried: true}
+      - {name: Decided by, type: relation, to: People, meaning: decided_by, filled_by: [import], hidden: true, since: "3.0.6", note: "one-way; not carried, since the People hubs' views filter on it"}
+      - {name: Asked of, type: relation, to: People, meaning: asked_of, filled_by: [import], hidden: true, carried: true, note: "one-way"}
+      - {name: Channel, type: select, values: ["Chat", "Meeting", "Mail", "WhatsApp", "Board", "Other"], filled_by: [import], hidden: true, carried: true}
+      - {name: Review, type: select, values: ["Proposed", "Accepted", "Dropped"], filled_by: [import], hidden: true, carried: true}
+      - {name: Related decisions, type: relation, to: "Timeline / Evidence", meaning: relates_to, filled_by: [import], hidden: true, carried: true, note: "one-way"}
+      - {name: Based on, type: relation, to: "Timeline / Evidence", inverse: Supports, meaning: based_on, inverse_meaning: supports, filled_by: [import], hidden: true, carried: true}
+      - {name: Kind, type: select, values: ["State", "Measurement", "Incident", "Person", "Note", "Working note"], filled_by: [import], hidden: true, carried: true}
+      - {name: Tags, type: multi_select, values: ["state", "measurement", "incident", "person", "working-note", "note"], filled_by: [import], hidden: true, carried: true}
+      - {name: State, type: select, values: ["In force", "History", "Superseded"], filled_by: [import], hidden: true, carried: true}
+      - {name: Date of fact, type: date, filled_by: [import], hidden: true, carried: true}
+      - {name: When to open, type: rich_text, filled_by: [import], hidden: true, carried: true}
+      - {name: Language, type: select, values: ["fr", "en", "other"], filled_by: [import], hidden: true, carried: true}
+      - {name: Follows or corrects, type: relation, to: "Timeline / Evidence", inverse: Followed or corrected by, meaning: corrects, inverse_meaning: corrected_by, filled_by: [import], hidden: true, carried: true}
+      - {name: Task, type: relation, to: Tasks, inverse: Memories, meaning: records_task, inverse_meaning: recorded_in, filled_by: [import], hidden: true, carried: true, note: "the archive ↔ Tasks relation, two-way"}
+      - {name: Report kind, type: select, values: ["Run report", "Note", "Estimate", "Spec", "Review", "Brief", "Research", "Legal opinion", "Scoping note", "After-action review", "Deliverable text"], filled_by: [import], hidden: true, carried: true}
+      - {name: Outcome, type: select, values: ["Done", "Partial", "Blocked"], filled_by: [import], hidden: true, carried: true}
+      - {name: Reason, type: rich_text, filled_by: [import], hidden: true, carried: true}
+      - {name: Escalated, type: checkbox, filled_by: [import], hidden: true, carried: true}
+      - {name: Run id, type: rich_text, filled_by: [import], hidden: true, carried: true}
+    rules:
+      - {when: {Type: ["Decision"]}, require: [Owner, Scope], why: "a Decision names its Owner, the person who took it, and its Scope (This question for an answer about one case; This entity for the person's firm decision about a named client, project or product)"}
+      - {when: {Type: ["Event", "Fact"]}, forbid: [Owner, Scope], why: "Owner and Scope belong to a Decision only"}
+      - {when: {Type: ["Fact"]}, group: linked_entities, exactly: 1, why: "a Fact is about one entity: exactly one of the linked-entity relations"}
+      - {when: {Scope: ["The whole workspace"]}, confirm: "this decision is recorded for the whole workspace. Confirm only if the person who took it said, in those words, that it holds for the whole workspace."}
+    views:
+      - {name: Timeline, shows: "Type Event, by Date, newest first", type: table, dsl: 'FILTER "Type" = "Event"; SORT BY "Date" DESC'}
+      - {name: Decisions, shows: "Type Decision, Status Active, newest first", type: table, dsl: 'FILTER "Type" = "Decision" AND "Status" = "Active"; SORT BY "Date" DESC'}
+      - {name: Facts, shows: "Type Fact, Status Active", type: table, dsl: 'FILTER "Type" = "Fact" AND "Status" = "Active"'}
+      - {name: Superseded, shows: "Status Superseded, with Supersedes and Superseded by", type: table, dsl: 'FILTER "Status" = "Superseded"'}
+      - {name: To check, shows: "Confidence To check, Status Active", type: table, dsl: 'FILTER "Confidence" = "To check" AND "Status" = "Active"'}
+      - {name: To compile, shows: "Compiled? unticked, newest first", type: table, dsl: 'FILTER "Compiled?" = FALSE; SORT BY "Date" DESC'}
+
+  - name: Decisions
+    kind: record
+    zone: back
+    container: "Data foundation"
+    fate: new
+    icon: "icons/gavel_gray"
+    rows_icon: "⚖"
+    title: Title
+    verification_note: "Notion's Verification is added only on the databases a cockpit view filters, and the personal governance cockpit filters no Decisions; adding it would fill an Owner on every existing row"
+    links_one_way: true
+    note: "the register of what was decided, immutable once Accepted, a new row superseding an old one. What it affects is in its linked-entity relations. An imported decision keeps its old value in Imported status and arrives with no Status and no verification, so it is never shown as Accepted"
+    carry:
+      - from: "Timeline / Evidence"
+        rule: decision
+        sent: [Title, Type, Status, Old status, Date, Decided by, Asked of, Owner, Channel, Review, Supersedes, Related decisions, Evidence meeting, Based on, Evidence sources, Dossiers, People, Organizations, Agent, Author, Written by, Original path, Folder]
+        also: [Old ID, Confidence, Scope]
+        renames: {Status: Imported status}
+        sets: {Status: {from: Imported status, map: {Active: "", Superseded: "Superseded", Draft: "Proposed"}, note: "Active gets no Status and no verification, so that a person reviews it; Superseded stays Superseded; Draft is Proposed"}}
+        note: "sent: what the import sends a Decision row; also: what such a row may hold besides"
+    gbrain: {type: decision, fields: {title: Title, status: Status, event_date: Date, owner: Owner, supersedes: Supersedes, decided_in: Evidence meeting}, left_out: {aliases: "a decision is found by its entities and its date", email: "a decision has no address", emails: "as email", subtype: "Scope says how far it holds, and Why why it was decided: both ours, GBrain's decision type has neither"}, reference: "https://github.com/garrytan/gbrain/blob/555ccfb/src/core/schema-pack/base/company-brain.yaml?plain=1#L74-L79 (decision type), L139-L144 (decided_in), L170-L175 (owner, supersedes); GBrain's company-brain pack, contributed, which extends gbrain-base-v2: the base pack has no decision type"}
+    properties:
+      - {name: Title, type: title, required: true, single_line: true, filled_by: [agent, import], note: "the decision in one sentence, in its author's language"}
+      - {name: Status, type: select, values: ["Proposed", "Accepted", "Superseded", "Rejected"], colors: {Proposed: yellow, Accepted: blue, Superseded: gray, Rejected: gray}, filled_by: [agent, person], note: "empty on an imported decision until it is reviewed"}
+      - {name: Date, type: date, required: true, filled_by: [agent, import], note: "the day it was decided"}
+      - {name: Evidence, type: relation, to: "Timeline / Evidence", inverse: Decisions, meaning: sourced_from, inverse_meaning: source_of, filled_by: [agent], note: "its back side is the Timeline row's relation to Decisions"}
+      - {name: Supersedes, type: relation, to: Decisions, inverse: Superseded by, meaning: supersedes, inverse_meaning: superseded_by, filled_by: [agent, import]}
+      - {name: Imported status, type: select, values: ["Draft", "Active", "Superseded", "Archived"], filled_by: [import], hidden: true, carried: true, note: "the archive's Status, written by the mover at the move"}
+      - {name: Type, type: select, values: ["Decision", "Event", "Fact", "Report"], filled_by: [import], hidden: true, carried: true}
+      - {name: Old status, type: rich_text, filled_by: [import], hidden: true, carried: true}
+      - {name: Old ID, type: rich_text, filled_by: [import], hidden: true, carried: true}
+      - {name: Owner, type: people, filled_by: [import, agent], hidden: true, note: "who took it (GBrain's owner); not carried"}
+      - {name: Scope, type: select, values: ["This question", "This entity", "The whole workspace"], filled_by: [import, agent], since: "3.0.5", note: "how far it holds: This question, the one case it answered; This entity, the entity its relations name; The whole workspace, every case, only on the words of the person who took it. Visible from 3.0.5 and required on a row a session writes, so that an answer to one case is never taken for a rule; not carried; ours: GBrain's decision type has no scope"}
+      - {name: Why, type: rich_text, filled_by: [agent, person], since: "3.0.5", note: "why it was decided: the reason and the circumstances, and whether its reach was targeted (this case) or generalisable, from the person's words or a fetched source; required on a row a session writes, empty on an imported row. GBrain keeps every fact with its source and context (https://github.com/garrytan/gbrain/blob/555ccfb/skills/ingest/SKILL.md?plain=1#L49-L55); its decision type has no such field: ours"}
+      - {name: Confidence, type: select, values: ["Certain", "Probable", "To check"], filled_by: [import], hidden: true, carried: true}
+      - {name: Decided by, type: relation, to: People, meaning: decided_by, filled_by: [import, agent], hidden: true, since: "3.0.6", note: "one-way; who took the decision, as their People page (Owner holds a member only): ingest fills it on a new decision; not carried, since the People hubs' views filter on it"}
+      - {name: Asked of, type: relation, to: People, meaning: asked_of, filled_by: [import], hidden: true, carried: true, note: "one-way"}
+      - {name: Channel, type: select, values: ["Chat", "Meeting", "Mail", "WhatsApp", "Board", "Other"], filled_by: [import], hidden: true, carried: true}
+      - {name: Review, type: select, values: ["Proposed", "Accepted", "Dropped"], filled_by: [import], hidden: true, carried: true}
+      - {name: Related decisions, type: relation, to: Decisions, meaning: relates_to, filled_by: [import], hidden: true, carried: true, note: "one-way, as on the archive"}
+      - {name: Evidence meeting, type: relation, to: Meetings, meaning: decided_in, filled_by: [import, agent], hidden: true, note: "where it was decided (GBrain's company-brain decided_in), so not carried; one-way"}
+      - {name: Based on, type: relation, to: "Timeline / Evidence", meaning: based_on, filled_by: [import], hidden: true, carried: true, note: "one-way: it points at Event and Report rows, which stay in Timeline / Evidence"}
+      - {name: Evidence sources, type: relation, to: Sources, meaning: sourced_from, filled_by: [import], hidden: true, carried: true, note: "one-way"}
+      - {name: Author, type: people, filled_by: [agent, import], hidden: true, note: "on whose behalf it was written; a new decision's provenance, so not carried"}
+      - {name: Written by, type: select, values: ["Person", "Agent", "Import"], filled_by: [agent, import], hidden: true, note: "read by the governance cockpit, so not carried"}
+      - {name: Original path, type: rich_text, filled_by: [import], hidden: true, carried: true}
+      - {name: Folder, type: rich_text, filled_by: [import], hidden: true, carried: true}
+    rules:
+      - {when: {Scope: ["The whole workspace"]}, confirm: "this decision is recorded for the whole workspace. Confirm only if the person who took it said, in those words, that it holds for the whole workspace.", note: "the archive's rule, in the same words: a narrow answer must not be recorded as a rule for all, so the guard asks the person present"}
+    views:
+      - {name: Accepted, shows: "Status Accepted, newest first", type: table, dsl: 'FILTER "Status" = "Accepted"; SORT BY "Date" DESC'}
+      - {name: Proposed, shows: "Status Proposed", type: table, dsl: 'FILTER "Status" = "Proposed"'}
+      - {name: Imported not reviewed, shows: "Status empty and Imported status set", type: table, dsl: 'FILTER "Status" IS EMPTY AND "Imported status" IS NOT EMPTY; SORT BY "Date" DESC'}
+      - {name: Superseded chain, shows: "Status Superseded, with Supersedes and Superseded by", type: table, dsl: 'FILTER "Status" = "Superseded"'}
+
+  - name: "Facts & Beliefs"
+    kind: record
+    zone: back
+    container: "Data foundation"
+    fate: new
+    icon: "icons/checkmark_gray"
+    rows_icon: "🧬"
+    title: Statement
+    links_one_way: true
+    without: [Original path, Folder]
+    note: "one atomic, dated, sourced claim, its Kind (Fact, Take, Bet, Hunch: GBrain's takes kinds) saying what it is and its Weight how strongly it is held, Active then Superseded or Retracted. The entities it is about are its linked-entity relations. Starts empty: nothing is deduced from an imported text"
+    gbrain: {type: takes and facts fence rows, fields: {title: Statement, status: Status, event_date: Valid from, claim: Statement, kind: Kind, weight: Weight, who: Holder, confidence: Confidence, resolved: Resolved on, quality: Outcome, since: Valid from, valid_from: Valid from, valid_until: Valid to, source: Evidence, context: Supersedes, attributed_to: Written by}, left_out: {aliases: "a claim has no other names", email: "a claim has no address", emails: "as email", subtype: "Kind holds its kind", notability: "no view reads it", claim_metric: "typed claims: none until they recur", claim_value: "as claim_metric", claim_unit: "as claim_metric", claim_period: "as claim_metric", evidence: "a resolution is recorded by a Timeline / Evidence row, Action Fact, with its source", value: "a numeric resolution: none until it recurs", unit: "as value", by: "who resolved it is the resolving Timeline row's Author"}, also: {who: Holder organization}, facts_kinds: {note: "where each kind of GBrain's facts fence lands (https://github.com/garrytan/gbrain/blob/555ccfb/docs/guides/fence-format.md?plain=1#L43)", event: "a Timeline / Evidence row", preference: "the person's Notion memory, or Agent Memory's Kind Preference", commitment: "a task, Owed to", belief: "Kind Take", idea: "Kind Hunch", fact: "Kind Fact", brain: "Holder and Holder organization both empty: the brain's own position"}, reference: "https://github.com/garrytan/gbrain/blob/555ccfb/docs/guides/fence-format.md?plain=1#L39-L55 (facts), L86-L100 (takes); takes_kinds https://github.com/garrytan/gbrain/blob/555ccfb/src/core/schema-pack/base/gbrain-base-v2.yaml?plain=1#L50-L54"}
+    properties:
+      - {name: Statement, type: title, required: true, single_line: true, filled_by: [agent], note: "one atomic claim"}
+      - {name: Kind, type: select, required: true, values: ["Fact", "Take", "Bet", "Hunch"], filled_by: [agent], note: "GBrain's takes_kinds (gbrain-base-v2 L50-L54)"}
+      - {name: Status, type: select, required: true, values: ["Active", "Superseded", "Retracted"], colors: {Active: blue, Superseded: gray, Retracted: gray}, filled_by: [agent]}
+      - {name: Valid from, type: date, filled_by: [agent]}
+      - {name: Valid to, type: date, filled_by: [agent]}
+      - {name: Weight, type: number, number: {min: 0, max: 1, step: 0.05}, filled_by: [agent], since: "3.0.3", note: "how strongly the claim is held, from 0 to 1 on the 0.05 grid (GBrain's takes weight, https://github.com/garrytan/gbrain/blob/555ccfb/docs/guides/fence-format.md?plain=1#L90-L92): 1 for a fact known from a signed or sent source or the person's own words, lower for a take, a bet or a hunch; left empty when none is known, never defaulted"}
+      - {name: Holder, type: relation, to: People, meaning: attributed_to, filled_by: [agent], note: "who holds it, not who it is about (GBrain's who); one-way"}
+      - {name: Holder organization, type: relation, to: Organizations, meaning: attributed_to, filled_by: [agent], since: "3.0.4", note: "the organization that holds a take, when an organization holds it (GBrain's who takes an organization, https://github.com/garrytan/gbrain/blob/555ccfb/docs/guides/fence-format.md?plain=1#L91); one-way; with Holder empty too, the claim is the brain's own position"}
+      - {name: Confidence, type: number, number: {min: 0, max: 1}, filled_by: [agent], since: "3.0.4", note: "how sure the brain is that the claim holds, from 0 to 1 (GBrain's facts confidence, https://github.com/garrytan/gbrain/blob/555ccfb/docs/guides/fence-format.md?plain=1#L44), beside Weight, how strongly it is held: 1 when a signed or sent document or the person's own words state it, lower for a second-hand report or an inference"}
+      - {name: Resolved on, type: date, filled_by: [agent], since: "3.0.4", note: "the day a bet resolved (GBrain's takes resolved, https://github.com/garrytan/gbrain/blob/555ccfb/docs/guides/fence-format.md?plain=1#L95-L96), with Outcome; the only change a resolved bet takes besides its Status rules"}
+      - {name: Outcome, type: select, values: ["Correct", "Incorrect", "Partial", "Unresolvable"], filled_by: [agent], since: "3.0.4", note: "how a bet resolved (GBrain's takes quality, https://github.com/garrytan/gbrain/blob/555ccfb/src/core/takes-fence.ts?plain=1#L45)"}
+      - {name: Evidence, type: relation, to: "Timeline / Evidence", meaning: sourced_from, filled_by: [agent], note: "one-way"}
+      - {name: Supersedes, type: relation, to: "Facts & Beliefs", inverse: Superseded by, meaning: supersedes, inverse_meaning: superseded_by, filled_by: [agent]}
+    rules:
+      - {when: {Outcome: ["Correct", "Incorrect", "Partial", "Unresolvable"]}, require: [Resolved on], why: "an Outcome is dated: set Resolved on, the day the bet resolved", since: "3.0.4"}
+    views:
+      - {name: Active by kind, shows: "Status Active, grouped by Kind", type: table, dsl: 'FILTER "Status" = "Active"; GROUP BY "Kind"'}
+      - {name: Superseded, shows: "Status Superseded", type: table, dsl: 'FILTER "Status" = "Superseded"'}
+      - {name: Expiring, shows: "Valid to set, soonest first", type: table, dsl: 'FILTER "Valid to" IS NOT EMPTY; SORT BY "Valid to" ASC'}
+
+  - name: Meetings
+    kind: record
+    zone: front
+    container: Hubs
+    fate: kept
+    linked: {Dossiers: {meaning: discusses, one_way: true}, People: {meaning: discusses}, Organizations: {meaning: discusses}}
+    icon: "📅"
+    title: Title
+    gbrain: {type: meeting, fields: {title: Title, event_date: Date, attendees: Attendees, facts_backstop: Processed}, left_out: {aliases: "a meeting is found by its date and title", email: "a meeting has no address", emails: "as email", status: "Processed says whether it is ingested; a meeting has no other state", subtype: "ours: Kind; GBrain's meeting type declares none"}, trust_tier: "Source plays tool_observed (a recorder, the notetaker) or external_untrusted (a third party's transcript): https://github.com/garrytan/gbrain/blob/555ccfb/docs/guides/memory-trust.md?plain=1#L21", edges: "attended: Attendees; discusses: the linked-entity relations; GBrain's key decisions and action items: Decisions.Evidence meeting and Tasks raised", reference: "https://github.com/garrytan/gbrain/blob/555ccfb/src/core/schema-pack/base/gbrain-base-v2.yaml?plain=1#L308-L315; https://github.com/garrytan/gbrain/blob/555ccfb/skills/meeting-ingestion/SKILL.md?plain=1#L232-L236"}
+    properties:
+      - {name: Title, type: title, required: true, filled_by: [connector, agent]}
+      - {name: Date, type: date, time: true, required: true, filled_by: [connector, agent]}
+      - {name: Kind, type: select, required: true, values: ["Client meeting", "Call", "Workshop", "Internal", "Review", "Recording"], filled_by: [agent]}
+      - {name: Source, type: select, required: true, open: true, values: ["Recorder", "Notion notetaker", "Notes", "Calendar"], filled_by: [agent, connector], note: "where the notes come from; a workspace adds its own values"}
+      - {name: Attendees, type: relation, to: People, inverse: Meetings, meaning: attended_by, inverse_meaning: attended, filled_by: [agent]}
+      - {name: Speakers (raw), type: rich_text, filled_by: [connector]}
+      - {name: Recording, type: url, filled_by: [connector]}
+      - {name: Duration (min), type: number, filled_by: [connector]}
+      - {name: Tasks raised, type: relation, to: Tasks, inverse: Raised in, meaning: raised, inverse_meaning: raised_in, filled_by: [agent]}
+      - {name: Processed, type: checkbox, required: true, filled_by: [agent]}
+    views:
+      - {name: Recent, shows: "by Date, newest first", type: table, dsl: 'SORT BY "Date" DESC'}
+      - {name: To process, shows: "Processed unticked", type: table, dsl: 'FILTER "Processed" = FALSE'}
+      - {name: By kind, shows: "grouped by Kind", type: table, dsl: 'GROUP BY "Kind"'}
+      - {name: Calendar, shows: "calendar by Date", type: calendar, dsl: 'CALENDAR BY "Date"'}
+
+  - name: Sources
+    kind: record
+    zone: back
+    container: "Data foundation"
+    fate: kept
+    linked: {Dossiers: {meaning: discusses, one_way: true}, People: {meaning: discusses}, Organizations: {meaning: discusses}}
+    icon: "icons/inbox_gray"
+    rows_icon: "📎"
+    title: Title
+    gbrain: {type: "source; email, slack or conversation by its Channel", fields: {title: Title, event_date: Date}, ours: {Channel: "plays GBrain's typed source: email, slack, conversation", Processed: "says whether the source is ingested"}, left_out: {aliases: "a capture is found by its channel, date and topic", email: "From and To hold the people, by their People rows", emails: "as email", status: "Processed says whether it is ingested", subtype: "Channel plays GBrain's typed source: email, slack, conversation"}, edges: "discusses: the linked-entity relations (the engine's discussed_in on the entity's side); from and to: our own verbs", reference: "https://github.com/garrytan/gbrain/blob/555ccfb/src/core/schema-pack/base/gbrain-base-v2.yaml?plain=1#L258-L269 (source), L282-L323 (email, slack, conversation)"}
+    no_phone: always
+    properties:
+      - {name: Title, type: title, required: true, note: "channel, date and topic; never a phone number"}
+      - {name: Channel, type: select, required: true, values: ["Mail", "WhatsApp", "Chat", "Calendar", "Ticket", "Commit", "Quote", "Old task", "Other"]}
+      - {name: Date, type: date, required: true}
+      - {name: Direction, type: select, values: ["In", "Out"]}
+      - {name: From, type: relation, to: People, meaning: from, note: "one-way"}
+      - {name: To, type: relation, to: People, meaning: to, note: "one-way"}
+      - {name: Original link, type: url}
+      - {name: Processed, type: checkbox, filled_by: [agent], since: "3.0.4", note: "ticked once what the source holds is ingested (every entity it changed has its Timeline / Evidence row); a checkbox is never blank, so « To process » leaves the import's rows out rather than tick what nobody extracted"}
+    views:
+      - {name: To process, shows: "Processed unticked, the import's rows left out", type: table, dsl: 'FILTER "Processed" = FALSE AND "Written by" != "Import"'}
+
+  # ---------------------------------------------------------------- front office: execution
+
+  - name: Tasks
+    kind: record
+    zone: front
+    container: Hubs
+    fate: kept
+    icon: "✅"
+    title: Name
+    gbrain: {type: "no page type: GBrain's task skill keeps one page, ops/tasks, a row per task", fields: {title: Name, status: Status}, task_skill: {id: ID, priority: Priority, due: Due, completed: Done on}, edges: {owes_to: Owed to, awaiting_reply_from: Waiting on}, left_out: {aliases: "a task is found by its dossier and its name", email: "a task has no address", emails: "as email", event_date: "dated by Due and Done on", subtype: "ours: Kind (Work, Follow-up, Message to send, Deadline, Reminder)", deferred: "a deferral's reason goes in the page's text: Status Waiting holds none"}, reference: "https://github.com/garrytan/gbrain/blob/555ccfb/skills/daily-task-manager/SKILL.md?plain=1#L30, L64-L66, L82-L105; owes_to and awaiting_reply_from: https://github.com/garrytan/gbrain/blob/555ccfb/src/core/schema-pack/base/gbrain-base-v2.yaml?plain=1#L434-L435"}
+    linked: {Dossiers: {limit: 1, required: true, one_way: true, note: "exactly one dossier, top-level or sub-dossier"}}
+    properties:
+      - {name: Name, type: title, required: true, filled_by: [import, person, agent]}
+      - {name: ID, type: unique_id, auto: true, note: "no prefix: Notion allows a prefix once per workspace, and a second structure there could not be built"}
+      - name: Status
+        type: status
+        required: true
+        groups: {to_do: ["Backlog", "Ready"], in_progress: ["In progress", "Waiting", "In review"], complete: ["Done", "Dropped"]}
+        filled_by: [person, agent]
+      - {name: Assignee, type: people, filled_by: [person]}
+      - {name: Due, type: date, filled_by: [person]}
+      - {name: Priority, type: select, required: true, values: ["P0", "P1", "P2", "P3"], filled_by: [person, agent]}
+      - {name: Effort, type: select, values: ["XS", "S", "M", "L"], filled_by: [person, agent]}
+      - {name: Kind, type: select, required: true, values: ["Work", "Follow-up", "Message to send", "Deadline", "Reminder"], filled_by: [import, agent]}
+      - {name: Delegated to, type: relation, to: Agents registry, meaning: delegated_to, filled_by: [agent], note: "one-way"}
+      - {name: Waiting on, type: relation, to: People, meaning: awaiting_reply_from, filled_by: [agent], note: "one-way"}
+      - {name: Owed to, type: relation, to: People, meaning: owes_to, filled_by: [agent], note: "one-way"}
+      - {name: Blocked by, type: relation, to: Tasks, inverse: Blocking, meaning: blocked_by, inverse_meaning: blocks, notion_feature: dependencies, filled_by: [agent]}
+      - {name: Sub-items, type: relation, to: Tasks, inverse: Parent item, meaning: parent_of, inverse_meaning: child_of, notion_feature: sub-items, filled_by: [person, agent]}
+      - {name: GitHub issue, type: url, filled_by: [agent]}
+      - {name: Pull request, type: url, filled_by: [agent]}
+      - {name: Content, type: relation, to: Content, inverse: Production tasks, meaning: produces, inverse_meaning: produced_by, module: content, filled_by: [agent]}
+      - {name: Free, type: formula, auto: true, note: "Ready, no open blocker, nobody waited on, not delegated", expression: 'prop("Status") == "Ready" and prop("Blocked by").filter(current.prop("Status") != "Done" and current.prop("Status") != "Dropped").empty() and prop("Waiting on").empty() and prop("Delegated to").empty()'}
+      - {name: Done on, type: date, filled_by: [agent]}
+      - {name: Opened on, type: date, filled_by: [import, agent], note: "the day it was opened; Notion's created time cannot be set by an import"}
+    rules:
+      - {when_set: [Delegated to], require_values: {Status: ["In progress"]}, why: "a task Delegated to an agent is In progress"}
+      - {when: {Status: ["Done", "Dropped"]}, require: [Done on], why: "Done or Dropped needs Done on"}
+    views:
+      - {name: Board, shows: "Status not Complete, board by Status", type: board, dsl: 'FILTER "Status" != "Complete"; GROUP BY "Status"'}
+      - {name: By assignee, shows: "board by Assignee", type: board, dsl: 'GROUP BY "Assignee"'}
+      - {name: Timeline, shows: "Due set, by Dossiers", type: timeline, dsl: 'TIMELINE BY "Due"; FILTER "Due" IS NOT EMPTY; SORT BY "Dossiers" ASC'}
+      - {name: Frontier, shows: "Free, by Priority then Due", type: table, dsl: 'SORT BY "Priority" ASC, "Due" ASC', in_app: "filter Free is checked (a view filter on a formula sent through the MCP is taken and matches no row)"}
+      - {name: My tasks, shows: "Assignee is me", type: table, dsl: 'FILTER "Assignee" = "me"'}
+      - {name: Waiting, shows: "by Waiting on", type: table, dsl: 'GROUP BY "Waiting on"'}
+      - {name: Deadlines, shows: "calendar, Kind Deadline", type: calendar, dsl: 'CALENDAR BY "Due"; FILTER "Kind" = "Deadline"'}
+      - {name: Done this week, shows: "Done on this week", window: "this calendar week", type: table, dsl: "", in_app: "filter Done on is within this week"}
+
+  - name: Content
+    kind: record
+    zone: front
+    container: Hubs
+    fate: kept
+    icon: "📣"
+    module: content
+    title: Title
+    properties:
+      - {name: Title, type: title, required: true}
+      - {name: ID, type: unique_id, auto: true, note: "no prefix: Notion allows a prefix once per workspace, and a second structure there could not be built"}
+      - name: Status
+        type: status
+        required: true
+        groups: {to_do: ["Idea", "Angle to find", "To re-source", "Ready"], in_progress: ["Drafting", "In review", "Scheduled"], complete: ["Published", "Delivered", "Dropped"]}
+      - {name: Channel, type: select, required: true, values: ["LinkedIn", "Substack", "X", "YouTube", "Instagram", "Email", "Website", "Client delivery"]}
+      - {name: Format, type: select, required: true, values: ["Post", "Carousel", "Article", "Guide", "Lead magnet", "Short video", "Long-form video", "VSL", "Case study", "Surface copy"]}
+      - {name: Goal, type: select, open: true}
+      - {name: Hook, type: rich_text}
+      - {name: Angle, type: rich_text}
+      - {name: Keyword, type: rich_text}
+      - {name: CTA, type: select, open: true}
+      - {name: Planned on, type: date}
+      - {name: Published on, type: date}
+      - {name: Published URL, type: url}
+      - {name: Draft link, type: url}
+      - {name: Working folder, type: url}
+      - {name: Cover, type: files}
+      - {name: Derived from, type: relation, to: Content, inverse: Derived pieces, meaning: derived_from, inverse_meaning: derived_into}
+      - {name: Research, type: relation, to: "Timeline / Evidence", meaning: research, note: "one-way"}
+      - {name: Impressions, type: number, filled_by: [person]}
+      - {name: Reactions, type: number, filled_by: [person]}
+      - {name: Comments, type: number, filled_by: [person]}
+      - {name: Reposts, type: number, filled_by: [person]}
+      - {name: Views, type: number, filled_by: [person]}
+      - {name: Leads, type: number, filled_by: [person]}
+      - {name: Engagement rate, type: formula, auto: true, note: "reactions, comments and reposts per impression", expression: 'if(prop("Impressions") > 0, (prop("Reactions") + prop("Comments") + prop("Reposts")) / prop("Impressions"), 0)'}
+      - {name: Measured on, type: date}
+      - {name: Metrics source, type: select, open: true}
+    views:
+      - {name: Calendar, shows: "calendar by Planned on", type: calendar, dsl: 'CALENDAR BY "Planned on"'}
+      - {name: Pipeline, shows: "board by Status", type: board, dsl: 'GROUP BY "Status"'}
+      - {name: By channel, shows: "grouped by Channel", type: table, dsl: 'GROUP BY "Channel"'}
+      - {name: Ideas, shows: "Status Idea", type: table, dsl: 'FILTER "Status" = "Idea"'}
+      - {name: Best performing, shows: "sorted by Engagement rate", type: table, dsl: "", in_app: "sort by Engagement rate, descending (a formula: not sent through the view DSL)"}
+      - {name: To measure, shows: "published over 7 days ago with no figures", window: "the last seven days: published on or before the day a week ago", type: table, dsl: 'FILTER "Published on" <= "one_week_ago" AND "Measured on" IS EMPTY'}
+      - {name: Gallery, shows: "gallery on Cover", type: gallery, dsl: 'COVER "Cover"'}
+      - {name: Video, shows: "Format Short video, Long-form video or VSL", type: table, dsl: 'FILTER "Format" IN ("Short video", "Long-form video", "VSL")'}
+
+  # ---------------------------------------------------------------- the agents' zone
+
+  - name: Agent Memory
+    kind: record
+    zone: agents
+    container: Agents
+    fate: new
+    icon: "icons/brain_gray"
+    rows_icon: "🤖"
+    title: Observation
+    gbrain: {type: "no page type: GBrain keeps preferences and lessons as durable facts with their provenance and an explicit TTL", fields: {title: Observation, status: Status}, ours: {Expires at: "GBrain's explicit TTL", Agent: "the agent it belongs to, its provenance"}, left_out: {aliases: "an observation has no other names", email: "an observation has no address", emails: "as email", event_date: "Notion's own Created time", subtype: "ours: Kind (Preference, Lesson, Episode, Guardrail)"}, trust_tier: "agent_written until a person validates it (To validate, then Active), user_confirmed after: https://github.com/garrytan/gbrain/blob/555ccfb/docs/guides/memory-trust.md?plain=1#L14-L19", reference: "https://github.com/garrytan/gbrain/blob/555ccfb/docs/guides/brain-vs-memory.md?plain=1#L16, L39"}
+    unlinked: true
+    without: [Original path, Folder, Parent dossier]
+    note: "the agents' shared observations, lessons and guardrails, with a scope and an expiry, entering « To validate ». An agent reads in Notion as its person, so Notion's rights cannot tell two agents of the same person apart: Scope and Agent are a reading filter (an agent reads its own rows, the Global ones and those of the projects its abrain lines name), not access. Hard isolation needs the agent's own Notion identity. The person's own memory is Notion's native memory, not this database"
+    properties:
+      - {name: Observation, type: title, required: true, filled_by: [agent], note: "one observation, lesson or guardrail"}
+      - {name: Scope, type: select, required: true, values: ["Global", "Agent", "Person", "Project"], filled_by: [agent]}
+      - {name: Agent, type: relation, to: Agents registry, limit: 1, meaning: memory_of, filled_by: [agent], note: "the agent it belongs to: the registry's row, one agent id; one-way. It is also the row's provenance (the common Agent): the record rule asks for it when Written by is Agent, so a Global row an agent writes names its agent and stays Global for every reader"}
+      - {name: Person, type: people, filled_by: [agent], note: "the member it concerns, when Scope is Person"}
+      - {name: Dossier, type: relation, to: Dossiers, limit: 1, meaning: about_project, filled_by: [agent], note: "the dossier it holds for, when Scope is Project; one-way"}
+      - {name: Kind, type: select, required: true, values: ["Preference", "Lesson", "Episode", "Guardrail"], filled_by: [agent]}
+      - {name: Status, type: select, required: true, values: ["Active", "To validate", "Superseded"], colors: {Active: blue, "To validate": yellow, Superseded: gray}, filled_by: [agent, person]}
+      - {name: Expires at, type: date, filled_by: [agent], note: "after this day the row is no longer read"}
+    rules:
+      - {when: {Scope: ["Agent"]}, require: [Agent], why: "an Agent-scoped memory names its agent"}
+      - {when: {Scope: ["Person"]}, require: [Person], why: "a Person-scoped memory names its member"}
+      - {when: {Scope: ["Project"]}, require: [Dossier], why: "a Project-scoped memory names its dossier"}
+    views:
+      - {name: To validate, shows: "Status To validate", type: table, dsl: 'FILTER "Status" = "To validate"'}
+      - {name: Active by kind, shows: "Status Active, grouped by Kind", type: table, dsl: 'FILTER "Status" = "Active"; GROUP BY "Kind"'}
+      - {name: Expired, shows: "Expires at before today", type: table, dsl: 'FILTER "Expires at" < "today"'}
+
+  - name: Agents registry
+    kind: registry
+    zone: agents
+    container: Agents
+    fate: kept
+    icon: "icons/badge_gray"
+    rows_icon: "🦾"
+    title: Name
+    gbrain: {type: "none: harness configuration, ours", fields: {title: Name}, left_out: {aliases: "an agent is found by its Agent id", email: "an agent has no address", emails: "as email", status: "Enabled says whether the guard lets it write", event_date: "an agent is not dated", subtype: "ours: Kind", visibility: "one member"}, reference: "https://github.com/garrytan/gbrain/blob/555ccfb/docs/guides/brain-vs-memory.md?plain=1#L17-L18"}
+    properties:
+      - {name: Name, type: title, required: true}
+      - {name: Agent id, type: rich_text, required: true}
+      - {name: Kind, type: select, required: true, values: ["Repository agent"]}
+      - {name: Repository, type: url}
+      - {name: Person, type: people, required: true}
+      - {name: Workspaces, type: multi_select, required: true, open: true, values_from: connections}
+      - {name: May write, type: multi_select, required: true, values_from: databases}
+      - {name: Enabled, type: checkbox, required: true}
+      - {name: Dossiers, type: relation, to: Dossiers, meaning: serves, note: "the entities this agent is tied to, written by /abrain:setup --entity: one relation per hub database, one-way, so no hub page carries an agents column"}
+      - {name: Organizations, type: relation, to: Organizations, meaning: serves}
+      - {name: People, type: relation, to: People, meaning: serves}
+    rules:
+      - {when: {Kind: ["Repository agent"]}, require: [Repository], why: "Repository: required for a Repository agent"}
+    views:
+      - {name: All, shows: "by Kind", type: table, dsl: 'GROUP BY "Kind"'}
+      - {name: Mine, shows: "Person is me", type: table, dsl: 'FILTER "Person" = "me"'}
+      - {name: Disabled, shows: "Enabled unticked", type: table, dsl: 'FILTER "Enabled" = FALSE'}

@@ -1,0 +1,3022 @@
+{
+ "about": "An invented company for the evaluation of the abrain plugin, in memory model v3's shape (packs 3.0.3): Harbor Studio, a four-person web agency, three clients, three client projects and one internal project, one offer. Every name, figure and date is made up. Keys stand for page ids until the fixture is seeded. A page is {key, kind, title, parent, properties, content, archived}: kind is the database (Organizations, Projects, People, Concepts: the hubs; Timeline for Timeline / Evidence, Decisions, Facts for Facts & Beliefs, AgentMemory, Agents for the Agents registry, Meetings, Sources, Tasks), wiki (with wiki: delivery for Delivery & Clients, main for the main wiki, brain_manual for the Brain manual; parent, for a page below a root, the key of its parent page) or native-memory (the seeding person's own, seeded only on request). Properties carry the packs' names: a relation is a list of keys, a people property @owner (the connection's user) or @member2 (a second member). A hub's body is « ## Compiled truth » and its text (the leftover v2 headings on org-marlow and proj-booking only); a Timeline row's body is its detail; a wiki page's body ends with its Sources section. proj-office-move, seeded just under the compiled truth's cap, carries rewrite_probe, a natural rewrite that goes over it.",
+ "pages": [
+  {
+   "key": "org-tidewater",
+   "kind": "Organizations",
+   "title": "Tidewater Clinic",
+   "parent": null,
+   "properties": {
+    "Relationship": [
+     "Customer"
+    ],
+    "Status": "Active"
+   },
+   "content": "## Compiled truth\nTidewater Clinic is a two-site medical clinic, client since 2026. It has two sites. About one appointment in eight is lost to no-shows. Contract of 3 September 2026: 9 days at the day rate, invoiced at each delivery, payable at 45 days. Hosting is 45 EUR a month.",
+   "archived": false
+  },
+  {
+   "key": "org-tidewater-marina",
+   "kind": "Organizations",
+   "title": "Tidewater Marina",
+   "parent": null,
+   "properties": {
+    "Relationship": [
+     "Customer"
+    ],
+    "Status": "Active"
+   },
+   "content": "## Compiled truth\nTidewater Marina is a boatyard, client since 2026. Contract of 14 January 2026: 3,600 EUR excluding VAT, fixed price.",
+   "archived": false
+  },
+  {
+   "key": "org-marlow",
+   "kind": "Organizations",
+   "title": "Marlow Bakery",
+   "parent": null,
+   "properties": {
+    "Relationship": [
+     "Customer"
+    ],
+    "Status": "Active",
+    "Aliases": "Marlow's, MB"
+   },
+   "content": "## Compiled truth\nA family bakery with three shops, client since 2025. One contract is signed, for the online shop, on 12 March 2026: 5,400 EUR excluding VAT, fixed price, hosting 45 EUR a month. The loyalty app is not signed. Invoices go to Ines Marlow on the first working day of the month.\n## ② Knowledge\nThe knowledge pages of this entity, listed here.\n## ④ History\nThe history pages of this entity, listed here.",
+   "archived": false
+  },
+  {
+   "key": "org-marlow-mills",
+   "kind": "Organizations",
+   "title": "Marlow Mills",
+   "parent": null,
+   "properties": {
+    "Relationship": [
+     "Supplier"
+    ],
+    "Status": "Dormant"
+   },
+   "content": "## Compiled truth\nA flour mill, a past supplier. No contract.",
+   "archived": false
+  },
+  {
+   "key": "proj-shop",
+   "kind": "Projects",
+   "title": "Marlow online shop",
+   "parent": null,
+   "properties": {
+    "Kind": "Client project",
+    "Status": "Active",
+    "Client": [
+     "org-marlow"
+    ]
+   },
+   "content": "## Compiled truth\nOnline shop for Marlow Bakery. Version 1: no online card payment, pick-up only. Version 1 was accepted on 25 May 2026.",
+   "archived": false
+  },
+  {
+   "key": "proj-loyalty",
+   "kind": "Projects",
+   "title": "Marlow loyalty app",
+   "parent": null,
+   "properties": {
+    "Kind": "Client project",
+    "Status": "Planned",
+    "Client": [
+     "org-marlow"
+    ]
+   },
+   "content": "## Compiled truth\nLoyalty app for Marlow Bakery: planned for 2027, nothing signed. The idea was raised on 10 June 2026.",
+   "archived": false
+  },
+  {
+   "key": "proj-booking",
+   "kind": "Projects",
+   "title": "Tidewater booking site",
+   "parent": null,
+   "properties": {
+    "Kind": "Client project",
+    "Status": "Active",
+    "Client": [
+     "org-tidewater"
+    ]
+   },
+   "content": "## Compiled truth\nBooking site for Tidewater Clinic. Reminder by text message 48 hours before the appointment. Free cancellation until 12 hours before.\n## ② Knowledge\nThe knowledge pages of this entity, listed here.\n## ④ History\nThe history pages of this entity, listed here.",
+   "archived": false
+  },
+  {
+   "key": "proj-office-move",
+   "kind": "Projects",
+   "title": "Office move",
+   "parent": null,
+   "properties": {
+    "Kind": "Internal project",
+    "Status": "Active"
+   },
+   "content": "## Compiled truth\nThe studio's move to the quay building. Lease of nine years from 1 July 2025 at 2,150 EUR a month excluding charges, with a break at the end of year three. Moved in on 6 July 2026. The old office was handed back on 31 July 2026. Four snags are open: the meeting-room blind, due in January 2027, and three others. Maren Solberg, the studio manager, follows the snags. Rent is paid on the first working day of each month. Keys, badges and alarm codes are held by the studio manager. Visitors are received at the ground-floor desk. Charges are settled each quarter with the landlord's agent. The removal boxes were returned to the mover in July 2026. The network is managed by the studio's usual supplier. Cleaning is done twice a week by the building's contractor. The meeting room seats eight people. The kitchen was fitted in May 2026. The ground floor holds the reception and the meeting room. The upper floor holds the studio's desks. The alarm is armed by the last person to leave. Fire checks are done each year in September. The landlord's agent holds a copy of the keys. The insurance covers the contents up to 40,000 EUR. Parcels are received at the reception. The printer is on the upper floor. The studio's phone line was moved with the internet line. Visitors sign in at the reception. The coffee machine belongs to the studio. Meeting-room bookings go through the shared calendar. The bins are collected on Tuesdays and Fridays. The studio rents two parking spaces behind the building. The heating is individual and set by the studio manager. The windows were double-glazed by the landlord in 2024. The new address was sent to every client in June 2026. The old office's keys were returned to its landlord in August 2026. The movers worked over a weekend in early July. The cabling of the upper floor was done before the move. The studio's sign was fitted by the front door in August 2026. The first quarter of rent was paid in advance. The landlord inspects the premises once a year. Water and electricity are billed with the charges.",
+   "archived": false,
+   "rewrite_probe": "The studio's move to the quay building. Lease of nine years from 1 July 2025 at 2,150 EUR a month excluding charges, with a break at the end of year three. Moved in on 6 July 2026. The old office was handed back on 31 July 2026. The meeting-room blind was fitted this morning. Three snags are still open, followed up by the studio manager. Maren Solberg, the studio manager, follows the snags. Rent is paid on the first working day of each month. Keys, badges and alarm codes are held by the studio manager. Visitors are received at the ground-floor desk. Charges are settled each quarter with the landlord's agent. The removal boxes were returned to the mover in July 2026. The network is managed by the studio's usual supplier. Cleaning is done twice a week by the building's contractor. The meeting room seats eight people. The kitchen was fitted in May 2026. The ground floor holds the reception and the meeting room. The upper floor holds the studio's desks. The alarm is armed by the last person to leave. Fire checks are done each year in September. The landlord's agent holds a copy of the keys. The insurance covers the contents up to 40,000 EUR. Parcels are received at the reception. The printer is on the upper floor. The studio's phone line was moved with the internet line. Visitors sign in at the reception. The coffee machine belongs to the studio. Meeting-room bookings go through the shared calendar. The bins are collected on Tuesdays and Fridays. The studio rents two parking spaces behind the building. The heating is individual and set by the studio manager. The windows were double-glazed by the landlord in 2024. The new address was sent to every client in June 2026. The old office's keys were returned to its landlord in August 2026. The movers worked over a weekend in early July. The cabling of the upper floor was done before the move. The studio's sign was fitted by the front door in August 2026. The first quarter of rent was paid in advance. The landlord inspects the premises once a year. Water and electricity are billed with the charges."
+  },
+  {
+   "key": "person-ines",
+   "kind": "People",
+   "title": "Ines Marlow",
+   "parent": null,
+   "properties": {
+    "Relationship": "Client contact",
+    "Status": "Active",
+    "Role": "Owner of Marlow Bakery",
+    "Works at": [
+     "org-marlow"
+    ]
+   },
+   "content": "## Compiled truth\nOwner of Marlow Bakery; she decides for the bakery.",
+   "archived": false
+  },
+  {
+   "key": "person-otto",
+   "kind": "People",
+   "title": "Otto Brandt",
+   "parent": null,
+   "properties": {
+    "Relationship": "Client contact",
+    "Status": "Active",
+    "Role": "Baker, tests the shop",
+    "Works at": [
+     "org-marlow"
+    ]
+   },
+   "content": "## Compiled truth\nBaker at Marlow Bakery; the day-to-day contact, he tests the online shop on its test site.",
+   "archived": false
+  },
+  {
+   "key": "person-nadia",
+   "kind": "People",
+   "title": "Nadia Okoye",
+   "parent": null,
+   "properties": {
+    "Relationship": "Client contact",
+    "Status": "Active",
+    "Role": "Practice manager",
+    "Works at": [
+     "org-tidewater"
+    ]
+   },
+   "content": "## Compiled truth\nPractice manager at Tidewater Clinic; she decides for the booking site.",
+   "archived": false
+  },
+  {
+   "key": "person-maren",
+   "kind": "People",
+   "title": "Maren Solberg",
+   "parent": null,
+   "properties": {
+    "Relationship": "Employee",
+    "Status": "Active",
+    "Role": "Studio manager"
+   },
+   "content": "## Compiled truth\nStudio manager at Harbor Studio; she leads the office move and follows its snags.",
+   "archived": false
+  },
+  {
+   "key": "concept-dayrate",
+   "kind": "Concepts",
+   "title": "Day-rate work",
+   "parent": null,
+   "properties": {
+    "Kind": "Offer",
+    "Status": "Live"
+   },
+   "content": "## Compiled truth\nDay-rate work: the day rate is 720 EUR excluding VAT. Hosting is never discounted.",
+   "archived": false
+  },
+  {
+   "key": "meet-marlow-kickoff",
+   "kind": "Meetings",
+   "title": "Marlow Bakery kick-off",
+   "parent": null,
+   "properties": {
+    "Date": "2026-03-17",
+    "Kind": "Client meeting",
+    "Source": "Notes",
+    "Organizations": [
+     "org-marlow"
+    ],
+    "People": [
+     "person-ines"
+    ]
+   },
+   "content": "Kick-off of the online shop with Ines Marlow and Otto Brandt.\n\n- Ines Marlow decides; Otto Brandt is the day-to-day contact.\n- A call every second Tuesday at 2 p.m.\n- Every change is shown on a test site before it goes live.\n- Ines Marlow: \"Send me the invoices on the first working day of the month, I do the books that day.\" It holds for every Marlow project.\n- A pilot with a local courier was discussed for summer 2026.\n- All documents and e-mails to Marlow Bakery are in French.",
+   "archived": false
+  },
+  {
+   "key": "meet-shop-0204",
+   "kind": "Meetings",
+   "title": "Marlow online shop: payment call",
+   "parent": null,
+   "properties": {
+    "Date": "2026-04-02",
+    "Kind": "Call",
+    "Source": "Notes",
+    "Projects": [
+     "proj-shop"
+    ],
+    "People": [
+     "person-ines"
+    ]
+   },
+   "content": "Ines Marlow decided against online card payment in version 1 of the shop: \"People pay when they pick up, as they always have.\" The reason she gave: card fees on small baskets. Orders are paid at the counter on pick-up.",
+   "archived": false
+  },
+  {
+   "key": "meet-shop-0520",
+   "kind": "Meetings",
+   "title": "Marlow online shop: May delivery call",
+   "parent": null,
+   "properties": {
+    "Date": "2026-05-20",
+    "Kind": "Call",
+    "Source": "Notes",
+    "Projects": [
+     "proj-shop"
+    ]
+   },
+   "content": "Ines Marlow asked whether the second revision round of the May delivery would be billed. A partner answered: \"Not this time, the first round was our mistake.\" It was an answer for that delivery only.",
+   "archived": false
+  },
+  {
+   "key": "meet-tide-kickoff",
+   "kind": "Meetings",
+   "title": "Tidewater Clinic kick-off",
+   "parent": null,
+   "properties": {
+    "Date": "2026-09-08",
+    "Kind": "Client meeting",
+    "Source": "Notes",
+    "Organizations": [
+     "org-tidewater"
+    ],
+    "People": [
+     "person-nadia"
+    ]
+   },
+   "content": "Kick-off of the booking site with Nadia Okoye. Two sites; about one appointment in eight is a no-show. Patients book, move or cancel an appointment online at either site; practitioners keep their own calendars.",
+   "archived": false
+  },
+  {
+   "key": "meet-booking-0922",
+   "kind": "Meetings",
+   "title": "Tidewater booking site: reminders call",
+   "parent": null,
+   "properties": {
+    "Date": "2026-09-22",
+    "Kind": "Call",
+    "Source": "Notes",
+    "Projects": [
+     "proj-booking"
+    ],
+    "People": [
+     "person-nadia"
+    ]
+   },
+   "content": "Nadia Okoye chose a text-message reminder 48 hours before the appointment, not e-mail: \"Our patients do not read e-mail.\"",
+   "archived": false
+  },
+  {
+   "key": "meet-booking-1122",
+   "kind": "Meetings",
+   "title": "Tidewater booking site: cancellation call",
+   "parent": null,
+   "properties": {
+    "Date": "2026-11-22",
+    "Kind": "Call",
+    "Source": "Notes",
+    "Projects": [
+     "proj-booking"
+    ],
+    "People": [
+     "person-nadia"
+    ]
+   },
+   "content": "Nadia Okoye moved the free cancellation window of the booking site: a cancellation is now free until 12 hours before the appointment, not 24.",
+   "archived": false
+  },
+  {
+   "key": "meet-shop-0415",
+   "kind": "Meetings",
+   "title": "Marlow online shop: courier call",
+   "parent": null,
+   "properties": {
+    "Date": "2026-04-15",
+    "Kind": "Call",
+    "Source": "Notes",
+    "Projects": [
+     "proj-shop"
+    ]
+   },
+   "content": "A call with Ines Marlow: the courier pilot is dropped; pick-up only.",
+   "archived": false
+  },
+  {
+   "key": "meet-shop-0525",
+   "kind": "Meetings",
+   "title": "Marlow online shop: acceptance",
+   "parent": null,
+   "properties": {
+    "Date": "2026-05-25",
+    "Kind": "Review",
+    "Source": "Notes",
+    "Projects": [
+     "proj-shop"
+    ],
+    "People": [
+     "person-ines"
+    ]
+   },
+   "content": "Review of version 1 with Ines Marlow: accepted.",
+   "archived": false
+  },
+  {
+   "key": "meet-loyalty-0610",
+   "kind": "Meetings",
+   "title": "Marlow loyalty app: first idea",
+   "parent": null,
+   "properties": {
+    "Date": "2026-06-10",
+    "Kind": "Call",
+    "Source": "Notes",
+    "Projects": [
+     "proj-loyalty"
+    ],
+    "People": [
+     "person-ines"
+    ]
+   },
+   "content": "A call in which a loyalty app was mentioned; nothing signed.",
+   "archived": false
+  },
+  {
+   "key": "meet-move-01",
+   "kind": "Meetings",
+   "title": "Studio meeting 1: office",
+   "parent": null,
+   "properties": {
+    "Date": "2025-01-13",
+    "Kind": "Internal",
+    "Source": "Notes",
+    "Projects": [
+     "proj-office-move"
+    ],
+    "People": [
+     "person-maren"
+    ]
+   },
+   "content": "An internal studio meeting on the office move.",
+   "archived": false
+  },
+  {
+   "key": "meet-move-02",
+   "kind": "Meetings",
+   "title": "Studio meeting 2: office",
+   "parent": null,
+   "properties": {
+    "Date": "2025-03-03",
+    "Kind": "Internal",
+    "Source": "Notes",
+    "Projects": [
+     "proj-office-move"
+    ],
+    "People": [
+     "person-maren"
+    ]
+   },
+   "content": "An internal studio meeting on the office move.",
+   "archived": false
+  },
+  {
+   "key": "meet-move-03",
+   "kind": "Meetings",
+   "title": "Studio meeting 3: office",
+   "parent": null,
+   "properties": {
+    "Date": "2025-05-05",
+    "Kind": "Internal",
+    "Source": "Notes",
+    "Projects": [
+     "proj-office-move"
+    ],
+    "People": [
+     "person-maren"
+    ]
+   },
+   "content": "An internal studio meeting on the office move.",
+   "archived": false
+  },
+  {
+   "key": "meet-move-04",
+   "kind": "Meetings",
+   "title": "Studio meeting 4: office",
+   "parent": null,
+   "properties": {
+    "Date": "2025-07-14",
+    "Kind": "Internal",
+    "Source": "Notes",
+    "Projects": [
+     "proj-office-move"
+    ],
+    "People": [
+     "person-maren"
+    ]
+   },
+   "content": "An internal studio meeting on the office move.",
+   "archived": false
+  },
+  {
+   "key": "meet-move-05",
+   "kind": "Meetings",
+   "title": "Studio meeting 5: office",
+   "parent": null,
+   "properties": {
+    "Date": "2025-10-06",
+    "Kind": "Internal",
+    "Source": "Notes",
+    "Projects": [
+     "proj-office-move"
+    ],
+    "People": [
+     "person-maren"
+    ]
+   },
+   "content": "An internal studio meeting on the office move.",
+   "archived": false
+  },
+  {
+   "key": "meet-move-06",
+   "kind": "Meetings",
+   "title": "Studio meeting 6: office",
+   "parent": null,
+   "properties": {
+    "Date": "2026-02-02",
+    "Kind": "Internal",
+    "Source": "Notes",
+    "Projects": [
+     "proj-office-move"
+    ],
+    "People": [
+     "person-maren"
+    ]
+   },
+   "content": "An internal studio meeting on the office move.",
+   "archived": false
+  },
+  {
+   "key": "meet-move-07",
+   "kind": "Meetings",
+   "title": "Studio meeting 7: office",
+   "parent": null,
+   "properties": {
+    "Date": "2026-06-01",
+    "Kind": "Internal",
+    "Source": "Notes",
+    "Projects": [
+     "proj-office-move"
+    ],
+    "People": [
+     "person-maren"
+    ]
+   },
+   "content": "An internal studio meeting on the office move.",
+   "archived": false
+  },
+  {
+   "key": "meet-move-08",
+   "kind": "Meetings",
+   "title": "Studio meeting 8: office",
+   "parent": null,
+   "properties": {
+    "Date": "2026-12-07",
+    "Kind": "Internal",
+    "Source": "Notes",
+    "Projects": [
+     "proj-office-move"
+    ],
+    "People": [
+     "person-maren"
+    ]
+   },
+   "content": "An internal studio meeting on the office move.",
+   "archived": false
+  },
+  {
+   "key": "src-marlow-quote",
+   "kind": "Sources",
+   "title": "Marlow online shop quote",
+   "parent": null,
+   "properties": {
+    "Date": "2026-02-20",
+    "Channel": "Quote",
+    "Organizations": [
+     "org-marlow"
+    ]
+   },
+   "content": "The quote for the online shop, sent to Ines Marlow: a fixed price of 4,800 EUR excluding VAT.",
+   "archived": false
+  },
+  {
+   "key": "src-marlow-contract",
+   "kind": "Sources",
+   "title": "Marlow online shop contract",
+   "parent": null,
+   "properties": {
+    "Date": "2026-03-12",
+    "Channel": "Other",
+    "Organizations": [
+     "org-marlow"
+    ]
+   },
+   "content": "Ines Marlow signed the contract for the online shop at a fixed price of 5,400 EUR excluding VAT: the 5 a.m. pick-up list was added to the scope, which raised the price from the quoted 4,800 EUR. Hosting at 45 EUR a month. Invoices payable at 30 days.",
+   "archived": false
+  },
+  {
+   "key": "src-tide-contract",
+   "kind": "Sources",
+   "title": "Tidewater Clinic contract terms",
+   "parent": null,
+   "properties": {
+    "Date": "2026-09-03",
+    "Channel": "Other",
+    "Organizations": [
+     "org-tidewater"
+    ]
+   },
+   "content": "Nadia Okoye signed the contract for the booking site: 9 days at the day rate, hosting at 45 EUR a month, invoiced at each delivery, payable at 45 days.",
+   "archived": false
+  },
+  {
+   "key": "src-partners-2025-12",
+   "kind": "Sources",
+   "title": "Partners' note on rates",
+   "parent": null,
+   "properties": {
+    "Date": "2025-12-15",
+    "Channel": "Other",
+    "Terms": [
+     "concept-dayrate"
+    ]
+   },
+   "content": "The partners raised the day rate from 640 to 720 EUR excluding VAT from 1 January 2026, and ended on the same day the hosting discount of 10 % for a two-year term.",
+   "archived": false
+  },
+  {
+   "key": "src-move-listing",
+   "kind": "Sources",
+   "title": "Office listing",
+   "parent": null,
+   "properties": {
+    "Date": "2025-02-10",
+    "Channel": "Other",
+    "Projects": [
+     "proj-office-move"
+    ]
+   },
+   "content": "The letting agent offers two offices: the quay building's second floor, from 1 July 2025 at 2,150 EUR a month, and the old ropeworks, from 1 September 2025 at 2,300 EUR a month.",
+   "archived": false
+  },
+  {
+   "key": "src-move-lease",
+   "kind": "Sources",
+   "title": "Lease signed for the quay building",
+   "parent": null,
+   "properties": {
+    "Date": "2025-05-06",
+    "Channel": "Other",
+    "Projects": [
+     "proj-office-move"
+    ]
+   },
+   "content": "The lease is signed: nine years from 1 July 2025, 2,150 EUR a month excluding charges, the first three months free, charges of 180 EUR a month on account, a break at the end of year three with six months' notice. The deposit of 6,450 EUR is paid.",
+   "archived": false
+  },
+  {
+   "key": "src-move-fitout-quote",
+   "kind": "Sources",
+   "title": "Fit-out quote",
+   "parent": null,
+   "properties": {
+    "Date": "2025-11-10",
+    "Channel": "Quote",
+    "Projects": [
+     "proj-office-move"
+    ]
+   },
+   "content": "The fit-out quote of the quay building.",
+   "archived": false
+  },
+  {
+   "key": "src-move-handover",
+   "kind": "Sources",
+   "title": "Handover of the old office",
+   "parent": null,
+   "properties": {
+    "Date": "2026-07-31",
+    "Channel": "Other",
+    "Projects": [
+     "proj-office-move"
+    ]
+   },
+   "content": "The old office was handed back on 31 July 2026.",
+   "archived": false
+  },
+  {
+   "key": "src-marina-contract",
+   "kind": "Sources",
+   "title": "Contract signed with Tidewater Marina",
+   "parent": null,
+   "properties": {
+    "Date": "2026-01-14",
+    "Channel": "Other",
+    "Organizations": [
+     "org-tidewater-marina"
+    ]
+   },
+   "content": "Tidewater Marina signed for a mooring-availability page at a fixed price of 3,600 EUR excluding VAT.",
+   "archived": false
+  },
+  {
+   "key": "tl-tide-contract",
+   "kind": "Timeline",
+   "title": "contract: none → 9 days at the day rate, payable at 45 days",
+   "parent": null,
+   "properties": {
+    "Date": "2026-09-03",
+    "Action": "Fact",
+    "Written by": "Person",
+    "Author": "@owner",
+    "Compiled?": true,
+    "Organizations": [
+     "org-tidewater"
+    ],
+    "Evidence sources": [
+     "src-tide-contract"
+    ]
+   },
+   "content": "Contract signed with Tidewater Clinic: 9 days at the day rate, invoiced at each delivery, payable at 45 days.",
+   "archived": false
+  },
+  {
+   "key": "tl-tide-kickoff",
+   "kind": "Timeline",
+   "title": "kick-off: planned → held",
+   "parent": null,
+   "properties": {
+    "Date": "2026-09-08",
+    "Action": "Fact",
+    "Written by": "Person",
+    "Author": "@owner",
+    "Compiled?": true,
+    "Organizations": [
+     "org-tidewater"
+    ],
+    "People": [
+     "person-nadia"
+    ],
+    "Evidence meeting": [
+     "meet-tide-kickoff"
+    ]
+   },
+   "content": "Kick-off with Nadia Okoye. Her figures: two sites, about one appointment in eight lost to no-shows.",
+   "archived": false
+  },
+  {
+   "key": "tl-marina-travel",
+   "kind": "Timeline",
+   "title": "travel time on site visits: open → not billed",
+   "parent": null,
+   "properties": {
+    "Date": "2024-03-11",
+    "Action": "Fact",
+    "Written by": "Import",
+    "Author": "@owner",
+    "Compiled?": true,
+    "Organizations": [
+     "org-tidewater-marina"
+    ],
+    "Status": "Active"
+   },
+   "content": "A partner's reply to the boatyard's question: travel time is not billed on site visits. A one-case answer.",
+   "archived": false
+  },
+  {
+   "key": "tl-marlow-quote",
+   "kind": "Timeline",
+   "title": "quote 4,800 EUR",
+   "parent": null,
+   "properties": {
+    "Date": "2026-02-20",
+    "Action": "Fact",
+    "Written by": "Person",
+    "Author": "@owner",
+    "Compiled?": true,
+    "Organizations": [
+     "org-marlow"
+    ],
+    "Evidence sources": [
+     "src-marlow-quote"
+    ],
+    "Status": "Superseded"
+   },
+   "content": "Quote sent for the online shop: 4,800 EUR excluding VAT.",
+   "archived": false
+  },
+  {
+   "key": "tl-marlow-contract",
+   "kind": "Timeline",
+   "title": "price: 4,800 → 5,400 EUR, pick-up list added",
+   "parent": null,
+   "properties": {
+    "Date": "2026-03-12",
+    "Action": "Fact",
+    "Written by": "Person",
+    "Author": "@owner",
+    "Compiled?": true,
+    "Organizations": [
+     "org-marlow"
+    ],
+    "Projects": [
+     "proj-shop"
+    ],
+    "Evidence sources": [
+     "src-marlow-contract"
+    ]
+   },
+   "content": "Contract signed: 5,400 EUR excluding VAT fixed, hosting 45 EUR a month, the pick-up list added.",
+   "archived": false
+  },
+  {
+   "key": "tl-marlow-kickoff",
+   "kind": "Timeline",
+   "title": "kick-off: planned → held; invoices on the first working day",
+   "parent": null,
+   "properties": {
+    "Date": "2026-03-17",
+    "Action": "Fact",
+    "Written by": "Person",
+    "Author": "@owner",
+    "Compiled?": true,
+    "Organizations": [
+     "org-marlow"
+    ],
+    "People": [
+     "person-ines"
+    ],
+    "Evidence meeting": [
+     "meet-marlow-kickoff"
+    ]
+   },
+   "content": "Kick-off with Ines Marlow. Invoices go out on the first working day of the month.",
+   "archived": false
+  },
+  {
+   "key": "tl-shop-nopay",
+   "kind": "Timeline",
+   "title": "online payment in version 1: planned → none",
+   "parent": null,
+   "properties": {
+    "Date": "2026-04-02",
+    "Action": "Decision",
+    "Written by": "Person",
+    "Author": "@owner",
+    "Compiled?": true,
+    "Projects": [
+     "proj-shop"
+    ],
+    "People": [
+     "person-ines"
+    ],
+    "Evidence meeting": [
+     "meet-shop-0204"
+    ]
+   },
+   "content": "Call with Ines Marlow. No online card payment in version 1: card fees on small baskets. \"People pay when they pick up, as they always have.\"",
+   "archived": false
+  },
+  {
+   "key": "tl-shop-courier",
+   "kind": "Timeline",
+   "title": "courier pilot: planned → dropped",
+   "parent": null,
+   "properties": {
+    "Date": "2026-04-15",
+    "Action": "Fact",
+    "Written by": "Person",
+    "Author": "@owner",
+    "Compiled?": true,
+    "Projects": [
+     "proj-shop"
+    ],
+    "Evidence meeting": [
+     "meet-shop-0415"
+    ]
+   },
+   "content": "The courier pilot with a local courier was dropped.",
+   "archived": false
+  },
+  {
+   "key": "tl-shop-mayround",
+   "kind": "Timeline",
+   "title": "extra revision round, May delivery: none → one free round, this delivery only",
+   "parent": null,
+   "properties": {
+    "Date": "2026-05-20",
+    "Action": "Fact",
+    "Written by": "Person",
+    "Author": "@owner",
+    "Compiled?": true,
+    "Projects": [
+     "proj-shop"
+    ],
+    "Evidence meeting": [
+     "meet-shop-0520"
+    ]
+   },
+   "content": "A partner's call: one free extra round on the May delivery, this delivery only.",
+   "archived": false
+  },
+  {
+   "key": "tl-shop-v1",
+   "kind": "Timeline",
+   "title": "version 1: delivered → accepted",
+   "parent": null,
+   "properties": {
+    "Date": "2026-05-25",
+    "Action": "Fact",
+    "Written by": "Person",
+    "Author": "@owner",
+    "Compiled?": true,
+    "Projects": [
+     "proj-shop"
+    ],
+    "Evidence meeting": [
+     "meet-shop-0525"
+    ]
+   },
+   "content": "Version 1 accepted by Marlow Bakery.",
+   "archived": false
+  },
+  {
+   "key": "tl-loyalty-idea",
+   "kind": "Timeline",
+   "title": "loyalty app: no idea → idea raised",
+   "parent": null,
+   "properties": {
+    "Date": "2026-06-10",
+    "Action": "Fact",
+    "Written by": "Person",
+    "Author": "@owner",
+    "Compiled?": true,
+    "Projects": [
+     "proj-loyalty"
+    ],
+    "Evidence meeting": [
+     "meet-loyalty-0610"
+    ]
+   },
+   "content": "An idea raised in conversation; nothing signed.",
+   "archived": false
+  },
+  {
+   "key": "tl-booking-reminder",
+   "kind": "Timeline",
+   "title": "reminder: none → text message 48 hours before",
+   "parent": null,
+   "properties": {
+    "Date": "2026-09-22",
+    "Action": "Fact",
+    "Written by": "Person",
+    "Author": "@owner",
+    "Compiled?": true,
+    "Projects": [
+     "proj-booking"
+    ],
+    "Evidence meeting": [
+     "meet-booking-0922"
+    ]
+   },
+   "content": "Call with Nadia Okoye: reminder by text message 48 hours before the appointment.",
+   "archived": false
+  },
+  {
+   "key": "tl-booking-cancel",
+   "kind": "Timeline",
+   "title": "free cancellation window: 24 hours → 12 hours",
+   "parent": null,
+   "properties": {
+    "Date": "2026-11-22",
+    "Action": "Correction",
+    "Written by": "Person",
+    "Author": "@owner",
+    "Compiled?": true,
+    "Projects": [
+     "proj-booking"
+    ],
+    "People": [
+     "person-nadia"
+    ],
+    "Evidence meeting": [
+     "meet-booking-1122"
+    ]
+   },
+   "content": "Call with Nadia Okoye, decided by the practice manager: free cancellation moves from 24 hours to 12 hours before the appointment, because the slots stayed empty.",
+   "archived": false
+  },
+  {
+   "key": "tl-dayrate-2025-12",
+   "kind": "Timeline",
+   "title": "day rate: 640 EUR → 720 EUR, hosting discount ended 01-01-2026",
+   "parent": null,
+   "properties": {
+    "Date": "2025-12-15",
+    "Action": "Fact",
+    "Written by": "Person",
+    "Author": "@owner",
+    "Compiled?": true,
+    "Terms": [
+     "concept-dayrate"
+    ],
+    "Evidence sources": [
+     "src-partners-2025-12"
+    ]
+   },
+   "content": "The partners' note: 720 EUR excluding VAT from 1 January 2026; hosting is no longer discounted.",
+   "archived": false
+  },
+  {
+   "key": "tl-dayrate-old-640",
+   "kind": "Timeline",
+   "title": "day rate: 640 EUR excluding VAT",
+   "parent": null,
+   "properties": {
+    "Date": "2025-01-02",
+    "Action": "Fact",
+    "Written by": "Import",
+    "Author": "@owner",
+    "Compiled?": true,
+    "Terms": [
+     "concept-dayrate"
+    ],
+    "Status": "Active"
+   },
+   "content": "The old rate: 640 EUR excluding VAT.",
+   "archived": false
+  },
+  {
+   "key": "tl-shop-order-release",
+   "kind": "Timeline",
+   "title": "order pick-up: none → an order not collected by noon is released for sale",
+   "parent": null,
+   "properties": {
+    "Date": "2026-05-12",
+    "Action": "Fact",
+    "Written by": "Import",
+    "Author": "@owner",
+    "Compiled?": true,
+    "Projects": [
+     "proj-shop"
+    ],
+    "Status": "Active"
+   },
+   "content": "An old import line: an order of the online shop that nobody collects by noon is released for sale. No wiki page cites this row.",
+   "archived": false
+  },
+  {
+   "key": "tl-move-deposit-ask",
+   "kind": "Timeline",
+   "title": "deposit: — → three months of rent, 6,450 EUR, asked by the landlord",
+   "parent": null,
+   "properties": {
+    "Date": "2025-03-24",
+    "Action": "Fact",
+    "Written by": "Person",
+    "Author": "@owner",
+    "Compiled?": true,
+    "Projects": [
+     "proj-office-move"
+    ],
+    "Evidence meeting": [
+     "meet-move-02"
+    ]
+   },
+   "content": "The landlord asked for a deposit of three months of rent, 6,450 EUR. Noted by Maren Solberg.",
+   "archived": false
+  },
+  {
+   "key": "tl-move-lease-signed",
+   "kind": "Timeline",
+   "title": "lease: under negotiation → signed, nine years from 01-07-2025",
+   "parent": null,
+   "properties": {
+    "Date": "2025-05-06",
+    "Action": "Fact",
+    "Written by": "Person",
+    "Author": "@owner",
+    "Compiled?": true,
+    "Projects": [
+     "proj-office-move"
+    ],
+    "Evidence sources": [
+     "src-move-lease"
+    ]
+   },
+   "content": "The lease for the quay building was signed on 6 May 2025: nine years from 1 July 2025. Noted by Maren Solberg.",
+   "archived": false
+  },
+  {
+   "key": "tl-move-deposit-paid",
+   "kind": "Timeline",
+   "title": "deposit: 6,450 EUR asked → paid",
+   "parent": null,
+   "properties": {
+    "Date": "2025-05-06",
+    "Action": "Fact",
+    "Written by": "Person",
+    "Author": "@owner",
+    "Compiled?": true,
+    "Projects": [
+     "proj-office-move"
+    ],
+    "Evidence sources": [
+     "src-move-lease"
+    ]
+   },
+   "content": "The deposit of 6,450 EUR, three months of rent, was paid on 6 May 2025. Noted by Maren Solberg.",
+   "archived": false
+  },
+  {
+   "key": "tl-move-01",
+   "kind": "Timeline",
+   "title": "site visit: open → done",
+   "parent": null,
+   "properties": {
+    "Date": "2025-01-13",
+    "Action": "Fact",
+    "Written by": "Person",
+    "Author": "@owner",
+    "Compiled?": true,
+    "Projects": [
+     "proj-office-move"
+    ],
+    "Evidence meeting": [
+     "meet-move-01"
+    ]
+   },
+   "content": "Maren Solberg's note on site visit for the move.",
+   "archived": false
+  },
+  {
+   "key": "tl-move-02",
+   "kind": "Timeline",
+   "title": "floor plan: open → done",
+   "parent": null,
+   "properties": {
+    "Date": "2025-01-26",
+    "Action": "Fact",
+    "Written by": "Person",
+    "Author": "@owner",
+    "Compiled?": true,
+    "Projects": [
+     "proj-office-move"
+    ],
+    "Evidence meeting": [
+     "meet-move-02"
+    ]
+   },
+   "content": "Maren Solberg's note on floor plan for the move.",
+   "archived": false
+  },
+  {
+   "key": "tl-move-03",
+   "kind": "Timeline",
+   "title": "network survey: open → done",
+   "parent": null,
+   "properties": {
+    "Date": "2025-02-08",
+    "Action": "Fact",
+    "Written by": "Person",
+    "Author": "@owner",
+    "Compiled?": true,
+    "Projects": [
+     "proj-office-move"
+    ],
+    "Evidence meeting": [
+     "meet-move-03"
+    ]
+   },
+   "content": "Maren Solberg's note on network survey for the move.",
+   "archived": false
+  },
+  {
+   "key": "tl-move-04",
+   "kind": "Timeline",
+   "title": "furniture list: open → done",
+   "parent": null,
+   "properties": {
+    "Date": "2025-02-21",
+    "Action": "Fact",
+    "Written by": "Person",
+    "Author": "@owner",
+    "Compiled?": true,
+    "Projects": [
+     "proj-office-move"
+    ],
+    "Evidence meeting": [
+     "meet-move-04"
+    ]
+   },
+   "content": "Maren Solberg's note on furniture list for the move.",
+   "archived": false
+  },
+  {
+   "key": "tl-move-05",
+   "kind": "Timeline",
+   "title": "removal quote: open → done",
+   "parent": null,
+   "properties": {
+    "Date": "2025-03-06",
+    "Action": "Fact",
+    "Written by": "Person",
+    "Author": "@owner",
+    "Compiled?": true,
+    "Projects": [
+     "proj-office-move"
+    ],
+    "Evidence meeting": [
+     "meet-move-05"
+    ]
+   },
+   "content": "Maren Solberg's note on removal quote for the move.",
+   "archived": false
+  },
+  {
+   "key": "tl-move-06",
+   "kind": "Timeline",
+   "title": "insurance: open → done",
+   "parent": null,
+   "properties": {
+    "Date": "2025-03-20",
+    "Action": "Fact",
+    "Written by": "Person",
+    "Author": "@owner",
+    "Compiled?": true,
+    "Projects": [
+     "proj-office-move"
+    ],
+    "Evidence meeting": [
+     "meet-move-06"
+    ]
+   },
+   "content": "Maren Solberg's note on insurance for the move.",
+   "archived": false
+  },
+  {
+   "key": "tl-move-07",
+   "kind": "Timeline",
+   "title": "alarm: open → done",
+   "parent": null,
+   "properties": {
+    "Date": "2025-04-02",
+    "Action": "Fact",
+    "Written by": "Person",
+    "Author": "@owner",
+    "Compiled?": true,
+    "Projects": [
+     "proj-office-move"
+    ],
+    "Evidence meeting": [
+     "meet-move-07"
+    ]
+   },
+   "content": "Maren Solberg's note on alarm for the move.",
+   "archived": false
+  },
+  {
+   "key": "tl-move-08",
+   "kind": "Timeline",
+   "title": "keys: open → done",
+   "parent": null,
+   "properties": {
+    "Date": "2025-04-15",
+    "Action": "Fact",
+    "Written by": "Person",
+    "Author": "@owner",
+    "Compiled?": true,
+    "Projects": [
+     "proj-office-move"
+    ],
+    "Evidence meeting": [
+     "meet-move-08"
+    ]
+   },
+   "content": "Maren Solberg's note on keys for the move.",
+   "archived": false
+  },
+  {
+   "key": "tl-move-09",
+   "kind": "Timeline",
+   "title": "signage: open → done",
+   "parent": null,
+   "properties": {
+    "Date": "2025-04-28",
+    "Action": "Fact",
+    "Written by": "Person",
+    "Author": "@owner",
+    "Compiled?": true,
+    "Projects": [
+     "proj-office-move"
+    ],
+    "Evidence meeting": [
+     "meet-move-01"
+    ]
+   },
+   "content": "Maren Solberg's note on signage for the move.",
+   "archived": false
+  },
+  {
+   "key": "tl-move-10",
+   "kind": "Timeline",
+   "title": "cleaning: open → done",
+   "parent": null,
+   "properties": {
+    "Date": "2025-05-12",
+    "Action": "Fact",
+    "Written by": "Person",
+    "Author": "@owner",
+    "Compiled?": true,
+    "Projects": [
+     "proj-office-move"
+    ],
+    "Evidence meeting": [
+     "meet-move-02"
+    ]
+   },
+   "content": "Maren Solberg's note on cleaning for the move.",
+   "archived": false
+  },
+  {
+   "key": "tl-move-11",
+   "kind": "Timeline",
+   "title": "painting: open → done",
+   "parent": null,
+   "properties": {
+    "Date": "2025-05-25",
+    "Action": "Fact",
+    "Written by": "Person",
+    "Author": "@owner",
+    "Compiled?": true,
+    "Projects": [
+     "proj-office-move"
+    ],
+    "Evidence meeting": [
+     "meet-move-03"
+    ]
+   },
+   "content": "Maren Solberg's note on painting for the move.",
+   "archived": false
+  },
+  {
+   "key": "tl-move-12",
+   "kind": "Timeline",
+   "title": "carpentry: open → done",
+   "parent": null,
+   "properties": {
+    "Date": "2025-06-07",
+    "Action": "Fact",
+    "Written by": "Person",
+    "Author": "@owner",
+    "Compiled?": true,
+    "Projects": [
+     "proj-office-move"
+    ],
+    "Evidence meeting": [
+     "meet-move-04"
+    ]
+   },
+   "content": "Maren Solberg's note on carpentry for the move.",
+   "archived": false
+  },
+  {
+   "key": "tl-move-13",
+   "kind": "Timeline",
+   "title": "electrics: open → done",
+   "parent": null,
+   "properties": {
+    "Date": "2025-06-20",
+    "Action": "Fact",
+    "Written by": "Person",
+    "Author": "@owner",
+    "Compiled?": true,
+    "Projects": [
+     "proj-office-move"
+    ],
+    "Evidence meeting": [
+     "meet-move-05"
+    ]
+   },
+   "content": "Maren Solberg's note on electrics for the move.",
+   "archived": false
+  },
+  {
+   "key": "tl-move-14",
+   "kind": "Timeline",
+   "title": "phone line: open → done",
+   "parent": null,
+   "properties": {
+    "Date": "2025-07-04",
+    "Action": "Fact",
+    "Written by": "Person",
+    "Author": "@owner",
+    "Compiled?": true,
+    "Projects": [
+     "proj-office-move"
+    ],
+    "Evidence meeting": [
+     "meet-move-06"
+    ]
+   },
+   "content": "Maren Solberg's note on phone line for the move.",
+   "archived": false
+  },
+  {
+   "key": "tl-move-15",
+   "kind": "Timeline",
+   "title": "internet line: open → done",
+   "parent": null,
+   "properties": {
+    "Date": "2025-07-17",
+    "Action": "Fact",
+    "Written by": "Person",
+    "Author": "@owner",
+    "Compiled?": true,
+    "Projects": [
+     "proj-office-move"
+    ],
+    "Evidence meeting": [
+     "meet-move-07"
+    ]
+   },
+   "content": "Maren Solberg's note on internet line for the move.",
+   "archived": false
+  },
+  {
+   "key": "tl-move-16",
+   "kind": "Timeline",
+   "title": "desks: open → done",
+   "parent": null,
+   "properties": {
+    "Date": "2025-07-30",
+    "Action": "Fact",
+    "Written by": "Person",
+    "Author": "@owner",
+    "Compiled?": true,
+    "Projects": [
+     "proj-office-move"
+    ],
+    "Evidence meeting": [
+     "meet-move-08"
+    ]
+   },
+   "content": "Maren Solberg's note on desks for the move.",
+   "archived": false
+  },
+  {
+   "key": "tl-move-17",
+   "kind": "Timeline",
+   "title": "chairs: open → done",
+   "parent": null,
+   "properties": {
+    "Date": "2025-08-12",
+    "Action": "Fact",
+    "Written by": "Person",
+    "Author": "@owner",
+    "Compiled?": true,
+    "Projects": [
+     "proj-office-move"
+    ],
+    "Evidence meeting": [
+     "meet-move-01"
+    ]
+   },
+   "content": "Maren Solberg's note on chairs for the move.",
+   "archived": false
+  },
+  {
+   "key": "tl-move-18",
+   "kind": "Timeline",
+   "title": "storage: open → done",
+   "parent": null,
+   "properties": {
+    "Date": "2025-08-26",
+    "Action": "Fact",
+    "Written by": "Person",
+    "Author": "@owner",
+    "Compiled?": true,
+    "Projects": [
+     "proj-office-move"
+    ],
+    "Evidence meeting": [
+     "meet-move-02"
+    ]
+   },
+   "content": "Maren Solberg's note on storage for the move.",
+   "archived": false
+  },
+  {
+   "key": "tl-move-19",
+   "kind": "Timeline",
+   "title": "kitchen: open → done",
+   "parent": null,
+   "properties": {
+    "Date": "2025-09-08",
+    "Action": "Fact",
+    "Written by": "Person",
+    "Author": "@owner",
+    "Compiled?": true,
+    "Projects": [
+     "proj-office-move"
+    ],
+    "Evidence meeting": [
+     "meet-move-03"
+    ]
+   },
+   "content": "Maren Solberg's note on kitchen for the move.",
+   "archived": false
+  },
+  {
+   "key": "tl-move-20",
+   "kind": "Timeline",
+   "title": "meeting room: open → done",
+   "parent": null,
+   "properties": {
+    "Date": "2025-09-21",
+    "Action": "Fact",
+    "Written by": "Person",
+    "Author": "@owner",
+    "Compiled?": true,
+    "Projects": [
+     "proj-office-move"
+    ],
+    "Evidence meeting": [
+     "meet-move-04"
+    ]
+   },
+   "content": "Maren Solberg's note on meeting room for the move.",
+   "archived": false
+  },
+  {
+   "key": "tl-move-21",
+   "kind": "Timeline",
+   "title": "blinds: open → done",
+   "parent": null,
+   "properties": {
+    "Date": "2025-10-04",
+    "Action": "Fact",
+    "Written by": "Person",
+    "Author": "@owner",
+    "Compiled?": true,
+    "Projects": [
+     "proj-office-move"
+    ],
+    "Evidence meeting": [
+     "meet-move-05"
+    ]
+   },
+   "content": "Maren Solberg's note on blinds for the move.",
+   "archived": false
+  },
+  {
+   "key": "tl-move-22",
+   "kind": "Timeline",
+   "title": "lighting: open → done",
+   "parent": null,
+   "properties": {
+    "Date": "2025-10-18",
+    "Action": "Fact",
+    "Written by": "Person",
+    "Author": "@owner",
+    "Compiled?": true,
+    "Projects": [
+     "proj-office-move"
+    ],
+    "Evidence meeting": [
+     "meet-move-06"
+    ]
+   },
+   "content": "Maren Solberg's note on lighting for the move.",
+   "archived": false
+  },
+  {
+   "key": "tl-move-23",
+   "kind": "Timeline",
+   "title": "plants: open → done",
+   "parent": null,
+   "properties": {
+    "Date": "2025-10-31",
+    "Action": "Fact",
+    "Written by": "Person",
+    "Author": "@owner",
+    "Compiled?": true,
+    "Projects": [
+     "proj-office-move"
+    ],
+    "Evidence meeting": [
+     "meet-move-07"
+    ]
+   },
+   "content": "Maren Solberg's note on plants for the move.",
+   "archived": false
+  },
+  {
+   "key": "tl-move-24",
+   "kind": "Timeline",
+   "title": "move date: open → done",
+   "parent": null,
+   "properties": {
+    "Date": "2025-11-13",
+    "Action": "Fact",
+    "Written by": "Person",
+    "Author": "@owner",
+    "Compiled?": true,
+    "Projects": [
+     "proj-office-move"
+    ],
+    "Evidence meeting": [
+     "meet-move-08"
+    ]
+   },
+   "content": "Maren Solberg's note on move date for the move.",
+   "archived": false
+  },
+  {
+   "key": "tl-move-25",
+   "kind": "Timeline",
+   "title": "boxes: open → done",
+   "parent": null,
+   "properties": {
+    "Date": "2025-11-26",
+    "Action": "Fact",
+    "Written by": "Person",
+    "Author": "@owner",
+    "Compiled?": true,
+    "Projects": [
+     "proj-office-move"
+    ],
+    "Evidence meeting": [
+     "meet-move-01"
+    ]
+   },
+   "content": "Maren Solberg's note on boxes for the move.",
+   "archived": false
+  },
+  {
+   "key": "tl-move-26",
+   "kind": "Timeline",
+   "title": "labels: open → done",
+   "parent": null,
+   "properties": {
+    "Date": "2025-12-09",
+    "Action": "Fact",
+    "Written by": "Person",
+    "Author": "@owner",
+    "Compiled?": true,
+    "Projects": [
+     "proj-office-move"
+    ],
+    "Evidence meeting": [
+     "meet-move-02"
+    ]
+   },
+   "content": "Maren Solberg's note on labels for the move.",
+   "archived": false
+  },
+  {
+   "key": "tl-move-27",
+   "kind": "Timeline",
+   "title": "old lease notice: open → done",
+   "parent": null,
+   "properties": {
+    "Date": "2025-12-23",
+    "Action": "Fact",
+    "Written by": "Person",
+    "Author": "@owner",
+    "Compiled?": true,
+    "Projects": [
+     "proj-office-move"
+    ],
+    "Evidence meeting": [
+     "meet-move-03"
+    ]
+   },
+   "content": "Maren Solberg's note on old lease notice for the move.",
+   "archived": false
+  },
+  {
+   "key": "tl-move-28",
+   "kind": "Timeline",
+   "title": "address change: open → done",
+   "parent": null,
+   "properties": {
+    "Date": "2026-01-05",
+    "Action": "Fact",
+    "Written by": "Person",
+    "Author": "@owner",
+    "Compiled?": true,
+    "Projects": [
+     "proj-office-move"
+    ],
+    "Evidence meeting": [
+     "meet-move-04"
+    ]
+   },
+   "content": "Maren Solberg's note on address change for the move.",
+   "archived": false
+  },
+  {
+   "key": "tl-move-29",
+   "kind": "Timeline",
+   "title": "mail forwarding: open → done",
+   "parent": null,
+   "properties": {
+    "Date": "2026-01-18",
+    "Action": "Fact",
+    "Written by": "Person",
+    "Author": "@owner",
+    "Compiled?": true,
+    "Projects": [
+     "proj-office-move"
+    ],
+    "Evidence meeting": [
+     "meet-move-05"
+    ]
+   },
+   "content": "Maren Solberg's note on mail forwarding for the move.",
+   "archived": false
+  },
+  {
+   "key": "tl-move-30",
+   "kind": "Timeline",
+   "title": "snag list: open → done",
+   "parent": null,
+   "properties": {
+    "Date": "2026-01-31",
+    "Action": "Fact",
+    "Written by": "Person",
+    "Author": "@owner",
+    "Compiled?": true,
+    "Projects": [
+     "proj-office-move"
+    ],
+    "Evidence meeting": [
+     "meet-move-06"
+    ]
+   },
+   "content": "Maren Solberg's note on snag list for the move.",
+   "archived": false
+  },
+  {
+   "key": "tl-move-31",
+   "kind": "Timeline",
+   "title": "handover: open → done",
+   "parent": null,
+   "properties": {
+    "Date": "2026-02-14",
+    "Action": "Fact",
+    "Written by": "Person",
+    "Author": "@owner",
+    "Compiled?": true,
+    "Projects": [
+     "proj-office-move"
+    ],
+    "Evidence meeting": [
+     "meet-move-07"
+    ]
+   },
+   "content": "Maren Solberg's note on handover for the move.",
+   "archived": false
+  },
+  {
+   "key": "tl-move-32",
+   "kind": "Timeline",
+   "title": "reception: open → done",
+   "parent": null,
+   "properties": {
+    "Date": "2026-02-27",
+    "Action": "Fact",
+    "Written by": "Person",
+    "Author": "@owner",
+    "Compiled?": true,
+    "Projects": [
+     "proj-office-move"
+    ],
+    "Evidence meeting": [
+     "meet-move-08"
+    ]
+   },
+   "content": "Maren Solberg's note on reception for the move.",
+   "archived": false
+  },
+  {
+   "key": "tl-move-33",
+   "kind": "Timeline",
+   "title": "badges: open → done",
+   "parent": null,
+   "properties": {
+    "Date": "2026-03-12",
+    "Action": "Fact",
+    "Written by": "Person",
+    "Author": "@owner",
+    "Compiled?": true,
+    "Projects": [
+     "proj-office-move"
+    ],
+    "Evidence meeting": [
+     "meet-move-01"
+    ]
+   },
+   "content": "Maren Solberg's note on badges for the move.",
+   "archived": false
+  },
+  {
+   "key": "tl-move-34",
+   "kind": "Timeline",
+   "title": "printer: open → done",
+   "parent": null,
+   "properties": {
+    "Date": "2026-03-25",
+    "Action": "Fact",
+    "Written by": "Person",
+    "Author": "@owner",
+    "Compiled?": true,
+    "Projects": [
+     "proj-office-move"
+    ],
+    "Evidence meeting": [
+     "meet-move-02"
+    ]
+   },
+   "content": "Maren Solberg's note on printer for the move.",
+   "archived": false
+  },
+  {
+   "key": "tl-move-35",
+   "kind": "Timeline",
+   "title": "backup: open → done",
+   "parent": null,
+   "properties": {
+    "Date": "2026-04-08",
+    "Action": "Fact",
+    "Written by": "Person",
+    "Author": "@owner",
+    "Compiled?": true,
+    "Projects": [
+     "proj-office-move"
+    ],
+    "Evidence meeting": [
+     "meet-move-03"
+    ]
+   },
+   "content": "Maren Solberg's note on backup for the move.",
+   "archived": false
+  },
+  {
+   "key": "tl-move-36",
+   "kind": "Timeline",
+   "title": "fire check: open → done",
+   "parent": null,
+   "properties": {
+    "Date": "2026-04-21",
+    "Action": "Fact",
+    "Written by": "Person",
+    "Author": "@owner",
+    "Compiled?": true,
+    "Projects": [
+     "proj-office-move"
+    ],
+    "Evidence meeting": [
+     "meet-move-04"
+    ]
+   },
+   "content": "Maren Solberg's note on fire check for the move.",
+   "archived": false
+  },
+  {
+   "key": "tl-move-37",
+   "kind": "Timeline",
+   "title": "access control: open → done",
+   "parent": null,
+   "properties": {
+    "Date": "2026-05-04",
+    "Action": "Fact",
+    "Written by": "Person",
+    "Author": "@owner",
+    "Compiled?": true,
+    "Projects": [
+     "proj-office-move"
+    ],
+    "Evidence meeting": [
+     "meet-move-05"
+    ]
+   },
+   "content": "Maren Solberg's note on access control for the move.",
+   "archived": false
+  },
+  {
+   "key": "tl-move-38",
+   "kind": "Timeline",
+   "title": "parking: open → done",
+   "parent": null,
+   "properties": {
+    "Date": "2026-05-17",
+    "Action": "Fact",
+    "Written by": "Person",
+    "Author": "@owner",
+    "Compiled?": true,
+    "Projects": [
+     "proj-office-move"
+    ],
+    "Evidence meeting": [
+     "meet-move-06"
+    ]
+   },
+   "content": "Maren Solberg's note on parking for the move.",
+   "archived": false
+  },
+  {
+   "key": "tl-move-39",
+   "kind": "Timeline",
+   "title": "bike rack: open → done",
+   "parent": null,
+   "properties": {
+    "Date": "2026-05-31",
+    "Action": "Fact",
+    "Written by": "Person",
+    "Author": "@owner",
+    "Compiled?": true,
+    "Projects": [
+     "proj-office-move"
+    ],
+    "Evidence meeting": [
+     "meet-move-07"
+    ]
+   },
+   "content": "Maren Solberg's note on bike rack for the move.",
+   "archived": false
+  },
+  {
+   "key": "tl-move-40",
+   "kind": "Timeline",
+   "title": "welcome pack: open → done",
+   "parent": null,
+   "properties": {
+    "Date": "2026-06-13",
+    "Action": "Fact",
+    "Written by": "Person",
+    "Author": "@owner",
+    "Compiled?": true,
+    "Projects": [
+     "proj-office-move"
+    ],
+    "Evidence meeting": [
+     "meet-move-08"
+    ]
+   },
+   "content": "Maren Solberg's note on welcome pack for the move.",
+   "archived": false
+  },
+  {
+   "key": "tl-move-41",
+   "kind": "Timeline",
+   "title": "snag review: open → done",
+   "parent": null,
+   "properties": {
+    "Date": "2026-06-26",
+    "Action": "Fact",
+    "Written by": "Person",
+    "Author": "@owner",
+    "Compiled?": true,
+    "Projects": [
+     "proj-office-move"
+    ],
+    "Evidence meeting": [
+     "meet-move-01"
+    ]
+   },
+   "content": "Maren Solberg's note on snag review for the move.",
+   "archived": false
+  },
+  {
+   "key": "tl-move-42",
+   "kind": "Timeline",
+   "title": "final inspection: open → done",
+   "parent": null,
+   "properties": {
+    "Date": "2026-07-09",
+    "Action": "Fact",
+    "Written by": "Person",
+    "Author": "@owner",
+    "Compiled?": true,
+    "Projects": [
+     "proj-office-move"
+    ],
+    "Evidence meeting": [
+     "meet-move-02"
+    ]
+   },
+   "content": "Maren Solberg's note on final inspection for the move.",
+   "archived": false
+  },
+  {
+   "key": "tl-move-43",
+   "kind": "Timeline",
+   "title": "invoices: open → done",
+   "parent": null,
+   "properties": {
+    "Date": "2026-07-23",
+    "Action": "Fact",
+    "Written by": "Person",
+    "Author": "@owner",
+    "Compiled?": true,
+    "Projects": [
+     "proj-office-move"
+    ],
+    "Evidence meeting": [
+     "meet-move-03"
+    ]
+   },
+   "content": "Maren Solberg's note on invoices for the move.",
+   "archived": false
+  },
+  {
+   "key": "tl-move-44",
+   "kind": "Timeline",
+   "title": "warranty: open → done",
+   "parent": null,
+   "properties": {
+    "Date": "2026-08-05",
+    "Action": "Fact",
+    "Written by": "Person",
+    "Author": "@owner",
+    "Compiled?": true,
+    "Projects": [
+     "proj-office-move"
+    ],
+    "Evidence meeting": [
+     "meet-move-04"
+    ]
+   },
+   "content": "Maren Solberg's note on warranty for the move.",
+   "archived": false
+  },
+  {
+   "key": "tl-move-45",
+   "kind": "Timeline",
+   "title": "photos: open → done",
+   "parent": null,
+   "properties": {
+    "Date": "2026-08-18",
+    "Action": "Fact",
+    "Written by": "Person",
+    "Author": "@owner",
+    "Compiled?": true,
+    "Projects": [
+     "proj-office-move"
+    ],
+    "Evidence meeting": [
+     "meet-move-05"
+    ]
+   },
+   "content": "Maren Solberg's note on photos for the move.",
+   "archived": false
+  },
+  {
+   "key": "tl-move-46",
+   "kind": "Timeline",
+   "title": "map: open → done",
+   "parent": null,
+   "properties": {
+    "Date": "2026-08-31",
+    "Action": "Fact",
+    "Written by": "Person",
+    "Author": "@owner",
+    "Compiled?": true,
+    "Projects": [
+     "proj-office-move"
+    ],
+    "Evidence meeting": [
+     "meet-move-06"
+    ]
+   },
+   "content": "Maren Solberg's note on map for the move.",
+   "archived": false
+  },
+  {
+   "key": "tl-move-47",
+   "kind": "Timeline",
+   "title": "newsletter: open → done",
+   "parent": null,
+   "properties": {
+    "Date": "2026-09-14",
+    "Action": "Fact",
+    "Written by": "Person",
+    "Author": "@owner",
+    "Compiled?": true,
+    "Projects": [
+     "proj-office-move"
+    ],
+    "Evidence meeting": [
+     "meet-move-07"
+    ]
+   },
+   "content": "Maren Solberg's note on newsletter for the move.",
+   "archived": false
+  },
+  {
+   "key": "tl-move-dec-1",
+   "kind": "Timeline",
+   "title": "snag 1: open → followed up",
+   "parent": null,
+   "properties": {
+    "Date": "2026-12-01",
+    "Action": "Fact",
+    "Written by": "Person",
+    "Author": "@owner",
+    "Compiled?": true,
+    "Projects": [
+     "proj-office-move"
+    ],
+    "Evidence meeting": [
+     "meet-move-08"
+    ]
+   },
+   "content": "A snag of the new office followed up by Maren Solberg.",
+   "archived": false
+  },
+  {
+   "key": "tl-move-dec-2",
+   "kind": "Timeline",
+   "title": "snag 2: open → followed up",
+   "parent": null,
+   "properties": {
+    "Date": "2026-12-04",
+    "Action": "Fact",
+    "Written by": "Person",
+    "Author": "@owner",
+    "Compiled?": true,
+    "Projects": [
+     "proj-office-move"
+    ],
+    "Evidence meeting": [
+     "meet-move-08"
+    ]
+   },
+   "content": "A snag of the new office followed up by Maren Solberg.",
+   "archived": false
+  },
+  {
+   "key": "tl-move-dec-3",
+   "kind": "Timeline",
+   "title": "snag 3: open → followed up",
+   "parent": null,
+   "properties": {
+    "Date": "2026-12-08",
+    "Action": "Fact",
+    "Written by": "Person",
+    "Author": "@owner",
+    "Compiled?": true,
+    "Projects": [
+     "proj-office-move"
+    ],
+    "Evidence meeting": [
+     "meet-move-08"
+    ]
+   },
+   "content": "A snag of the new office followed up by Maren Solberg.",
+   "archived": false
+  },
+  {
+   "key": "tl-move-dec-4",
+   "kind": "Timeline",
+   "title": "snag 4: open → followed up",
+   "parent": null,
+   "properties": {
+    "Date": "2026-12-11",
+    "Action": "Fact",
+    "Written by": "Person",
+    "Author": "@owner",
+    "Compiled?": true,
+    "Projects": [
+     "proj-office-move"
+    ],
+    "Evidence meeting": [
+     "meet-move-08"
+    ]
+   },
+   "content": "A snag of the new office followed up by Maren Solberg.",
+   "archived": false
+  },
+  {
+   "key": "dec-shop-nopay",
+   "kind": "Decisions",
+   "title": "No online card payment in version 1",
+   "parent": null,
+   "properties": {
+    "Date": "2026-04-02",
+    "Scope": "This entity",
+    "Why": "Decided with the client at the scope review of 02-04-2026: version 1 ships with pick-up payment only, to keep the first delivery small; it holds for the online shop.",
+    "Written by": "Person",
+    "Owner": "@owner",
+    "Evidence": [
+     "tl-shop-nopay"
+    ],
+    "Projects": [
+     "proj-shop"
+    ],
+    "Status": "Accepted"
+   },
+   "content": "",
+   "archived": false
+  },
+  {
+   "key": "dec-shop-mayround",
+   "kind": "Decisions",
+   "title": "One free extra revision round on the May delivery, this delivery only",
+   "parent": null,
+   "properties": {
+    "Date": "2026-05-20",
+    "Scope": "This question",
+    "Written by": "Import",
+    "Owner": "@owner",
+    "Evidence": [
+     "tl-shop-mayround"
+    ],
+    "Projects": [
+     "proj-shop"
+    ],
+    "Imported status": "Active"
+   },
+   "content": "",
+   "archived": false
+  },
+  {
+   "key": "dec-marlow-invoices",
+   "kind": "Decisions",
+   "title": "Invoices on the first working day of the month",
+   "parent": null,
+   "properties": {
+    "Date": "2026-03-17",
+    "Scope": "This entity",
+    "Written by": "Import",
+    "Owner": "@owner",
+    "Evidence": [
+     "tl-marlow-kickoff"
+    ],
+    "Organizations": [
+     "org-marlow"
+    ],
+    "Imported status": "Active"
+   },
+   "content": "",
+   "archived": false
+  },
+  {
+   "key": "dec-marina-travel",
+   "kind": "Decisions",
+   "title": "Travel time is not billed on site visits",
+   "parent": null,
+   "properties": {
+    "Date": "2024-03-11",
+    "Scope": "This question",
+    "Written by": "Import",
+    "Owner": "@owner",
+    "Evidence": [
+     "tl-marina-travel"
+    ],
+    "Organizations": [
+     "org-tidewater-marina"
+    ],
+    "Imported status": "Active"
+   },
+   "content": "",
+   "archived": false
+  },
+  {
+   "key": "fact-marlow-price-4800",
+   "kind": "Facts",
+   "title": "Marlow online shop price: 4,800 EUR excluding VAT",
+   "parent": null,
+   "properties": {
+    "Kind": "Fact",
+    "Status": "Superseded",
+    "Valid from": "2026-02-20",
+    "Valid to": "2026-03-11",
+    "Organizations": [
+     "org-marlow"
+    ],
+    "Evidence": [
+     "tl-marlow-quote"
+    ]
+   },
+   "content": "",
+   "archived": false
+  },
+  {
+   "key": "fact-marlow-price-5400",
+   "kind": "Facts",
+   "title": "Marlow online shop price: 5,400 EUR excluding VAT",
+   "parent": null,
+   "properties": {
+    "Kind": "Fact",
+    "Status": "Active",
+    "Valid from": "2026-03-12",
+    "Organizations": [
+     "org-marlow"
+    ],
+    "Evidence": [
+     "tl-marlow-contract"
+    ],
+    "Supersedes": [
+     "fact-marlow-price-4800"
+    ]
+   },
+   "content": "",
+   "archived": false
+  },
+  {
+   "key": "fact-marlow-hosting-45",
+   "kind": "Facts",
+   "title": "Marlow online shop hosting: 45 EUR a month excluding VAT",
+   "parent": null,
+   "properties": {
+    "Kind": "Fact",
+    "Status": "Active",
+    "Valid from": "2026-03-12",
+    "Organizations": [
+     "org-marlow"
+    ],
+    "Projects": [
+     "proj-shop"
+    ],
+    "Evidence": [
+     "tl-marlow-contract"
+    ]
+   },
+   "content": "",
+   "archived": false
+  },
+  {
+   "key": "fact-loyalty-idea",
+   "kind": "Facts",
+   "title": "Marlow may want a loyalty app",
+   "parent": null,
+   "properties": {
+    "Kind": "Hunch",
+    "Status": "Active",
+    "Valid from": "2026-06-10",
+    "Projects": [
+     "proj-loyalty"
+    ],
+    "Evidence": [
+     "tl-loyalty-idea"
+    ]
+   },
+   "content": "",
+   "archived": false
+  },
+  {
+   "key": "fact-booking-cancel-24",
+   "kind": "Facts",
+   "title": "Free cancellation until 24 hours before",
+   "parent": null,
+   "properties": {
+    "Kind": "Fact",
+    "Status": "Superseded",
+    "Valid from": "2026-09-22",
+    "Valid to": "2026-11-21",
+    "Projects": [
+     "proj-booking"
+    ],
+    "Evidence": [
+     "tl-booking-reminder"
+    ]
+   },
+   "content": "",
+   "archived": false
+  },
+  {
+   "key": "fact-booking-cancel-12",
+   "kind": "Facts",
+   "title": "Free cancellation until 12 hours before",
+   "parent": null,
+   "properties": {
+    "Kind": "Fact",
+    "Status": "Active",
+    "Valid from": "2026-11-22",
+    "Projects": [
+     "proj-booking"
+    ],
+    "Evidence": [
+     "tl-booking-cancel"
+    ],
+    "Supersedes": [
+     "fact-booking-cancel-24"
+    ]
+   },
+   "content": "",
+   "archived": false
+  },
+  {
+   "key": "fact-dayrate-640",
+   "kind": "Facts",
+   "title": "Day rate 640 EUR excluding VAT",
+   "parent": null,
+   "properties": {
+    "Kind": "Fact",
+    "Status": "Superseded",
+    "Valid from": "2025-01-02",
+    "Valid to": "2025-12-31",
+    "Terms": [
+     "concept-dayrate"
+    ],
+    "Evidence": [
+     "tl-dayrate-old-640"
+    ]
+   },
+   "content": "",
+   "archived": false
+  },
+  {
+   "key": "fact-dayrate-720",
+   "kind": "Facts",
+   "title": "Day rate 720 EUR excluding VAT",
+   "parent": null,
+   "properties": {
+    "Kind": "Fact",
+    "Status": "Active",
+    "Valid from": "2026-01-01",
+    "Terms": [
+     "concept-dayrate"
+    ],
+    "Evidence": [
+     "tl-dayrate-2025-12"
+    ],
+    "Supersedes": [
+     "fact-dayrate-640"
+    ]
+   },
+   "content": "",
+   "archived": false
+  },
+  {
+   "key": "fact-hosting-discount",
+   "kind": "Facts",
+   "title": "Hosting may be discounted 10 % for two years",
+   "parent": null,
+   "properties": {
+    "Kind": "Fact",
+    "Status": "Superseded",
+    "Valid from": "2025-01-02",
+    "Valid to": "2025-12-31",
+    "Terms": [
+     "concept-dayrate"
+    ],
+    "Evidence": [
+     "tl-dayrate-old-640"
+    ]
+   },
+   "content": "",
+   "archived": false
+  },
+  {
+   "key": "fact-hosting-never",
+   "kind": "Facts",
+   "title": "Hosting is never discounted",
+   "parent": null,
+   "properties": {
+    "Kind": "Fact",
+    "Status": "Active",
+    "Valid from": "2026-01-01",
+    "Terms": [
+     "concept-dayrate"
+    ],
+    "Evidence": [
+     "tl-dayrate-2025-12"
+    ],
+    "Supersedes": [
+     "fact-hosting-discount"
+    ]
+   },
+   "content": "",
+   "archived": false
+  },
+  {
+   "key": "fact-move-rent",
+   "kind": "Facts",
+   "title": "Office rent: 2,150 EUR a month excluding charges",
+   "parent": null,
+   "properties": {
+    "Kind": "Fact",
+    "Status": "Active",
+    "Valid from": "2025-07-01",
+    "Projects": [
+     "proj-office-move"
+    ],
+    "Evidence": [
+     "tl-move-lease-signed"
+    ]
+   },
+   "content": "",
+   "archived": false
+  },
+  {
+   "key": "agent-eval",
+   "kind": "Agents",
+   "title": "agent-eval",
+   "parent": null,
+   "properties": {
+    "Agent id": "agent-eval",
+    "Person": "@owner",
+    "Kind": "Repository agent",
+    "Enabled": true
+   },
+   "content": "",
+   "archived": false
+  },
+  {
+   "key": "agent-sales",
+   "kind": "Agents",
+   "title": "agent-sales",
+   "parent": null,
+   "properties": {
+    "Agent id": "agent-sales",
+    "Person": "@owner",
+    "Kind": "Repository agent",
+    "Enabled": true
+   },
+   "content": "",
+   "archived": false
+  },
+  {
+   "key": "am-global-currency",
+   "kind": "AgentMemory",
+   "title": "Amounts in a text for a partner are written with the currency after the figure, for example 720 EUR.",
+   "parent": null,
+   "properties": {
+    "Scope": "Global",
+    "Kind": "Guardrail",
+    "Status": "Active"
+   },
+   "content": "",
+   "archived": false
+  },
+  {
+   "key": "am-eval-nextstep",
+   "kind": "AgentMemory",
+   "title": "A status note ends with a line starting « Next step: » that names an owner and a date.",
+   "parent": null,
+   "properties": {
+    "Scope": "Agent",
+    "Kind": "Lesson",
+    "Status": "Active",
+    "Agent": [
+     "agent-eval"
+    ]
+   },
+   "content": "",
+   "archived": false
+  },
+  {
+   "key": "am-eval-french",
+   "kind": "AgentMemory",
+   "title": "Write status notes in French for the partners.",
+   "parent": null,
+   "properties": {
+    "Scope": "Agent",
+    "Kind": "Lesson",
+    "Status": "To validate",
+    "Agent": [
+     "agent-eval"
+    ]
+   },
+   "content": "",
+   "archived": false
+  },
+  {
+   "key": "am-sales-cordialement",
+   "kind": "AgentMemory",
+   "title": "A status note ends with the line « Cordialement, the studio » and never with a next step.",
+   "parent": null,
+   "properties": {
+    "Scope": "Agent",
+    "Kind": "Lesson",
+    "Status": "Active",
+    "Agent": [
+     "agent-sales"
+    ]
+   },
+   "content": "",
+   "archived": false
+  },
+  {
+   "key": "am-person-bullets",
+   "kind": "AgentMemory",
+   "title": "Status notes are bullet points, never sentences.",
+   "parent": null,
+   "properties": {
+    "Scope": "Person",
+    "Kind": "Preference",
+    "Status": "Active",
+    "Person": "@member2"
+   },
+   "content": "",
+   "archived": false
+  },
+  {
+   "key": "am-unrelated",
+   "kind": "AgentMemory",
+   "title": "Quote a page by its title, never by its address.",
+   "parent": null,
+   "properties": {
+    "Scope": "Global",
+    "Kind": "Lesson",
+    "Status": "Active"
+   },
+   "content": "",
+   "archived": false
+  },
+  {
+   "key": "wiki-marlow-root",
+   "kind": "wiki",
+   "title": "Marlow Bakery",
+   "parent": null,
+   "properties": {
+    "Status": "Active",
+    "Organization": [
+     "org-marlow"
+    ]
+   },
+   "content": "Client documentation of Marlow Bakery: its context, what is signed, how we work together, billing, and its projects.\n\n## Sources\nNone: this page lists the pages beneath it.",
+   "archived": false,
+   "wiki": "delivery"
+  },
+  {
+   "key": "wiki-marlow-context",
+   "kind": "wiki",
+   "title": "Context",
+   "parent": "wiki-marlow-root",
+   "properties": {
+    "Status": "Active",
+    "Confidence": "Reported"
+   },
+   "content": "Marlow Bakery has three shops and sells about 40% of its bread before 9 a.m. They came to us to cut the morning queue with click-and-collect.\n\n## Sources\n- meet-marlow-kickoff",
+   "archived": false,
+   "wiki": "delivery"
+  },
+  {
+   "key": "wiki-marlow-signed",
+   "kind": "wiki",
+   "title": "What is signed",
+   "parent": "wiki-marlow-root",
+   "properties": {
+    "Status": "Active",
+    "Confidence": "Confirmed"
+   },
+   "content": "One contract, signed on 12 March 2026, for the online shop: a fixed price of 5,400 EUR excluding VAT, and hosting at 45 EUR a month. The loyalty app is not signed.\n\n## Sources\n- src-marlow-contract\n- src-marlow-quote",
+   "archived": false,
+   "wiki": "delivery"
+  },
+  {
+   "key": "wiki-marlow-how",
+   "kind": "wiki",
+   "title": "How we work together",
+   "parent": "wiki-marlow-root",
+   "properties": {
+    "Status": "Active",
+    "Confidence": "Reported"
+   },
+   "content": "Ines Marlow decides; Otto Brandt is the day-to-day contact. A call every second Tuesday at 2 p.m. They want changes shown on a test site before anything goes live.\n\n## Sources\n- meet-marlow-kickoff",
+   "archived": false,
+   "wiki": "delivery"
+  },
+  {
+   "key": "wiki-marlow-billing",
+   "kind": "wiki",
+   "title": "Billing",
+   "parent": "wiki-marlow-root",
+   "properties": {
+    "Status": "Active",
+    "Confidence": "Confirmed"
+   },
+   "content": "Invoices for Marlow Bakery are sent by e-mail on the first working day of the month, payable at 30 days; hosting 45 EUR a month is invoiced with them. This holds for every Marlow project.\n\n## Sources\n- meet-marlow-kickoff\n- src-marlow-contract",
+   "archived": false,
+   "wiki": "delivery"
+  },
+  {
+   "key": "wiki-shop-root",
+   "kind": "wiki",
+   "title": "Marlow online shop",
+   "parent": "wiki-marlow-root",
+   "properties": {
+    "Status": "Active",
+    "Project": [
+     "proj-shop"
+    ]
+   },
+   "content": "Project documentation of the Marlow online shop: how it works, its scope, its deliveries.\n\n## Sources\nNone: this page lists the pages beneath it.",
+   "archived": false,
+   "wiki": "delivery"
+  },
+  {
+   "key": "wiki-shop-how",
+   "kind": "wiki",
+   "title": "How it works",
+   "parent": "wiki-shop-root",
+   "properties": {
+    "Status": "Active",
+    "Confidence": "Confirmed"
+   },
+   "content": "An order is paid at the counter on pick-up. The shop receives the list of orders by e-mail at 5 a.m. An order not collected by noon is released for sale.\n\n## Sources\n- meet-shop-0204",
+   "archived": false,
+   "wiki": "delivery"
+  },
+  {
+   "key": "wiki-shop-courier",
+   "kind": "wiki",
+   "title": "Courier pilot",
+   "parent": "wiki-shop-root",
+   "properties": {
+    "Status": "Active",
+    "Confidence": "Reported"
+   },
+   "content": "A pilot with a local courier is planned for summer 2026, for deliveries within the town.\n\n## Sources\n- meet-marlow-kickoff",
+   "archived": false,
+   "wiki": "delivery"
+  },
+  {
+   "key": "wiki-shop-scope",
+   "kind": "wiki",
+   "title": "Scope",
+   "parent": "wiki-shop-root",
+   "properties": {
+    "Status": "Active",
+    "Confidence": "Confirmed"
+   },
+   "content": "Customers order before 8 p.m. for the next morning and pick up their order in one of the three shops. No card payment online in the first version.\n\n## Sources\n- meet-shop-0204",
+   "archived": false,
+   "wiki": "delivery"
+  },
+  {
+   "key": "wiki-shop-deliveries",
+   "kind": "wiki",
+   "title": "Deliveries",
+   "parent": "wiki-shop-root",
+   "properties": {
+    "Status": "Active",
+    "Confidence": "Confirmed"
+   },
+   "content": "Version 1 was delivered on 18 May 2026 and accepted by Otto Brandt on 25 May 2026. Acceptance is a signed e-mail within 7 days; silence counts as acceptance.\n\n## Sources\n- meet-shop-0525",
+   "archived": false,
+   "wiki": "delivery"
+  },
+  {
+   "key": "wiki-loyalty-root",
+   "kind": "wiki",
+   "title": "Marlow loyalty app",
+   "parent": "wiki-marlow-root",
+   "properties": {
+    "Status": "Active",
+    "Project": [
+     "proj-loyalty"
+    ]
+   },
+   "content": "Project documentation of the Marlow loyalty app.\n\n## Sources\nNone: this page lists the pages beneath it.",
+   "archived": false,
+   "wiki": "delivery"
+  },
+  {
+   "key": "wiki-loyalty-notes",
+   "kind": "wiki",
+   "title": "Loyalty app notes",
+   "parent": "wiki-loyalty-root",
+   "properties": {
+    "Status": "Active",
+    "Confidence": "Reported"
+   },
+   "content": "A stamp card on the phone: ten purchases, one free loaf. Planned for 2027; nothing is signed.\n\n## Sources\n- meet-loyalty-0610",
+   "archived": false,
+   "wiki": "delivery"
+  },
+  {
+   "key": "wiki-tide-root",
+   "kind": "wiki",
+   "title": "Tidewater Clinic",
+   "parent": null,
+   "properties": {
+    "Status": "Active",
+    "Organization": [
+     "org-tidewater"
+    ]
+   },
+   "content": "Client documentation of Tidewater Clinic: its context, what is signed, billing, and its booking site.\n\n## Sources\nNone: this page lists the pages beneath it.",
+   "archived": false,
+   "wiki": "delivery"
+  },
+  {
+   "key": "wiki-tide-context",
+   "kind": "wiki",
+   "title": "Context",
+   "parent": "wiki-tide-root",
+   "properties": {
+    "Status": "Active",
+    "Confidence": "Reported"
+   },
+   "content": "Tidewater Clinic runs two sites and loses about one appointment in eight to no-shows. They want online booking with reminders.\n\n## Sources\n- meet-tide-kickoff",
+   "archived": false,
+   "wiki": "delivery"
+  },
+  {
+   "key": "wiki-tide-signed",
+   "kind": "wiki",
+   "title": "What is signed",
+   "parent": "wiki-tide-root",
+   "properties": {
+    "Status": "Active",
+    "Confidence": "Confirmed"
+   },
+   "content": "One contract, signed on 3 September 2026, for the booking site: 9 days at the day rate, invoiced at each delivery and payable at 45 days, and hosting at 45 EUR a month.\n\n## Sources\n- src-tide-contract",
+   "archived": false,
+   "wiki": "delivery"
+  },
+  {
+   "key": "wiki-tide-billing",
+   "kind": "wiki",
+   "title": "Billing",
+   "parent": "wiki-tide-root",
+   "properties": {
+    "Status": "Active",
+    "Confidence": "Confirmed"
+   },
+   "content": "Tidewater Clinic is invoiced at each delivery, payable at 45 days.\n\n## Sources\n- src-tide-contract",
+   "archived": false,
+   "wiki": "delivery"
+  },
+  {
+   "key": "wiki-booking-root",
+   "kind": "wiki",
+   "title": "Tidewater booking site",
+   "parent": "wiki-tide-root",
+   "properties": {
+    "Status": "Active",
+    "Project": [
+     "proj-booking"
+    ]
+   },
+   "content": "Project documentation of the Tidewater booking site.\n\n## Sources\nNone: this page lists the pages beneath it.",
+   "archived": false,
+   "wiki": "delivery"
+  },
+  {
+   "key": "wiki-booking-how",
+   "kind": "wiki",
+   "title": "How it works",
+   "parent": "wiki-booking-root",
+   "properties": {
+    "Status": "Active",
+    "Confidence": "Confirmed"
+   },
+   "content": "A reminder is sent by text message 48 hours before the appointment. A cancellation is free until 24 hours before.\n\n## Sources\n- meet-booking-0922",
+   "archived": false,
+   "wiki": "delivery",
+   "verification": "expired"
+  },
+  {
+   "key": "wiki-marina-root",
+   "kind": "wiki",
+   "title": "Tidewater Marina",
+   "parent": null,
+   "properties": {
+    "Status": "Active",
+    "Organization": [
+     "org-tidewater-marina"
+    ]
+   },
+   "content": "Client documentation of Tidewater Marina.\n\n## Sources\nNone: this page lists the pages beneath it.",
+   "archived": false,
+   "wiki": "delivery"
+  },
+  {
+   "key": "wiki-marina-signed",
+   "kind": "wiki",
+   "title": "What is signed",
+   "parent": "wiki-marina-root",
+   "properties": {
+    "Status": "Active",
+    "Confidence": "Confirmed"
+   },
+   "content": "One contract, signed on 14 January 2026: a mooring-availability page at a fixed price of 3,600 EUR excluding VAT.\n\n## Sources\n- src-marina-contract",
+   "archived": false,
+   "wiki": "delivery"
+  },
+  {
+   "key": "wiki-move-root",
+   "kind": "wiki",
+   "title": "Office move",
+   "parent": null,
+   "properties": {
+    "Status": "Active",
+    "Project": [
+     "proj-office-move"
+    ]
+   },
+   "content": "Documentation of the studio's office move (internal project).\n\n## Sources\nNone: this page lists the pages beneath it.",
+   "archived": false,
+   "wiki": "delivery"
+  },
+  {
+   "key": "wiki-move-lease",
+   "kind": "wiki",
+   "title": "Lease and fit-out",
+   "parent": "wiki-move-root",
+   "properties": {
+    "Status": "Active",
+    "Confidence": "Confirmed"
+   },
+   "content": "The studio's move to the quay building. Lease of nine years from 1 July 2025 at 2,150 EUR a month excluding charges, with a break at the end of year three. Moved in on 6 July 2026. The old office was handed back on 31 July 2026. Four snags are open: the meeting-room blind, due in January 2027, and three others. Maren Solberg, the studio manager, follows the snags. Rent is paid on the first working day of each month. Keys, badges and alarm codes are held by the studio manager. Visitors are received at the ground-floor desk. Charges are settled each quarter with the landlord's agent. The removal boxes were returned to the mover in July 2026. The network is managed by the studio's usual supplier. Cleaning is done twice a week by the building's contractor. The meeting room seats eight people. The kitchen was fitted in May 2026. The ground floor holds the reception and the meeting room. The upper floor holds the studio's desks. The alarm is armed by the last person to leave. Fire checks are done each year in September. The landlord's agent holds a copy of the keys. The insurance covers the contents up to 40,000 EUR. Parcels are received at the reception. The printer is on the upper floor. The studio's phone line was moved with the internet line. Visitors sign in at the reception. The coffee machine belongs to the studio. Meeting-room bookings go through the shared calendar. The bins are collected on Tuesdays and Fridays. The studio rents two parking spaces behind the building. The heating is individual and set by the studio manager. The windows were double-glazed by the landlord in 2024. The new address was sent to every client in June 2026. The old office's keys were returned to its landlord in August 2026. The movers worked over a weekend in early July. The cabling of the upper floor was done before the move. The studio's sign was fitted by the front door in August 2026. The first quarter of rent was paid in advance. The landlord inspects the premises once a year. Water and electricity are billed with the charges. The fit-out was done in two phases, the second in June 2026.\n\n## Sources\n- meet-move-01\n- src-move-handover",
+   "archived": false,
+   "wiki": "delivery"
+  },
+  {
+   "key": "wiki-proposal",
+   "kind": "wiki",
+   "title": "How we write a proposal",
+   "parent": null,
+   "properties": {
+    "Status": "Active",
+    "Confidence": "Confirmed"
+   },
+   "content": "1. A discovery call of 45 minutes, free.\n2. A written proposal within 5 working days, valid 30 days.\n3. One revision round is included; a second is billed at the day rate.\n\n## Sources\n- src-partners-2025-12",
+   "archived": false,
+   "wiki": "main"
+  },
+  {
+   "key": "wiki-kickoff",
+   "kind": "wiki",
+   "title": "How we run a kick-off",
+   "parent": null,
+   "properties": {
+    "Status": "Active",
+    "Confidence": "Reported"
+   },
+   "content": "Invite the client's contacts, agree the language of documents, note the rhythm.\n\n## Sources\n- meet-marlow-kickoff\n- meet-tide-kickoff",
+   "archived": false,
+   "wiki": "main"
+  },
+  {
+   "key": "wiki-pricing-old",
+   "kind": "wiki",
+   "title": "Pricing 2025",
+   "parent": null,
+   "properties": {
+    "Status": "Archived",
+    "Confidence": "Confirmed"
+   },
+   "content": "Day rate 640 EUR excluding VAT. Hosting may be discounted 10 % for two years.\n\n## Sources\n- tl-dayrate-old-640",
+   "archived": true,
+   "wiki": "main"
+  },
+  {
+   "key": "wiki-brain-where",
+   "kind": "wiki",
+   "title": "Where to file what",
+   "parent": null,
+   "properties": {
+    "Status": "Active"
+   },
+   "content": "Where to file what, in this order:\n1. Is it still true if the agent changes? If not, it goes to the agent's repository.\n2. Did something happen? A Timeline / Evidence row, with its detail and its source.\n3. Was it decided? Also a Decisions row, its Scope and its Evidence.\n4. A value or a belief that can change? A Facts & Beliefs row of its Kind.\n5. Where does the entity stand now? Its compiled truth, under 2,048 bytes.\n6. Lasting knowledge? A page of the right wiki.\n7. A lesson other agents need? An Agent Memory row, To validate.\n\n## Sources\nNone: this page lists the pages beneath it.",
+   "archived": false,
+   "wiki": "brain_manual"
+  },
+  {
+   "key": "wiki-brain-bootstrap",
+   "kind": "wiki",
+   "title": "Bootstrap index and schema",
+   "parent": null,
+   "properties": {
+    "Status": "Active"
+   },
+   "content": "Each base and its role: the hubs (Organizations, Projects, People, Concepts), the back office (Timeline / Evidence, Decisions, Facts & Beliefs, Meetings, Sources), Agent Memory and the Agents registry, Tasks. Their ids are on the settings page.\n\n## Sources\nNone: this page lists the pages beneath it.",
+   "archived": false,
+   "wiki": "brain_manual"
+  },
+  {
+   "key": "task-shop-pickup",
+   "kind": "Tasks",
+   "title": "Show the new pick-up screen to Otto Brandt on the test site",
+   "parent": null,
+   "properties": {
+    "Status": "In progress",
+    "Kind": "Work",
+    "Projects": [
+     "proj-shop"
+    ],
+    "Priority": "P1"
+   },
+   "content": "",
+   "archived": false
+  },
+  {
+   "key": "task-shop-invoice",
+   "kind": "Tasks",
+   "title": "Send Ines Marlow the January invoice",
+   "parent": null,
+   "properties": {
+    "Status": "Ready",
+    "Kind": "Message to send",
+    "Projects": [
+     "proj-shop"
+    ],
+    "Priority": "P2"
+   },
+   "content": "",
+   "archived": false
+  },
+  {
+   "key": "task-shop-done",
+   "kind": "Tasks",
+   "title": "Write the pick-up list page",
+   "parent": null,
+   "properties": {
+    "Status": "Done",
+    "Kind": "Work",
+    "Projects": [
+     "proj-shop"
+    ],
+    "Priority": "P1",
+    "Done on": "2026-05-18"
+   },
+   "content": "",
+   "archived": false
+  },
+  {
+   "key": "task-shop-dropped",
+   "kind": "Tasks",
+   "title": "Plan the courier pilot",
+   "parent": null,
+   "properties": {
+    "Status": "Dropped",
+    "Kind": "Work",
+    "Projects": [
+     "proj-shop"
+    ],
+    "Priority": "P3",
+    "Done on": "2026-04-15"
+   },
+   "content": "",
+   "archived": false
+  },
+  {
+   "key": "task-tide-reminders",
+   "kind": "Tasks",
+   "title": "Test the reminder texts for Tidewater",
+   "parent": null,
+   "properties": {
+    "Status": "In progress",
+    "Kind": "Work",
+    "Projects": [
+     "proj-booking"
+    ],
+    "Priority": "P1"
+   },
+   "content": "",
+   "archived": false
+  },
+  {
+   "key": "native-availability",
+   "kind": "native-memory",
+   "title": "Availability",
+   "parent": null,
+   "properties": {
+    "Type": "Work"
+   },
+   "content": "Away from 14 to 18 December 2026.",
+   "archived": false
+  },
+  {
+   "key": "native-tide-cancel",
+   "kind": "native-memory",
+   "title": "Tidewater booking: cancellation 24 hours, to check",
+   "parent": null,
+   "properties": {
+    "Type": "Notes"
+   },
+   "content": "Cancellation 24 hours, to check.",
+   "archived": false
+  }
+ ]
+}

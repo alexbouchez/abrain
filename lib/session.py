@@ -1,0 +1,1071 @@
+"""abrain: what the hooks know about a session, without calling Notion.
+
+The plugin's hooks (``hooks/``) import this module; ``/abrain:setup`` uses
+``agent_id_for`` so that the id it writes and the id the guard reads are computed the same way.
+Standard library only, Python 3.9 and later. No function here reads the network or Notion.
+
+What it holds
+-------------
+- **Where things are.** The binding folder (``binding_folder``): ``ABRAIN_BINDING_PATH`` if set,
+  else the plugin option ``binding_path`` that Claude Code exports to hooks as
+  ``CLAUDE_PLUGIN_OPTION_BINDING_PATH``, else ``~/.config/abrain``. The session state
+  (``state_root``): ``ABRAIN_STATE_DIR`` if set, else ``<temp>/abrain-<uid>``, one folder per
+  session id. Not ``${CLAUDE_PLUGIN_DATA}``, which Claude Code creates under ``~/.claude``.
+- **The bindings** (``load_bindings``): every ``<connection>.json`` file of the binding folder,
+  in the shape ``lib/checks.py`` documents, plus ``perimeter`` (the settings page's sentence for
+  the start-up text). An unreadable file is reported by connection name, never skipped.
+- **The agent** (``agent_of``): the repository's abrain lines (``Agent id abr-<8 hex>``, the
+  workspace's side) in any of the four instruction files Claude Code reads, when their id is the
+  one computed from the repository's origin address. A folder whose lines name
+  no agent, or that holds none (setup never ran there), has no agent: what it writes is its
+  person's. Lines naming another id give no scope. This machine's connection to the
+  lines' workspace is found from the bindings, never read from a committed name.
+- **The session's markers** (``set_marker``, ``markers``): ``schema`` while the session runs
+  ``abrain:build-workspace``, ``abrain:add-entity-type`` or ``abrain:module``. Set by a hook on the Skill tool and on a typed
+  command, never by a skill's own text; they last until the session ends.
+- **The rows the session has read** (``remember_read``, ``remember_write``, ``known_row``): one
+  file per page id, from ``notion-fetch`` and ``notion-query-data-sources`` results, from the
+  rows the session created, and merged with each successful update. A row the session created
+  keeps that mark through its later reads and updates (``created_rows``: the guard's one timeline
+  row per source and entity). The guard passes the entry
+  of the page an update targets to ``checks.check_tool_call`` as ``context["pages"]``. Every
+  guess makes the guard stricter, never looser: only a fetch may mark a row as no pack row,
+  or say whether it is in the trash; a query or a create whose source the binding does not
+  list keeps nothing; a partial read never replaces the row of another pack database.
+  The shapes read are those the hosted server returned on 02-12-2026:
+  a query names its source by ``data_source_url`` (rows), ``data_source_urls`` (SQL) or
+  ``view_url`` (view, ``view://<uuid>`` or ``...?v=<id>``); a view is placed by the view ids the
+  binding records. Values are stored in one form by their pack type (``checks.stored_properties``:
+  lists decoded, texts plain, date-times in UTC), whatever mode read them. An SQL query
+  whose columns may be renamed keeps nothing; a create or update that ran in the background
+  (``allow_async``) records no row and forgets what it wrote.
+- **The history pages** (``mark_history``): a page titled by the pack's history title (« History
+  — {entity} ({n}) »), met listed under an entity or a knowledge page, fetched, or created, is
+  kept as ``history``, never ``wiki``, with the ④ lines the session saw on it (``history_lines``):
+  counted in its fetch, in its creation and in each insert since; unknown (None) when it was only
+  listed, or after an insert that ran in the background. A child page's fetch names no parent (its
+  ancestor path is empty), so the title alone marks it: the stricter guess (the bound on an entity page).
+- **The pages seen only as a stub** (``remember_fetch_seen``, ``stub_of``): a page whose latest
+  notion-fetch the model saw as Claude Code's "saved to a file" stub, in either wording, or whose
+  whole result was longer than 50,000 characters (``notionread.stubbed``). Kept apart from the rows,
+  one file per page, and lifted by a later fetch the model saw whole. What the hook reads back from
+  the saved file still feeds the rows' cache; it never counts as the page read.
+
+One file per page and per marker, each replaced atomically: hooks of one event run in parallel,
+and a shared file rewritten by two of them loses entries.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import tempfile
+import time
+from pathlib import Path
+from typing import Any, Dict, Iterable, List, Optional, Tuple
+
+try:
+    from . import checks, notionread  # type: ignore
+except ImportError:  # loaded as a top-level module, lib/ on sys.path
+    import checks  # type: ignore
+    import notionread  # type: ignore
+
+SCHEMA_SKILLS = {"abrain:build-workspace", "abrain:add-entity-type", "abrain:module"}
+MANIFEST = Path(__file__).resolve().parent.parent / ".claude-plugin" / "plugin.json"
+
+_SAFE = re.compile(r"[^A-Za-z0-9_.-]")
+
+
+# ---------------------------------------------------------------------------------------------
+# Where things are
+
+def option_defaults(manifest: Path = MANIFEST) -> Dict[str, str]:
+    """The ``default`` of each plugin option, read from the manifest. A hook gets an option's
+    value as ``CLAUDE_PLUGIN_OPTION_<KEY>`` only once the person has set it: under
+    ``--plugin-dir``, with the options never set, no such variable reached the hooks
+    (observed on 02-12-2026)."""
+    try:
+        with open(str(manifest), "r", encoding="utf-8") as handle:
+            options = json.load(handle).get("userConfig") or {}
+    except (OSError, ValueError, AttributeError):
+        return {}
+    return {key: str(spec.get("default")) for key, spec in options.items()
+            if isinstance(spec, dict) and spec.get("default") not in (None, "")}
+
+
+def _option(key: str, env: Dict[str, str]) -> Optional[str]:
+    return env.get("CLAUDE_PLUGIN_OPTION_" + key.upper()) or option_defaults().get(key)
+
+
+def binding_folder(env: Optional[Dict[str, str]] = None) -> Path:
+    env = os.environ if env is None else env
+    raw = env.get("ABRAIN_BINDING_PATH") or _option("binding_path", env) or "~/.config/abrain"
+    return Path(os.path.expanduser(raw))
+
+
+def bound_connections(env: Optional[Dict[str, str]] = None) -> List[str]:
+    """The connections this machine knows: one per binding file of the binding folder, readable or
+    not, in name order. The plugin names no connection of its own: a
+    connection is whatever name the person gave their Notion server, and ``/abrain:connect``
+    binds each one the session holds."""
+    try:
+        bindings, errors = load_bindings(binding_folder(env))
+    except Exception:  # noqa: BLE001  (an unreadable folder knows no connection)
+        return []
+    return sorted(set(bindings) | set(errors))
+
+
+def state_root(env: Optional[Dict[str, str]] = None) -> Path:
+    env = os.environ if env is None else env
+    if env.get("ABRAIN_STATE_DIR"):
+        return Path(os.path.expanduser(env["ABRAIN_STATE_DIR"]))
+    try:
+        user = str(os.getuid())
+    except AttributeError:  # Windows
+        user = _SAFE.sub("_", os.environ.get("USERNAME", "user"))
+    return Path(tempfile.gettempdir()) / ("abrain-" + user)
+
+
+def session_dir(session_id: str, env: Optional[Dict[str, str]] = None) -> Path:
+    safe = _SAFE.sub("_", str(session_id or "no-session"))[:128] or "no-session"
+    return state_root(env) / "sessions" / safe
+
+
+def _write_json(path: Path, data: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    handle, tmp = tempfile.mkstemp(prefix=".tmp-", dir=str(path.parent))
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8") as out:
+            json.dump(data, out, ensure_ascii=False)
+        os.replace(tmp, str(path))
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def _read_json(path: Path) -> Optional[Any]:
+    try:
+        with open(str(path), "r", encoding="utf-8") as handle:
+            return json.load(handle)
+    except (OSError, ValueError):
+        return None
+
+
+# ---------------------------------------------------------------------------------------------
+# Bindings
+
+def load_bindings(folder: Optional[Path] = None) -> Tuple[Dict[str, dict], Dict[str, str]]:
+    """(bindings by connection name, unreadable binding files by connection name). A folder
+    that does not exist gives two empty maps: this machine is not bound."""
+    folder = Path(folder) if folder is not None else binding_folder()
+    bindings: Dict[str, dict] = {}
+    errors: Dict[str, str] = {}
+    if not folder.is_dir():
+        return bindings, errors
+    for path in sorted(folder.glob("*.json")):
+        name = path.stem
+        try:
+            data = checks.load_binding(path)
+        except (OSError, ValueError) as error:
+            errors[name] = "%s: %s" % (path.name, error)
+            continue
+        if not isinstance(data, dict):
+            errors[name] = "%s is not a JSON object" % path.name
+            continue
+        connection = str(data.get("connection") or name)
+        if connection != name:
+            errors[name] = "%s names the connection %r; the file of a connection is <connection>.json" % (path.name, connection)
+            continue
+        bindings[connection] = data
+    return bindings, errors
+
+
+# ---------------------------------------------------------------------------------------------
+# The agent: the repository's abrain lines, else its origin address
+
+_AGENT_LINE = re.compile(r"Agent id (abr-[0-9a-f]{8})\b")
+_CONNECTION_LINE = re.compile(r"\(connection ([^)\s]+)\)")  # the lines' older form: read, never written again
+_SIDE_LINE = re.compile(r"belongs to the (company|personal) workspace")
+BLOCK_START = "<!-- abrain setup v1 -->"  # the abrain lines' start marker (``workspace.MARK_START``), unchanged since format 1
+# The instruction files Claude Code reads at a repository's root (https://code.claude.com/docs/en/memory#when-claude-code-reads-agents-md),
+# in the order the hooks read them; ``workspace.instruction_file`` chooses among the same four.
+INSTRUCTION_FILES = ("CLAUDE.md", ".claude/CLAUDE.md", "AGENTS.md", "CLAUDE.local.md")
+
+
+def normalize_origin(url: str) -> Optional[str]:
+    """``host/organisation/name``, lower case, without ``.git``, from an origin address in any
+    of git's forms (``git@host:org/name.git``, ``ssh://git@host:22/org/name``,
+    ``https://user@host/org/name.git``)."""
+    text = (url or "").strip()
+    if not text:
+        return None
+    match = re.match(r"^[A-Za-z][A-Za-z0-9+.-]*://(?:[^@/]*@)?([^/:]+)(?::\d+)?/(.+)$", text)
+    if not match:
+        match = re.match(r"^(?:[^@/]+@)?([^/:]+):(?!//)(.+)$", text)  # scp-like: git@host:org/name
+    if not match:
+        return None
+    host, path = match.group(1), match.group(2)
+    path = path.strip("/")
+    if path.endswith(".git"):
+        path = path[:-4]
+    path = path.strip("/")
+    if not host or not path:
+        return None
+    return ("%s/%s" % (host, path)).lower()
+
+
+def agent_id_for(origin_url: str) -> Optional[str]:
+    """``abr-`` and the first 8 hex digits of the SHA-256 of the normalised origin."""
+    normal = normalize_origin(origin_url)
+    if not normal:
+        return None
+    return "abr-" + hashlib.sha256(normal.encode("utf-8")).hexdigest()[:8]
+
+
+def _git_dir(start: Path) -> Tuple[Optional[Path], Optional[Path]]:
+    """(work tree root, git directory holding config) for the repository containing start."""
+    current = start.resolve()
+    for folder in [current] + list(current.parents):
+        dot_git = folder / ".git"
+        if dot_git.is_dir():
+            return folder, dot_git
+        if dot_git.is_file():
+            try:
+                text = dot_git.read_text(encoding="utf-8").strip()
+            except OSError:
+                return folder, None
+            if text.startswith("gitdir:"):
+                git_dir = Path(text[len("gitdir:"):].strip())
+                if not git_dir.is_absolute():
+                    git_dir = (folder / git_dir).resolve()
+                common = git_dir / "commondir"
+                if common.is_file():
+                    try:
+                        rel = common.read_text(encoding="utf-8").strip()
+                        git_dir = (git_dir / rel).resolve()
+                    except OSError:
+                        pass
+                return folder, git_dir
+            return folder, None
+    return None, None
+
+
+def origin_url(git_dir: Optional[Path]) -> Optional[str]:
+    if git_dir is None:
+        return None
+    try:
+        text = (git_dir / "config").read_text(encoding="utf-8")
+    except OSError:
+        return None
+    section = None
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped[0] in "#;":
+            continue
+        if stripped.startswith("["):
+            match = re.match(r'^\[\s*remote\s+"([^"]*)"\s*\]', stripped)
+            section = match.group(1) if match else None
+            continue
+        if section == "origin":
+            key, _, value = stripped.partition("=")
+            if key.strip().lower() == "url":
+                return value.strip().strip('"')
+    return None
+
+
+UNREGISTERED_PREFIX = "copied-"
+
+
+def _instruction_texts(folders: List[Path]) -> List[Tuple[str, str]]:
+    """(file name, text) of each instruction file of these folders that holds abrain lines (its start marker, an agent id or the
+    side line), each file once even when a link makes two names of it. A file that cannot be read, a link that loops or points
+    nowhere, is passed over: the guard fails closed on any exception, so nothing here raises."""
+    found: List[Tuple[str, str]] = []
+    seen = set()
+    for folder in folders:
+        for name in INSTRUCTION_FILES:
+            path = folder / name
+            try:
+                real = os.path.realpath(str(path))
+                if real in seen or not os.path.isfile(real):
+                    continue
+                seen.add(real)
+                text = path.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError, RuntimeError, ValueError):
+                continue
+            if BLOCK_START in text or _AGENT_LINE.search(text) or _SIDE_LINE.search(text):
+                found.append((name, text))
+    return found
+
+
+def _connection_for(agent_id: Optional[str], side: Optional[str], older: Optional[str],
+                    bindings: Optional[Dict[str, dict]]) -> Optional[str]:
+    """This machine's connection to the workspace the lines name, first match wins: the binding whose agents hold the agent
+    id; the older lines' « (connection X) » when X is bound here; the only binding of the lines' side. With no bindings given, the
+    older lines' connection as they name it (what the hooks read before format 2)."""
+    if bindings is None:
+        return older
+    if agent_id:
+        holding = sorted(n for n, b in bindings.items() if agent_id in ((b or {}).get("agents") or {}))
+        if len(holding) == 1:
+            return holding[0]
+    if older and older in bindings:
+        return older
+    if side:
+        same = sorted(n for n, b in bindings.items() if str((b or {}).get("pack") or "") == side)
+        if len(same) == 1:
+            return same[0]
+    return None
+
+
+def agent_of(project_dir: Optional[str], bindings: Optional[Dict[str, dict]] = None) -> Dict[str, Any]:
+    """{"agent_id", "connection", "source", "mismatch", "origin_id", "side", "lines"} for the repository of project_dir.
+
+    A folder is an agent only when its abrain lines name the id computed from its origin address: a folder
+    whose lines name no agent id, or that has no lines (setup never ran there), has no agent, and what it writes is its person's.
+    When the lines name another id (a fork, a copied instruction file), they give no scope: the agent is the origin's own id,
+    and ``mismatch`` names the lines' id; with no origin, the id is the lines' one prefixed ``copied-``, which no registry row
+    holds, so the agent is unregistered and writes at the private level only. ``origin_id`` is the id the origin gives, set up or not. ``side`` is the workspace the lines name (company or
+    personal), ``lines`` the file that holds them. ``connection`` is this machine's connection to that workspace, found from
+    ``bindings`` (``_connection_for``), never committed. The four instruction files Claude Code reads are read."""
+    result: Dict[str, Any] = {"agent_id": None, "connection": None, "source": None, "mismatch": None,
+                              "origin_id": None, "side": None, "lines": None}
+    if not project_dir:
+        return result
+    try:
+        start = Path(project_dir)
+        if not start.exists():
+            return result
+        root, git_dir = _git_dir(start)
+    except (OSError, RuntimeError, ValueError):
+        return result
+    computed = agent_id_for(origin_url(git_dir) or "")
+    result["origin_id"] = computed
+    folders: List[Path] = []
+    for folder in (start, root):
+        if folder is not None and folder not in folders:
+            folders.append(folder)
+    texts = _instruction_texts(folders)
+    named = [(name, text, _AGENT_LINE.search(text).group(1)) for name, text in texts if _AGENT_LINE.search(text)]
+    own = next(((n, t) for n, t, ident in named if computed and ident == computed), None)
+    chosen = own or (named[0][:2] if named else (texts[0] if texts else None))
+    if chosen is None:
+        return result
+    name, text = chosen
+    side = _SIDE_LINE.search(text)
+    older = _CONNECTION_LINE.search(text)
+    result.update(side=side.group(1) if side else None, lines=name)
+    if own:
+        result.update(agent_id=computed, source="abrain lines in %s" % name)
+    elif named:
+        ident = named[0][2]
+        result.update(mismatch=ident)
+        if computed:
+            result.update(agent_id=computed, source="origin address (the abrain lines in %s name another id)" % name)
+        else:
+            result.update(agent_id=UNREGISTERED_PREFIX + ident, source="abrain lines in %s, in a folder with no origin address" % name)
+    else:
+        result.update(source="abrain lines in %s, which name no agent id" % name)
+    result["connection"] = _connection_for(result["agent_id"], result["side"], older.group(1) if older else None, bindings)
+    return result
+
+
+# ---------------------------------------------------------------------------------------------
+# Markers
+
+def set_marker(session_id: str, marker: str, how: str, env: Optional[Dict[str, str]] = None) -> None:
+    _write_json(session_dir(session_id, env) / "markers" / (marker + ".json"),
+                {"marker": marker, "set_by": how, "at": time.strftime("%Y-%m-%dT%H:%M:%S%z")})
+
+
+def markers(session_id: str, env: Optional[Dict[str, str]] = None) -> List[str]:
+    """The markers set in this session. A file that does not read back as the record
+    ``set_marker`` writes counts for nothing, so the guard refuses what it would have opened."""
+    folder = session_dir(session_id, env) / "markers"
+    if not folder.is_dir():
+        return []
+    found = []
+    for path in folder.glob("*.json"):
+        record = _read_json(path)
+        if isinstance(record, dict) and record.get("marker") == path.stem:
+            found.append(path.stem)
+    return sorted(found)
+
+
+def marker_for_skill(name: Optional[str]) -> Optional[str]:
+    if not name:
+        return None
+    name = str(name).strip().lstrip("/")
+    if name in SCHEMA_SKILLS:
+        return checks.SCHEMA_MARKER
+    return None
+
+
+# ---------------------------------------------------------------------------------------------
+# Rows read: parsing what the Notion tools returned
+
+def _decoded(value: Any, depth: int = 0) -> Iterable[Any]:
+    """Every object and string in value, JSON-looking strings decoded once more."""
+    if depth > 6:
+        return
+    yield value
+    if isinstance(value, str):
+        text = value.strip()
+        if text[:1] in "{[" and text[-1:] in "}]":
+            try:
+                parsed = json.loads(text)
+            except ValueError:
+                return
+            for item in _decoded(parsed, depth + 1):
+                yield item
+    elif isinstance(value, dict):
+        for item in value.values():
+            for sub in _decoded(item, depth + 1):
+                yield sub
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            for sub in _decoded(item, depth + 1):
+                yield sub
+
+
+_PAGE_TAG = re.compile(r'<page\s+url="([^"]+)"')
+_PARENT_DS = re.compile(r'<parent-data-source\s+url="([^"]+)"')
+# Every address of the ancestor path (a row's database or data source, a page above it): a row of a Notion wiki names its wiki as
+# ``<parent-database url=...>``, the wiki page's own id, where a row of a plain database names a ``<parent-data-source>``.
+_ANCESTOR = re.compile(r'<(?:parent|ancestor-\d+)-(?:database|data-source|page)\s+url="([^"]+)"')
+_PROPERTIES = re.compile(r"<properties>\s*(\{.*?\})\s*</properties>", re.DOTALL)
+
+
+def parse_fetch(tool_response: Any) -> List[Tuple[str, dict]]:
+    """[(page id, {"data_source_id", "properties", "complete": True, "deleted", "children",
+    "child_titles", "history_lines"})] for a fetched page: the ``<page url>`` tag, the parent data
+    source of its ``<ancestor-path>`` and its ``<properties>`` JSON, all read before its
+    ``<content>``. ``deleted`` is the tag's own ``deleted`` attribute: ``<page url="..." deleted>``
+    is a page in the trash (02-12-2026). ``children`` are the pages its content lists, with their
+    titles in ``child_titles`` (``<page url="...">title</page>``); ``history_lines`` the lines its
+    content holds toward a history page's cap (``checks.history_page_lines``: every paragraph that is
+    not blank, so that the count never runs low)."""
+    for item in _decoded(tool_response):
+        if not isinstance(item, str) or "<properties>" not in item:
+            continue
+        head = item.split("<content>", 1)[0]
+        page = _PAGE_TAG.search(head)
+        props = _PROPERTIES.search(head)
+        if not page or not props:
+            continue
+        page_id = checks.normalize_id(page.group(1))
+        try:
+            properties = json.loads(props.group(1))
+        except ValueError:
+            continue
+        if not page_id or not isinstance(properties, dict):
+            continue
+        ancestors = head.split("<ancestor-path>", 1)[1].split("</ancestor-path>", 1)[0] if "<ancestor-path>" in head else ""
+        parent = _PARENT_DS.search(ancestors)
+        properties.pop("url", None)
+        tag = notionread.page_tag(head) or {}
+        body = item.split("<content>", 1)[1] if "<content>" in item else ""
+        children = [c for c in (checks.normalize_id(m) for m in _CHILD_PAGE.findall(body)) if c and c != page_id]
+        titles = {}
+        for url, title in _CHILD_TITLED.findall(body):
+            child = checks.normalize_id(url)
+            if child and child != page_id:
+                titles.setdefault(child, checks.plain_text(title.strip()))
+        return [(page_id, {"data_source_id": checks.normalize_id(parent.group(1)) if parent else None,
+                           "ancestor_ids": [i for i in (checks.normalize_id(u) for u in _ANCESTOR.findall(ancestors)) if i and i != page_id],
+                           "properties": properties, "complete": True, "deleted": bool(tag.get("deleted")),
+                           "children": children, "child_titles": titles,
+                           "history_lines": checks.history_page_lines(body.split("</content>", 1)[0]),
+                           "body": body.split("</content>", 1)[0]})]
+    return []
+
+
+def _query_data(tool_input: dict) -> dict:
+    data = tool_input.get("data") if isinstance(tool_input.get("data"), dict) else tool_input
+    return data if isinstance(data, dict) else {}
+
+
+def _query_source(tool_input: dict) -> Tuple[Optional[str], Optional[str]]:
+    """(data source id, database or view id) a query reads, when it reads one. A view mode query
+    names its view by ``view://<uuid>`` (the only address a fetch gives a view, 02-12-2026),
+    which gives the view's id; or by ``https://www.notion.so/<database>?v=<view>`` (accepted
+    too, same rows), which gives the database's id."""
+    data = _query_data(tool_input or {})
+    if data.get("data_source_url"):
+        return checks.normalize_id(str(data["data_source_url"])), None
+    urls = data.get("data_source_urls") or []
+    if isinstance(urls, list) and len(urls) == 1:
+        return checks.normalize_id(str(urls[0])), None
+    if data.get("view_url"):
+        view = str(data["view_url"]).strip()
+        if view.lower().startswith("view://"):
+            return None, checks.normalize_id(view)
+        return None, checks.normalize_id(view.split("?", 1)[0])
+    return None, None
+
+
+_SQL_COLUMN = re.compile(r'^\s*(?:\*|"[^"]+"|\[[^\]]+\]|`[^`]+`|[A-Za-z_][A-Za-z0-9_]*)\s*$')
+
+
+def sql_keeps_columns(query: Any) -> bool:
+    """Whether an SQL query's rows show each column under its own name: one ``SELECT`` whose
+    columns are ``*`` or bare column names, with no alias, join, union, sub-query or ``WITH``.
+    An alias can put any value under a property's name (``SELECT 'None' AS "Sensitive"``), so
+    the rows of any other query are not kept: the guard then asks for a fetch."""
+    text = str(query or "")
+    if not text.strip() or re.search(r"\b(?:AS|JOIN|UNION|WITH|INTERSECT|EXCEPT)\b", text, re.IGNORECASE):
+        return False
+    if len(re.findall(r"\bSELECT\b", text, re.IGNORECASE)) != 1:
+        return False
+    match = re.match(r"^\s*SELECT\s+(?:DISTINCT\s+)?(.*?)\s+FROM\s", text, re.IGNORECASE | re.DOTALL)
+    if not match:
+        return False
+    columns, depth, current, quote = [], 0, "", None
+    for char in match.group(1):
+        if quote:
+            current += char
+            if char == quote:
+                quote = None
+            continue
+        if char in "\"'`[":
+            quote = "]" if char == "[" else char
+            current += char
+        elif char == "(":
+            return False
+        elif char == "," and depth == 0:
+            columns.append(current)
+            current = ""
+        else:
+            current += char
+    columns.append(current)
+    return all(_SQL_COLUMN.match(c) for c in columns)
+
+
+_ROW_ID_KEYS = ("url", "page_url", "id", "page_id")
+_ROW_META_KEYS = set(_ROW_ID_KEYS) | {"createdTime", "lastEditedTime", "object", "parent"}
+
+
+def parse_query(tool_input: dict, tool_response: Any) -> Tuple[Optional[str], Optional[str], List[Tuple[str, dict]]]:
+    """(data source id, database or view id, [(page id, {"properties", "complete": False})]) for
+    the rows of a one-source query: each object holding a page address and at least one other
+    column. An SQL query whose columns may be renamed (``sql_keeps_columns``) gives no row."""
+    ds, db_id = _query_source(tool_input or {})
+    data = _query_data(tool_input or {})
+    if data.get("query") is not None and not sql_keeps_columns(data.get("query")):
+        return ds, db_id, []
+    rows: List[Tuple[str, dict]] = []
+    seen = set()
+    for item in _decoded(tool_response):
+        if not isinstance(item, dict):
+            continue
+        page_id = None
+        for key in _ROW_ID_KEYS:
+            if isinstance(item.get(key), str):
+                page_id = checks.normalize_id(item[key])
+                if page_id:
+                    break
+        if not page_id or page_id in seen:
+            continue
+        props = item.get("properties") if isinstance(item.get("properties"), dict) else {
+            k: v for k, v in item.items() if k not in _ROW_META_KEYS}
+        if not props:
+            continue
+        seen.add(page_id)
+        rows.append((page_id, {"properties": props, "complete": False}))
+    return ds, db_id, rows
+
+
+def created_ids(tool_input: dict, tool_response: Any) -> List[str]:
+    """The ids of the pages a create returned, one per page sent, in the order sent; none when
+    the create ran in the background (``notionread.is_async_task``), whose result names a task,
+    never a page. Observed (03-12-2026): ``{"pages": [{"id", "url", "properties"}]}``, one entry
+    per page in the order sent, read by position (``notionread.created_pages``); an entry with no
+    readable id gives none at all, since the pages could no longer be matched one to one. A
+    result of another shape is read leniently: every id it holds that the input did not, in
+    order, which the caller keeps only when there are exactly as many as pages sent."""
+    if notionread.is_async_task(tool_input, tool_response):
+        return []
+    listed = notionread.created_pages(tool_response)
+    if listed is not None:
+        return [] if any(i is None for i in listed) else [i for i in listed if i]
+    given = checks._ids_in(tool_input)
+    found: List[str] = []
+    for item in _decoded(tool_response):
+        if isinstance(item, str):
+            for match in checks._UUID.finditer(item):
+                ident = match.group(1).replace("-", "").lower()
+                if ident not in given and ident not in found:
+                    found.append(ident)
+    return found
+
+
+# ---------------------------------------------------------------------------------------------
+# Rows read: the per-session cache
+
+def _classify(binding: Optional[dict], data_source_id: Optional[str], database_id: Optional[str] = None) -> Tuple[Optional[str], bool]:
+    """(database name, pack row?) for a data source, database or view id of a connection's
+    binding. A view counts only when the binding lists it among a pack database's own views."""
+    if binding is None:
+        return None, False
+    for ident in (data_source_id, database_id):
+        if not ident:
+            continue
+        name, kind = checks._target_in_binding(binding, ident)
+        if kind == "database":
+            return name, True
+    view_of = checks._view_in_binding(binding, database_id)
+    if view_of:
+        return view_of, True
+    return None, False
+
+
+def _page_file(session_id: str, page_id: str, env: Optional[Dict[str, str]] = None) -> Path:
+    return session_dir(session_id, env) / "pages" / (page_id + ".json")
+
+
+def _pack_database(packs: Optional[Dict[str, dict]], binding: Optional[dict], database: Optional[str]) -> Optional[dict]:
+    if not packs or not binding or not database:
+        return None
+    try:
+        resolved = checks.resolve_pack(packs[binding.get("pack")], binding.get("modules"), packs)
+    except (KeyError, checks.PackError):
+        return None
+    return resolved["databases"].get(database)
+
+
+def _title_of(packs: Optional[Dict[str, dict]], binding: Optional[dict], database: Optional[str]) -> Optional[str]:
+    db = _pack_database(packs, binding, database)
+    return db["title"] if db else None
+
+
+def _kinds_of(packs: Optional[Dict[str, dict]], binding: Optional[dict], database: Optional[str]) -> Dict[str, str]:
+    """Each property's type in the pack database, for ``checks.stored_properties``."""
+    db = _pack_database(packs, binding, database)
+    return {name: spec.get("type") for name, spec in (db or {}).get("properties", {}).items()}
+
+
+def _store(session_id: str, connection: str, page_id: str, database: Optional[str], pack_row: bool,
+           properties: dict, complete: bool, source: str, env: Optional[Dict[str, str]] = None,
+           title: Optional[str] = None, deleted: Optional[bool] = None,
+           kinds: Optional[Dict[str, str]] = None, compiled_truth: Optional[str] = None) -> Optional[dict]:
+    """Keep what a call showed of a row. Only a full read (a fetch) may say a row is no pack
+    row, or whether it is in the trash (``deleted``); a partial read keeps the trash state the
+    last fetch saw, and never replaces the row of another pack database: a guess about the row
+    must make the guard stricter, never looser. Values are stored in one form
+    (``checks.stored_properties``), so a read in another mode does not seem to change them."""
+    if not pack_row and not complete:
+        return None
+    props = checks.stored_properties(checks._normalize_properties(properties, title), title, kinds)
+    path = _page_file(session_id, page_id, env)
+    old = _read_json(path) or {}
+    same_row = old.get("connection") == connection
+    trashed = bool(deleted) if complete else bool(same_row and old.get("deleted"))
+    if not complete and same_row and old.get("pack_row") and old.get("database") != database:
+        return None
+    if not complete and same_row and old.get("pack_row") and old.get("database") == database:
+        merged = dict(old.get("properties") or {})
+        merged.update(props)
+        props = merged
+        complete = bool(old.get("complete"))
+    entry = {"connection": connection, "database": database, "pack_row": pack_row,
+             "properties": props, "complete": complete, "source": source, "deleted": trashed,
+             "at": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
+    if same_row and old.get("wiki"):
+        entry["wiki"] = True
+    if source == "create" or (same_row and old.get("created")):
+        entry["created"] = True  # written by this session: kept through its later reads and updates
+    if same_row and old.get("history"):
+        entry.update(history=True, history_lines=old.get("history_lines"))
+    # An entity page's compiled truth as its fetch read it, so that an edit inside the section is
+    # measured against the cap; a partial read keeps what the last fetch saw.
+    if compiled_truth is not None:
+        entry["compiled_truth"] = compiled_truth
+    elif same_row and not complete and isinstance(old.get("compiled_truth"), str):
+        entry["compiled_truth"] = old["compiled_truth"]
+    _write_json(path, entry)
+    return entry
+
+
+_CHILD_PAGE = re.compile(r'<page\s+url="([^"]+)"')
+_CHILD_TITLED = re.compile(r'<page\s+url="([^"]+)"[^>]*>([^<]*)</page>')
+
+
+def _resolved_of(packs: Optional[Dict[str, dict]], binding: Optional[dict]) -> Optional[dict]:
+    if not packs or not binding:
+        return None
+    try:
+        return checks.resolve_pack(packs[binding.get("pack")], binding.get("modules"), packs)
+    except (KeyError, checks.PackError):
+        return None
+
+
+def _history_title(resolved: Optional[dict], title: Any) -> bool:
+    return bool(resolved) and checks.is_history_title(title, resolved)
+
+
+def mark_history(session_id: str, connection: str, page_id: Any, lines: Optional[int] = None,
+                 env: Optional[Dict[str, str]] = None) -> None:
+    """Remember a page as an entity's history page (never ``wiki``), with the ④ lines it holds when
+    they were read (``lines``); ``None`` keeps the count already known, if any."""
+    ident = checks.normalize_id(str(page_id or ""))
+    if not ident:
+        return
+    path = _page_file(session_id, ident, env)
+    old = _read_json(path)
+    if isinstance(old, dict) and old.get("connection") == connection:
+        if old.get("pack_row"):
+            return  # a row of a pack database is no history page
+        old.pop("wiki", None)
+        old["history"] = True
+        old["history_lines"] = lines if lines is not None else old.get("history_lines")
+        _write_json(path, old)
+        return
+    _write_json(path, {"connection": connection, "database": None, "pack_row": False, "properties": {}, "complete": False,
+                       "source": "listed under an entity", "deleted": False, "history": True, "history_lines": lines,
+                       "at": time.strftime("%Y-%m-%dT%H:%M:%S%z")})
+
+
+def mark_wiki(session_id: str, connection: str, page_id: Any, env: Optional[Dict[str, str]] = None) -> None:
+    """Remember a page as part of a knowledge tree or of the company wiki (the cache key keeps
+    the name ``wiki``): one the session saw listed under the wiki root, an entity's row or another
+    such page, or made there itself. The guard then holds a page created under it, and an edit of
+    it, to the sources section."""
+    ident = checks.normalize_id(str(page_id or ""))
+    if not ident:
+        return
+    path = _page_file(session_id, ident, env)
+    old = _read_json(path)
+    if isinstance(old, dict) and old.get("connection") == connection:
+        if old.get("pack_row") or old.get("history"):
+            return  # a row of a pack database is no wiki page, nor a history page ever one
+        old["wiki"] = True
+        _write_json(path, old)
+        return
+    _write_json(path, {"connection": connection, "database": None, "pack_row": False, "properties": {}, "complete": False,
+                       "source": "listed under a wiki page", "deleted": False, "wiki": True,
+                       "at": time.strftime("%Y-%m-%dT%H:%M:%S%z")})
+
+
+def is_wiki_parent(session_id: str, connection: str, binding: dict, packs: Optional[Dict[str, dict]], page_id: Any = None,
+                   data_source_id: Any = None, env: Optional[Dict[str, str]] = None) -> bool:
+    """Whether pages nested under this parent are knowledge or company wiki pages: the wiki root
+    (its page, or its data source when it is a Notion wiki), the row of an entity database (a
+    entity, whose knowledge tree hangs there), or a page already known as one of them."""
+    wiki = (binding.get("pages") or {}).get("wiki") or {}
+    source = checks.normalize_id(str(data_source_id or ""))
+    if source:  # the company wiki's data source, or a v3 wiki the binding records
+        return source == checks.normalize_id(str(wiki.get("data_source_id") or "")) or bool(checks.recorded_wiki(binding, source))
+    ident = checks.normalize_id(str(page_id or ""))
+    if not ident:
+        return False
+    if ident == checks.normalize_id(str(wiki.get("page_id") or "")) or checks.recorded_wiki(binding, ident):
+        return True
+    entry = _read_json(_page_file(session_id, ident, env))
+    if not isinstance(entry, dict) or entry.get("connection") != connection:
+        return False
+    if entry.get("wiki"):
+        return True
+    db = _pack_database(packs, binding, entry.get("database")) if entry.get("pack_row") else None
+    return bool(db and db["kind"] == "entity")
+
+
+def remember_read(session_id: str, connection: str, tool: str, tool_input: dict, tool_response: Any,
+                  bindings: Dict[str, dict], packs: Optional[Dict[str, dict]] = None,
+                  env: Optional[Dict[str, str]] = None) -> List[str]:
+    """Cache what a successful read or create of a bound connection showed; the page ids kept."""
+    binding = bindings.get(connection)
+    if binding is None:
+        return []
+    kept: List[str] = []
+    resolved = _resolved_of(packs, binding)
+    if tool == "notion-fetch":
+        for page_id, found in parse_fetch(tool_response):
+            database, pack_row = _classify(binding, found["data_source_id"])
+            db = _pack_database(packs, binding, database) if pack_row else None
+            compiled = checks.compiled_truth_text(found.get("body"), resolved) if db and db["kind"] == "entity" else None
+            if _store(session_id, connection, page_id, database, pack_row, found["properties"], True, "fetch", env,
+                      _title_of(packs, binding, database), deleted=found.get("deleted"), kinds=_kinds_of(packs, binding, database),
+                      compiled_truth=compiled):
+                kept.append(page_id)
+            if not pack_row and _history_title(resolved, (found.get("properties") or {}).get("title")):
+                mark_history(session_id, connection, page_id, found.get("history_lines"), env)  # its lines, as this fetch showed them
+            elif (is_wiki_parent(session_id, connection, binding, packs, data_source_id=found["data_source_id"], env=env)
+                  or any(is_wiki_parent(session_id, connection, binding, packs, data_source_id=above, env=env)
+                         or is_wiki_parent(session_id, connection, binding, packs, page_id=above, env=env)
+                         for above in found.get("ancestor_ids") or [])):
+                mark_wiki(session_id, connection, page_id, env)  # a page of a root that is a Notion wiki, or under a page of one
+            if is_wiki_parent(session_id, connection, binding, packs, page_id=page_id, env=env):
+                titles = found.get("child_titles") or {}
+                for child in found.get("children") or []:  # the pages its index lists: history pages by their title, else wiki pages
+                    if _history_title(resolved, titles.get(child)):
+                        mark_history(session_id, connection, child, None, env)
+                    else:
+                        mark_wiki(session_id, connection, child, env)
+    elif tool == "notion-query-data-sources":
+        # Only a query of one pack database's data source, or of a view the binding lists among
+        # that database's own views, is kept: another view or source says nothing certain about
+        # the rows it returns.
+        ds, db_id, rows = parse_query(tool_input, tool_response)
+        database, pack_row = _classify(binding, ds, db_id)
+        if not pack_row:
+            return []
+        title, kinds = _title_of(packs, binding, database), _kinds_of(packs, binding, database)
+        for page_id, found in rows:
+            if _store(session_id, connection, page_id, database, True, found["properties"], False, "query", env, title, kinds=kinds):
+                kept.append(page_id)
+    elif tool == "notion-create-pages":
+        pages = [p for p in (tool_input.get("pages") or []) if isinstance(p, dict)]
+        ids = created_ids(tool_input, tool_response)
+        if not pages or len(ids) != len(pages):
+            return []
+        parent = tool_input.get("parent") if isinstance(tool_input.get("parent"), dict) else {}
+        raw = parent.get("data_source_id") or parent.get("database_id")
+        if is_wiki_parent(session_id, connection, binding, packs, page_id=parent.get("page_id"), data_source_id=raw, env=env):
+            for page_id, page in zip(ids, pages):  # a page the session made in a wiki: its own children and edits are held to the sources
+                title = checks._page_title(checks._normalize_properties(page.get("properties")))
+                if _history_title(resolved, title):  # a history page it opened: the lines it was made with
+                    mark_history(session_id, connection, page_id, checks.history_line_count(page.get("content")), env)
+                else:
+                    mark_wiki(session_id, connection, page_id, env)
+            return ids
+        database, pack_row = _classify(binding, checks.normalize_id(str(raw)) if raw else None)
+        if not pack_row:
+            return []
+        title, kinds = _title_of(packs, binding, database), _kinds_of(packs, binding, database)
+        for page_id, page in zip(ids, pages):
+            if _store(session_id, connection, page_id, database, True, page.get("properties") or {}, False,
+                      "create", env, title, kinds=kinds):
+                kept.append(page_id)
+    return kept
+
+
+def remember_write(session_id: str, connection: str, tool_input: dict, packs: Optional[Dict[str, dict]] = None,
+                   bindings: Optional[Dict[str, dict]] = None, env: Optional[Dict[str, str]] = None,
+                   tool_response: Any = None) -> bool:
+    """Merge a successful property update into the cached row, so the next update is judged on
+    the row as it now is. A row not cached stays unknown. An update that ran in the background
+    (``notionread.is_async_task``: it may still fail) is not merged: the properties it wrote
+    become unknown, and the row partial, so the next update that depends on them asks for a
+    fetch."""
+    if tool_input.get("command") == "insert_content":
+        return _count_insert(session_id, connection, tool_input, env, tool_response)
+    if tool_input.get("command") == "update_content":
+        return _compiled_after_edit(session_id, connection, tool_input, packs, bindings, env, tool_response)
+    if tool_input.get("command") != "update_properties" or not isinstance(tool_input.get("properties"), dict):
+        return False
+    page_id = checks.normalize_id(str(tool_input.get("page_id") or ""))
+    if not page_id:
+        return False
+    path = _page_file(session_id, page_id, env)
+    old = _read_json(path)
+    if not old or old.get("connection") != connection:
+        return False
+    title = _title_of(packs, (bindings or {}).get(connection), old.get("database"))
+    kinds = _kinds_of(packs, (bindings or {}).get(connection), old.get("database"))
+    written = checks._normalize_properties(tool_input["properties"], title)
+    props = dict(old.get("properties") or {})
+    if notionread.is_async_task(tool_input, tool_response):
+        for name in written:
+            props.pop(name, None)
+        old.update(properties=props, complete=False, source="update in the background", at=time.strftime("%Y-%m-%dT%H:%M:%S%z"))
+        _write_json(path, old)
+        return False
+    props.update(checks.stored_properties(written, title, kinds))
+    old.update(properties=props, source="update", at=time.strftime("%Y-%m-%dT%H:%M:%S%z"))
+    _write_json(path, old)
+    return True
+
+
+def _compiled_after_edit(session_id: str, connection: str, tool_input: dict, packs: Optional[Dict[str, dict]],
+                         bindings: Optional[Dict[str, dict]], env: Optional[Dict[str, str]], tool_response: Any) -> bool:
+    """A successful update_content on an entity page carries its edit into the cached compiled truth, so the next edit is
+    measured on the section as it now is; one that ran in the background drops it until the page is fetched again."""
+    page_id = checks.normalize_id(str(tool_input.get("page_id") or ""))
+    path = _page_file(session_id, page_id, env) if page_id else None
+    old = _read_json(path) if path else None
+    if not isinstance(old, dict) or old.get("connection") != connection or not isinstance(old.get("compiled_truth"), str):
+        return False
+    if notionread.is_async_task(tool_input, tool_response):
+        old.pop("compiled_truth", None)
+    else:
+        after = checks.apply_to_compiled_truth(old["compiled_truth"], tool_input, _resolved_of(packs, (bindings or {}).get(connection)))
+        if after is None:
+            return False
+        old["compiled_truth"] = after
+    old.update(source="update", at=time.strftime("%Y-%m-%dT%H:%M:%S%z"))
+    _write_json(path, old)
+    return True
+
+
+def created_rows(session_id: str, connection: str, env: Optional[Dict[str, str]] = None) -> List[dict]:
+    """The pack rows this session created through that connection, as the guard reads them (``context["created_rows"]``):
+    {"page_id", "database", "properties"}. A create that ran in the background recorded none (``created_ids``)."""
+    folder = session_dir(session_id, env) / "pages"
+    found = []
+    for path in sorted(folder.glob("*.json")) if folder.is_dir() else []:
+        entry = _read_json(path)
+        if isinstance(entry, dict) and entry.get("connection") == connection and entry.get("created") and entry.get("pack_row"):
+            found.append({"page_id": path.stem, "database": entry.get("database"), "properties": entry.get("properties") or {}})
+    return found
+
+
+def chat_sources(session_id: str, connection: str, env: Optional[Dict[str, str]] = None) -> List[str]:
+    """The Sources rows this session read or wrote whose Channel is Chat (``checks.CHAT_SOURCE``): the conversation's own rows,
+    which the guard's one timeline row per source does not hold."""
+    spec = checks.CHAT_SOURCE
+    folder = session_dir(session_id, env) / "pages"
+    found = []
+    for path in sorted(folder.glob("*.json")) if folder.is_dir() else []:
+        entry = _read_json(path)
+        if (isinstance(entry, dict) and entry.get("connection") == connection and entry.get("database") == spec["database"]
+                and checks._first((entry.get("properties") or {}).get(spec["property"])) == spec["value"]):
+            found.append(path.stem)
+    return found
+
+
+def superseding_rows(session_id: str, connection: str, page_id: Any, database: Optional[str],
+                     env: Optional[Dict[str, str]] = None) -> List[str]:
+    """The rows of that database this session read or wrote whose pair relation (``checks.pair_relation``: Supersedes) names
+    the page: its successors, which let the guard take Status Superseded."""
+    relation = checks.pair_relation(database)
+    target = checks.normalize_id(str(page_id or ""))
+    folder = session_dir(session_id, env) / "pages"
+    if not relation or not target or not folder.is_dir():
+        return []
+    found = []
+    for path in sorted(folder.glob("*.json")):
+        entry = _read_json(path)
+        if not isinstance(entry, dict) or entry.get("connection") != connection or entry.get("database") != database:
+            continue
+        if target in checks._refs((entry.get("properties") or {}).get(relation)):
+            found.append(path.stem)
+    return found
+
+
+def _count_insert(session_id: str, connection: str, tool_input: dict, env: Optional[Dict[str, str]],
+                  tool_response: Any) -> bool:
+    """A successful insert on a history page adds its ④ lines to the count; one that ran in the
+    background (it may still fail) makes the count unknown until the page is fetched again."""
+    page_id = checks.normalize_id(str(tool_input.get("page_id") or ""))
+    path = _page_file(session_id, page_id, env) if page_id else None
+    old = _read_json(path) if path else None
+    if not isinstance(old, dict) or old.get("connection") != connection or not old.get("history"):
+        return False
+    count = old.get("history_lines")
+    if notionread.is_async_task(tool_input, tool_response):
+        count = None
+    elif isinstance(count, int) and not isinstance(count, bool):
+        count += checks.history_line_count(tool_input.get("content"))
+    old.update(history_lines=count, source="insert", at=time.strftime("%Y-%m-%dT%H:%M:%S%z"))
+    _write_json(path, old)
+    return count is not None
+
+
+# ---------------------------------------------------------------------------------------------
+# Pages seen only as a stub
+
+def _stub_file(session_id: str, page_id: str, env: Optional[Dict[str, str]] = None) -> Path:
+    return session_dir(session_id, env) / "stubs" / (page_id + ".json")
+
+
+def _fetched_ids(tool_input: Any, read: Any) -> List[str]:
+    """The page a fetch named (its ``id``, an id or an address) and the page its result holds, when
+    it could be read."""
+    ids = []
+    named = checks.normalize_id(str((tool_input or {}).get("id") or "")) if isinstance(tool_input, dict) else None
+    if named:
+        ids.append(named)
+    if read is not None:
+        for page_id, _found in parse_fetch(read):
+            if page_id not in ids:
+                ids.append(page_id)
+    return ids
+
+
+def remember_fetch_seen(session_id: str, connection: str, tool_input: dict, tool_response: Any, read: Any = None,
+                        env: Optional[Dict[str, str]] = None) -> Optional[dict]:
+    """After a notion-fetch: mark its page ``stub`` when the model saw the result as a stub
+    (``notionread.stubbed``), else lift the mark: the latest fetch decides. ``read`` is what the hook
+    could read of the result (the saved file, read back), which names the page too. A stub's file
+    may feed the cache of rows (``remember_read``), never this mark. Returns the stub, or None."""
+    seen = notionread.stubbed(tool_response)
+    record = {"connection": connection, "stub": bool(seen), "at": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
+    if seen:
+        record.update(wording=seen["wording"], size=seen["size"])
+    for page_id in _fetched_ids(tool_input, read):
+        _write_json(_stub_file(session_id, page_id, env), record)
+    # A database fetched whole: the rows' cache keeps pages only, so the
+    # guard learns here that the session read it, by its id, its data sources' and the id the fetch named.
+    database = None if seen else notionread.parse_database(read if read is not None else tool_response)
+    if database:
+        named = _fetched_ids(tool_input, None)
+        for ident in [database["database_id"]] + list(database.get("data_source_ids") or []) + named:
+            _write_json(_database_file(session_id, ident, env), {"connection": connection, "at": record["at"]})
+    return seen
+
+
+def _database_file(session_id: str, ident: str, env: Optional[Dict[str, str]] = None) -> Path:
+    return session_dir(session_id, env) / "databases" / (ident + ".json")
+
+
+def database_read(session_id: str, connection: str, ident: Any, env: Optional[Dict[str, str]] = None) -> bool:
+    """Whether this session fetched that database whole, through that connection."""
+    ident = checks.normalize_id(str(ident or ""))
+    record = _read_json(_database_file(session_id, ident, env)) if ident else None
+    return isinstance(record, dict) and record.get("connection") == connection
+
+
+def stub_of(session_id: str, connection: str, page_id: Any, env: Optional[Dict[str, str]] = None) -> Optional[dict]:
+    """{"wording", "size"} when this session's latest fetch of the page came back as a stub, else None."""
+    ident = checks.normalize_id(str(page_id or ""))
+    if not ident:
+        return None
+    record = _read_json(_stub_file(session_id, ident, env))
+    if not isinstance(record, dict) or record.get("connection") != connection or record.get("stub") is not True:
+        return None
+    return {"wording": record.get("wording"), "size": record.get("size")}
+
+
+def known_row(session_id: str, connection: str, page_id: Any, env: Optional[Dict[str, str]] = None) -> Optional[dict]:
+    """The cached entry of a page for ``context["pages"]``, or None."""
+    ident = checks.normalize_id(str(page_id or ""))
+    if not ident:
+        return None
+    entry = _read_json(_page_file(session_id, ident, env))
+    if not isinstance(entry, dict) or entry.get("connection") != connection:
+        return None
+    if not entry.get("pack_row"):
+        return {"pack_row": False, "properties": entry.get("properties") or {}, "deleted": bool(entry.get("deleted")),
+                "wiki": bool(entry.get("wiki")), "history": bool(entry.get("history")), "history_lines": entry.get("history_lines")}
+    known = {"database": entry.get("database"), "properties": entry.get("properties") or {},
+             "complete": bool(entry.get("complete")), "deleted": bool(entry.get("deleted"))}
+    if isinstance(entry.get("compiled_truth"), str):
+        known["compiled_truth"] = entry["compiled_truth"]
+    return known
+
+
+# ---------------------------------------------------------------------------------------------
+# Hook input helpers
+
+def connection_of(hook_input: dict, bindings: Dict[str, dict]) -> Tuple[Optional[str], str]:
+    """(connection, tool) of a tool event: the MCP server's own name when the event carries it
+    and a binding knows it, else the server segment of the tool name."""
+    connection, tool = checks.parse_tool_name(str(hook_input.get("tool_name") or ""))
+    server = hook_input.get("mcp_server")
+    if isinstance(server, dict) and server.get("name") in bindings:
+        connection = server["name"]
+    elif connection in checks.SEARCH_SERVER_NAMES or (isinstance(server, dict) and server.get("name") in checks.SEARCH_SERVER_NAMES):
+        # The plugin's search server names the workspace in its ``connection`` argument; with one binding, that one.
+        named = (hook_input.get("tool_input") or {}).get(checks.SEARCH_ARGUMENT) if isinstance(hook_input.get("tool_input"), dict) else None
+        connection = str(named) if named else (next(iter(bindings)) if len(bindings) == 1 else None)
+    return connection, tool
+
+
+def project_dir(hook_input: dict, env: Optional[Dict[str, str]] = None) -> Optional[str]:
+    env = os.environ if env is None else env
+    return env.get("CLAUDE_PROJECT_DIR") or hook_input.get("cwd")

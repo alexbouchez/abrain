@@ -1,0 +1,1861 @@
+"""Tests of the hooks (hooks/*.py) and of lib/session.py and lib/starttext.py.
+
+Each hook script runs as Claude Code runs it: a separate python3 process, the event's JSON on
+stdin. Bindings, session state and repositories live in temporary folders
+(``ABRAIN_BINDING_PATH``, ``ABRAIN_STATE_DIR``, ``CLAUDE_PROJECT_DIR``); nothing is written under
+the home folder. Standard library only:
+
+    python3 -m unittest discover -s lib/tests
+"""
+
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+from fixtures import (  # noqa: F401  (fixtures puts lib/ on the path)
+    AGENT_OK, COLLEAGUE, COMPANY, COMPANY_GROUP, EMPLOYEE, OWNER, PERSON, PERSONAL, PROJECT, ROW, bindings, checks,
+    company_binding, company_record, decision, fact, memory, new_id, personal_binding, personal_record, sent_input, task,
+)
+
+import fake_notion_mcp  # noqa: E402
+import runs  # noqa: E402
+import session  # noqa: E402
+import starttext  # noqa: E402
+
+ROOT = Path(__file__).resolve().parent.parent.parent
+HOOKS = ROOT / "hooks"
+
+COMPANY_PERIMETER = ("the Example company workspace: customers, orders, suppliers, stock, the two shops, staff rotas, "
+                     "the accounts and the shop leases.")
+PERSONAL_PERIMETER = "the owner's personal workspace: household papers, a music course, the garden and a cycling club."
+
+
+def fetch_envelope(page_id, data_source_id, properties, title="Example row", content="Body text."):
+    """A notion-fetch result in the shape the hosted Notion MCP returned on 02-12-2026 (envelope
+    keys, tags and order as read in a saved result of that day; ids and values invented)."""
+    url = "https://app.notion.com/p/%s" % page_id.replace("-", "")
+    props = dict(properties, url=url)
+    text = ('Here is the result of "fetch" for the Page with URL %s as of 2026-12-02T10:00:00.000Z:\n'
+            '<page url="%s" icon="icons/friends_gray">\n<ancestor-path>\n'
+            '<parent-data-source url="collection://%s" name="Example"/>\n'
+            '<ancestor-2-database url="https://app.notion.com/p/%s" title=""/>\n</ancestor-path>\n'
+            '<properties>\n%s\n</properties>\n<content>\n%s\n<page url="https://app.notion.com/p/%s">Child</page>\n</content>\n</page>'
+            % (url, url, data_source_id, new_id("dddd").replace("-", ""), json.dumps(props), content,
+               new_id("cccc").replace("-", "")))
+    return json.dumps({"metadata": {"type": "page"}, "title": title, "url": url + "?pvs=204", "text": text})
+
+
+def as_mcp_content(text):
+    """How a PostToolUse hook receives an MCP tool's result."""
+    return [{"type": "text", "text": text}]
+
+
+def page_envelope(page_id, title, content):
+    """A notion-fetch result of a plain page under a page, in the shape the stand-in gives one
+    (``fake_notion_mcp``: as seen on 03-12-2026): its ancestor path empty, its
+    parent named only in the envelope's ``path``, its properties its title alone."""
+    url = "https://app.notion.com/p/%s" % page_id.replace("-", "")
+    text = ('Here is the result of "fetch" for the Page with URL %s as of 2026-12-14T10:00:00.000Z:\n'
+            '<page url="%s">\n<ancestor-path>\n</ancestor-path>\n<properties>\n%s\n</properties>\n<content>\n%s\n</content>\n</page>'
+            % (url, url, json.dumps({"title": title}), content))
+    return json.dumps({"metadata": {"type": "page"}, "title": title, "url": url, "path": "Example shop", "text": text})
+
+
+HISTORY_LINE = ('12-12-2026 · Statut: Proposition → Signé · source: <mention-page url="https://app.notion.com/p/%s"/> · by: '
+                '<mention-page url="https://app.notion.com/p/%s"/>' % ("a" * 32, "b" * 32))
+
+
+class HookCase(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        base = Path(self.tmp.name)
+        self.binding_dir = base / "bindings"
+        self.state_dir = base / "state"
+        self.project = base / "project"
+        self.project.mkdir()
+        self.binding_dir.mkdir()
+        self.company = company_binding(perimeter=COMPANY_PERIMETER)
+        self.personal = personal_binding(perimeter=PERSONAL_PERIMETER)
+        self.write_binding(self.company)
+        self.write_binding(self.personal)
+        self.session_id = "test-session-" + os.urandom(4).hex()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def write_binding(self, binding):
+        (self.binding_dir / (binding["connection"] + ".json")).write_text(json.dumps(binding), encoding="utf-8")
+
+    def env(self):
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "ABRAIN"))}
+        env.update(ABRAIN_BINDING_PATH=str(self.binding_dir), ABRAIN_STATE_DIR=str(self.state_dir),
+                   CLAUDE_PROJECT_DIR=str(self.project))
+        return env
+
+    def run_hook(self, script, payload, env=None):
+        payload = dict(payload)
+        payload.setdefault("session_id", self.session_id)
+        payload.setdefault("cwd", str(self.project))
+        proc = subprocess.run([sys.executable, "-I", "-B", str(HOOKS / script)], input=json.dumps(payload),
+                              capture_output=True, text=True, env=env or self.env(), timeout=60)
+        return proc.returncode, proc.stdout, proc.stderr
+
+    def guard(self, connection, tool, tool_input, loaded=True, **extra):
+        """``loaded``: the session has loaded a write skill, as every test of the other
+        checks assumes; ``TestWritesGoThroughASkill`` sets it as the hooks would."""
+        if loaded:
+            session.set_marker(str(extra.get("session_id") or self.session_id), checks.WRITE_MARKER, "test", self.env())
+        payload = {"hook_event_name": "PreToolUse", "tool_name": "mcp__%s__%s" % (connection, tool), "tool_input": sent_input(tool_input)}
+        payload.update(extra)
+        code, out, err = self.run_hook("guard.py", payload)
+        self.assertEqual(code, 0, err)
+        if not out.strip():
+            return "allow", ""
+        decision = json.loads(out)["hookSpecificOutput"]
+        self.assertEqual(decision["hookEventName"], "PreToolUse")
+        return decision["permissionDecision"], decision["permissionDecisionReason"]
+
+    def post(self, connection, tool, tool_input, tool_response):
+        payload = {"hook_event_name": "PostToolUse", "tool_name": "mcp__%s__%s" % (connection, tool),
+                   "tool_input": tool_input, "tool_response": tool_response}
+        code, out, err = self.run_hook("observe.py", payload)
+        self.assertEqual((code, out), (0, ""), err)
+
+    def fetch(self, connection, page_id, database, properties):
+        ds = (self.company if connection == COMPANY else self.personal)["databases"][database]["data_source_id"]
+        self.post(connection, "notion-fetch", {"id": page_id}, as_mcp_content(fetch_envelope(page_id, ds, properties)))
+
+    def skill(self, name, args=None):
+        tool_input = {"skill": name} if args is None else {"skill": name, "args": args}
+        code, out, err = self.run_hook("observe.py", {"hook_event_name": "PostToolUse", "tool_name": "Skill",
+                                                      "tool_input": tool_input, "tool_response": "Launching skill"})
+        self.assertEqual((code, out), (0, ""), err)
+
+    def update(self, connection, page_id, properties):
+        return {"page_id": page_id, "command": "update_properties", "properties": properties}
+
+
+class TestGuardHook(HookCase):
+    def test_not_bound_is_left_alone(self):
+        for child in self.binding_dir.iterdir():
+            child.unlink()
+        self.binding_dir.rmdir()
+        self.assertEqual(self.guard(COMPANY, "notion-create-pages", {"pages": [{"properties": {"title": "x"}}]}), ("allow", ""))
+
+    def test_allow_is_silent_and_deny_names_the_check(self):
+        ds = self.company["databases"]["Tasks"]["data_source_id"]
+        self.assertEqual(self.guard(COMPANY, "notion-create-pages", {"parent": {"data_source_id": ds}, "pages": [{"properties": task()}]}),
+                         ("allow", ""))
+        outcome, reason = self.guard(COMPANY, "notion-create-pages", {"pages": [{"properties": {"title": "x"}}]})
+        self.assertEqual(outcome, "deny")
+        self.assertIn("no named parent", reason)
+
+    def test_not_a_write_tool_and_unbound_connection(self):
+        self.assertEqual(self.guard(COMPANY, "notion-fetch", {"id": ROW}), ("allow", ""))
+        self.assertEqual(self.guard("Notion", "notion-create-pages", {"parent": {"page_id": new_id("7777")}, "pages": [{"properties": {"title": "x"}}]}),
+                         ("allow", ""))
+
+    def test_mcp_server_name_wins_over_the_tool_segment(self):
+        outcome, _ = self.guard("plugin_x_srv", "notion-create-pages", {"pages": [{"properties": {"title": "x"}}]},
+                                mcp_server={"name": COMPANY, "source": "user"})
+        self.assertEqual(outcome, "deny")
+
+    def test_unreadable_binding_refuses_only_its_connection(self):
+        (self.binding_dir / (COMPANY + ".json")).write_text("{not json", encoding="utf-8")
+        outcome, reason = self.guard(COMPANY, "notion-update-page", {"page_id": ROW, "command": "replace_content", "new_str": "x"})
+        self.assertEqual(outcome, "deny")
+        self.assertIn("/abrain:connect", reason)
+        ds = self.personal["databases"]["Tasks"]["data_source_id"]
+        self.assertEqual(self.guard(PERSONAL, "notion-create-pages", {"parent": {"data_source_id": ds},
+                                                                      "pages": [{"properties": task(personal_record)}]}), ("allow", ""))
+
+    def test_access_widened_on_a_sensitive_row_with_no_state_supplied_does_not_pass(self):
+        outcome, reason = self.guard(COMPANY, "notion-update-page", self.update(COMPANY, ROW, {"Access": [OWNER, COLLEAGUE]}))
+        self.assertEqual(outcome, "deny")
+        self.assertIn("notion-fetch", reason)
+
+    def test_fetch_then_widening_asks(self):
+        self.fetch(COMPANY, ROW, "Memory", memory(Sensitive="Health", Access=[OWNER], Title="Pay talk"))
+        outcome, reason = self.guard(COMPANY, "notion-update-page", self.update(COMPANY, ROW, {"Access": [OWNER, COLLEAGUE]}))
+        self.assertEqual(outcome, "ask", reason)
+        self.assertIn("Pay talk", reason)
+        self.assertIn("Health", reason)
+        self.assertIn(COLLEAGUE, reason)
+
+    def test_the_cache_follows_the_session_own_updates(self):
+        self.fetch(COMPANY, ROW, "Memory", memory(Sensitive="None", Access=[OWNER]))
+        mark = self.update(COMPANY, ROW, {"Sensitive": "Health"})
+        self.assertEqual(self.guard(COMPANY, "notion-update-page", mark), ("allow", ""))
+        self.post(COMPANY, "notion-update-page", mark, as_mcp_content('{"page_id": "%s"}' % ROW))
+        outcome, _ = self.guard(COMPANY, "notion-update-page", self.update(COMPANY, ROW, {"Access": [OWNER, COLLEAGUE]}))
+        self.assertEqual(outcome, "ask")
+
+    def test_state_is_per_session_and_per_connection(self):
+        self.fetch(COMPANY, ROW, "Memory", memory(Sensitive="Health", Access=[OWNER]))
+        other = self.session_id
+        self.session_id = "another-session"
+        self.assertEqual(self.guard(COMPANY, "notion-update-page", self.update(COMPANY, ROW, {"Access": [OWNER, COLLEAGUE]}))[0], "deny")
+        self.session_id = other
+        self.assertEqual(self.guard(COMPANY, "notion-update-page", self.update(COMPANY, ROW, {"Access": [OWNER, COLLEAGUE]}))[0], "ask")
+
+    def test_a_query_that_left_out_sensitive_is_not_enough(self):
+        ds = self.company["databases"]["Memory"]["data_source_id"]
+        rows = {"results": [{"url": "https://app.notion.com/p/%s" % ROW.replace("-", ""), "Title": "Pay talk", "Access": json.dumps([OWNER])}],
+                "has_more": False}
+        query = {"data": {"mode": "sql", "data_source_urls": ["collection://" + ds], "query": "SELECT Title, Access FROM t"}}
+        self.post(COMPANY, "notion-query-data-sources", query, as_mcp_content(json.dumps(rows)))
+        outcome, reason = self.guard(COMPANY, "notion-update-page", self.update(COMPANY, ROW, {"Access": [OWNER, COLLEAGUE]}))
+        self.assertEqual(outcome, "deny")
+        self.assertIn("Sensitive", reason)
+        rows["results"][0]["Sensitive"] = "Health"
+        self.post(COMPANY, "notion-query-data-sources", query, as_mcp_content(json.dumps(rows)))
+        self.assertEqual(self.guard(COMPANY, "notion-update-page", self.update(COMPANY, ROW, {"Access": [OWNER, COLLEAGUE]}))[0], "ask")
+
+    def view_query(self, page_id, properties):
+        """A view-mode query whose view the binding cannot place (a linked view on a page)."""
+        query = {"data": {"mode": "view", "view_url": "https://app.notion.com/p/%s?v=%s" % (new_id("9a9a").replace("-", ""), "0" * 32)}}
+        rows = {"results": [dict(properties, url="https://app.notion.com/p/%s" % page_id.replace("-", ""))]}
+        self.post(COMPANY, "notion-query-data-sources", query, as_mcp_content(json.dumps(rows)))
+
+    def test_a_view_the_binding_cannot_place_keeps_nothing(self):
+        widen = self.update(COMPANY, ROW, {"Access": [OWNER, COLLEAGUE]})
+        self.view_query(ROW, {"Title": "Pay talk", "Access": json.dumps([OWNER]), "Sensitive": "None"})
+        self.assertEqual(self.guard(COMPANY, "notion-update-page", widen)[0], "deny")
+        self.fetch(COMPANY, ROW, "Memory", memory(Sensitive="Health", Access=[OWNER]))
+        self.view_query(ROW, {"Title": "Pay talk", "Sensitive": "None"})
+        self.assertEqual(self.guard(COMPANY, "notion-update-page", widen)[0], "ask")
+
+    def test_a_partial_read_never_moves_a_row_to_another_database(self):
+        self.fetch(COMPANY, ROW, "Memory", memory(Sensitive="Health", Access=[OWNER]))
+        ds = self.company["databases"]["Tasks"]["data_source_id"]
+        query = {"data": {"mode": "rows", "data_source_url": "collection://" + ds}}
+        rows = {"results": [{"url": "https://app.notion.com/p/" + ROW.replace("-", ""), "Name": "x", "Status": "Ready"}]}
+        self.post(COMPANY, "notion-query-data-sources", query, as_mcp_content(json.dumps(rows)))
+        self.assertEqual(self.guard(COMPANY, "notion-update-page", self.update(COMPANY, ROW, {"Access": [OWNER, COLLEAGUE]}))[0], "ask")
+
+    def test_a_create_outside_the_pack_keeps_nothing(self):
+        created = new_id("abce")
+        tool_input = {"parent": {"page_id": new_id("7777")}, "pages": [{"properties": {"title": "Notes"}}]}
+        self.post(COMPANY, "notion-create-pages", tool_input, as_mcp_content(json.dumps({"pages": [{"id": created}]})))
+        self.assertEqual(self.guard(COMPANY, "notion-update-page", self.update(COMPANY, created, {"Access": [OWNER, COLLEAGUE]}))[0], "deny")
+
+    def test_rows_the_session_created_are_known(self):
+        ds = self.company["databases"]["Memory"]["data_source_id"]
+        created = new_id("abcd")
+        tool_input = {"parent": {"data_source_id": ds}, "pages": [{"properties": memory(Sensitive="Health", Access=[OWNER])}]}
+        self.post(COMPANY, "notion-create-pages", tool_input,
+                  as_mcp_content(json.dumps({"pages": [{"id": created, "url": "https://app.notion.com/p/" + created.replace("-", "")}]})))
+        self.assertEqual(self.guard(COMPANY, "notion-update-page", self.update(COMPANY, created, {"Access": [OWNER, COLLEAGUE]}))[0], "ask")
+
+    def test_a_page_outside_the_pack_is_not_sent_back_to_fetch(self):
+        page = new_id("eeee")
+        envelope = fetch_envelope(page, new_id("ffff"), {"Status": "In force", "Access": json.dumps([OWNER])})
+        self.post(COMPANY, "notion-fetch", {"id": page}, as_mcp_content(envelope))
+        self.assertEqual(self.guard(COMPANY, "notion-update-page", self.update(COMPANY, page, {"Status": "Superseded"})), ("allow", ""))
+
+    def test_a_session_appends_a_timeline_row_and_no_decision_there(self):
+        """End to end through the hook: the old Memory database is Timeline / Evidence, and
+        a session appends a row there with its source; a row of the archive's Type Decision is refused, since a decision is
+        the register's (Decisions)."""
+        for connection, binding, record in ((COMPANY, self.company, company_record), (PERSONAL, self.personal, personal_record)):
+            with self.subTest(connection):
+                ds = binding["databases"]["Memory"]["data_source_id"]
+                text = "The owner said: \"first working day\".\nSource: conversation of 28-11-2026 with the owner"
+                create = {"parent": {"data_source_id": ds}, "pages": [{"properties": memory(record), "content": text}]}
+                self.assertEqual(self.guard(connection, "notion-create-pages", create), ("allow", ""))
+        create = {"parent": {"data_source_id": self.company["databases"]["Memory"]["data_source_id"]},
+                  "pages": [{"properties": decision(), "content": "Source: conversation of 28-11-2026 with the owner"}]}
+        outcome, reason = self.guard(COMPANY, "notion-create-pages", create)
+        self.assertEqual(outcome, "deny")
+        self.assertIn("a row of Decisions, the register", reason)
+
+    def test_a_note_to_notion_memory_goes_through_the_hook(self):
+        """parent "memory": allowed with a write skill loaded (the fixtures' guard loads one), refused without."""
+        create = {"parent": "memory", "pages": [{"properties": {"title": "Communication style", "Type": "Preference"}, "content": "Short sentences."}]}
+        for connection in (COMPANY, PERSONAL):
+            self.assertEqual(self.guard(connection, "notion-create-pages", create), ("allow", ""))
+            outcome, reason = self.guard(connection, "notion-create-pages", create, loaded=False, session_id="no-skill-session")
+            self.assertEqual(outcome, "deny")
+            self.assertIn("abrain:remember", reason)
+            self.assertNotIn("no named parent", reason)
+
+    def test_a_entity_page_is_not_rewritten_whole_through_the_hook(self):
+        self.fetch(COMPANY, ROW, "Projects", {"Name": "Example shop", "Kind": "Client project", "Status": "Active", "Access": json.dumps([OWNER])})
+        outcome, reason = self.guard(COMPANY, "notion-update-page", {"page_id": ROW, "command": "replace_content", "new_str": "text"})
+        self.assertEqual(outcome, "deny")
+        self.assertIn("update_content", reason)
+        line = "- 12-12-2026 · Status: Proposed → Signed · source: https://app.notion.com/p/%s · by: abr-0123abcd" % ("a" * 32)
+        outcome, reason = self.guard(COMPANY, "notion-update-page", {"page_id": ROW, "command": "update_content",
+                                                                     "content_updates": [{"old_str": line, "new_str": "x"}]})
+        self.assertEqual(outcome, "deny")
+        self.assertIn("never edited", reason)
+        # The bound on an entity page: a new line goes on a history page, not here.
+        outcome, reason = self.guard(COMPANY, "notion-update-page", {"page_id": ROW, "command": "insert_content", "content": line,
+                                                                     "position": {"type": "end"}})
+        self.assertEqual(outcome, "deny")
+        self.assertIn("Timeline / Evidence row", reason)
+
+    def test_no_agent_type_changes_what_the_guard_judges(self):
+        """The plugin ships no read-only agent, so a call made inside any subagent is judged as the session's own."""
+        ds = self.company["databases"]["Tasks"]["data_source_id"]
+        create = {"parent": {"data_source_id": ds}, "pages": [{"properties": task()}]}
+        for agent_type in ("abrain:recall", "Explore"):
+            self.assertEqual(self.guard(COMPANY, "notion-create-pages", create, agent_type=agent_type), ("allow", ""))
+            self.assertEqual(self.guard(COMPANY, "notion-create-comment", {"text": "x"}, agent_type=agent_type), ("allow", ""))
+        for tool_input in ({"subagent_type": "abrain:recall", "prompt": "x", "model": "opus"}, {"subagent_type": "Explore", "prompt": "x"}):
+            code, out, err = self.run_hook("guard.py", {"hook_event_name": "PreToolUse", "session_id": self.session_id,
+                                                        "tool_name": "Agent", "tool_input": tool_input})
+            self.assertEqual((code, out), (0, ""), err)
+
+    def test_a_wiki_page_under_a_row_the_session_fetched_needs_its_sources(self):
+        self.fetch(COMPANY, ROW, "Organizations", {"Name": "Example Corp", "Relationship": ["Customer"], "Status": "Active",
+                                                   "Sensitive": "None", "Access": json.dumps([OWNER])})
+        page = {"parent": {"page_id": ROW}, "pages": [{"properties": {"title": "What is signed"}, "content": "The contract runs to June."}]}
+        outcome, reason = self.guard(COMPANY, "notion-create-pages", page)
+        self.assertEqual(outcome, "deny")
+        self.assertIn("Sources", reason)
+        page["pages"][0]["content"] += "\n## Sources\n- <mention-page url=\"https://app.notion.com/p/abc\"/>"
+        self.assertEqual(self.guard(COMPANY, "notion-create-pages", page), ("allow", ""))
+
+    def test_a_page_under_a_row_the_session_never_fetched_is_refused_until_it_is(self):
+        """A project found by a search and never fetched is unknown to the guard: it refuses a page
+        created under it, names the fetch, and judges the page once the parent is read."""
+        report = {"parent": {"page_id": ROW}, "pages": [{"properties": {"title": "Audit run"}, "content": "Run id, tokens, tool calls."}]}
+        outcome, reason = self.guard(COMPANY, "notion-create-pages", report)
+        self.assertEqual(outcome, "deny")
+        self.assertIn("was not read in this session", reason)
+        self.assertIn("notion-fetch", reason)
+        self.fetch(COMPANY, ROW, "Projects", {"Name": "Example shop", "Kind": "Client project", "Status": "Active", "Access": json.dumps([OWNER])})
+        outcome, reason = self.guard(COMPANY, "notion-create-pages", report)
+        self.assertEqual(outcome, "deny")
+        self.assertIn("Sources", reason)  # judged as a page of the project's wiki
+        # The same for the text of a page never read; a page the binding names is known without a fetch.
+        unread = new_id("9a9a")
+        rewrite = {"page_id": unread, "command": "replace_content", "new_str": "Anything."}
+        self.assertIn("was not read in this session", self.guard(COMPANY, "notion-update-page", rewrite)[1])
+        wiki_root = self.company["pages"]["wiki"]["page_id"]
+        under_root = {"parent": {"page_id": wiki_root}, "pages": [{"properties": {"title": "Pricing"}, "content": "Text."}]}
+        self.assertIn("Sources", self.guard(COMPANY, "notion-create-pages", under_root)[1])
+        readme = {"parent": {"page_id": self.company["pages"]["readme"]["page_id"]}, "pages": [{"properties": {"title": "Note"}, "content": "Text."}]}
+        self.assertEqual(self.guard(COMPANY, "notion-create-pages", readme), ("allow", ""))
+
+    def test_a_row_of_a_wiki_the_binding_records_is_a_wiki_page(self):
+        """A row fetched from a wiki /abrain:connect recorded (here Delivery & Clients) is known as a wiki page,
+        so a page made under it, and a rewrite of it, keep their sources section, as under the company wiki."""
+        delivery = new_id("d1d1")
+        self.company = dict(self.company, wikis={"Delivery & Clients": {"page_id": new_id("d1d2"), "data_source_id": delivery}})
+        self.write_binding(self.company)
+        root = new_id("d1d4")
+        self.post(COMPANY, "notion-fetch", {"id": root}, as_mcp_content(fetch_envelope(root, delivery, {"Name": "Marlow Bakery", "Status": "Active"})))
+        under = {"parent": {"page_id": root}, "pages": [{"properties": {"title": "Billing"}, "content": "Invoices on the first working day."}]}
+        outcome, reason = self.guard(COMPANY, "notion-create-pages", under)
+        self.assertEqual(outcome, "deny")
+        self.assertIn("Sources", reason)
+        under["pages"][0]["content"] += "\n## Sources\n- https://example.org/contract"
+        self.assertEqual(self.guard(COMPANY, "notion-create-pages", under), ("allow", ""))
+        rewrite = {"page_id": root, "command": "replace_content", "new_str": "The root, rewritten with no sources."}
+        self.assertEqual(self.guard(COMPANY, "notion-update-page", rewrite)[0], "deny")
+
+    def wiki_root_fetched_by_its_database_address(self, delivery, wiki_page):
+        """A wiki row as the hosted fetch gives it: its wiki is named by ``<parent-database url=...>``, a database address (the wiki
+        page's own id), where a row of a plain database names its ``<parent-data-source>``."""
+        root = new_id("d1d4")
+        url = "https://app.notion.com/p/%s" % root.replace("-", "")
+        text = ('<page url="%s">\n<ancestor-path>\n<parent-database url="https://app.notion.com/p/%s" name="Delivery &amp; Clients"/>\n'
+                '</ancestor-path>\n<properties>\n%s\n</properties>\n<content>\nThe root.\n</content>\n</page>'
+                % (url, wiki_page.replace("-", ""), json.dumps({"title": "Marlow Bakery", "Status": "Active", "url": url})))
+        self.post(COMPANY, "notion-fetch", {"id": root}, as_mcp_content(json.dumps({"metadata": {"type": "page"}, "title": "Marlow Bakery", "url": url, "text": text})))
+        return root
+
+    def test_the_first_values_of_a_nested_wiki_page_are_accepted_when_its_wiki_was_fetched(self):
+        """The first update_properties of a nested page the session made passes with no fetch of the new page.
+        A parent fetched from a wiki the binding records,
+        by its database address or its data source, is a wiki page; its new child is known as one."""
+        delivery, wiki_page = new_id("d1d1"), new_id("d1d2")
+        self.company = dict(self.company, wikis={"Delivery & Clients": {"page_id": wiki_page, "data_source_id": delivery}})
+        self.write_binding(self.company)
+        root = self.wiki_root_fetched_by_its_database_address(delivery, wiki_page)
+        made = new_id("abcd")
+        create = {"parent": {"page_id": root}, "pages": [{"properties": {"title": "Billing"}, "content": "Invoices.\n## Sources\n- https://example.org/x"}]}
+        self.assertEqual(self.guard(COMPANY, "notion-create-pages", create), ("allow", ""))
+        self.post(COMPANY, "notion-create-pages", create, json.dumps({"pages": [{"id": made, "url": "https://app.notion.com/p/" + made.replace("-", "")}]}))
+        values = {"page_id": made, "command": "update_properties", "properties": {"Status": "Active", "Confidence": "Confirmed"}}
+        self.assertEqual(self.guard(COMPANY, "notion-update-page", values), ("allow", ""))
+        # Nothing else is widened: a page the session neither made nor read under a wiki is still unknown, and the text of a wiki page is
+        # still held to its sources section.
+        stranger = {"page_id": new_id("9a9a"), "command": "update_properties", "properties": {"Status": "Active"}}
+        self.assertEqual(self.guard(COMPANY, "notion-update-page", stranger)[0], "deny")
+        rewrite = {"page_id": made, "command": "replace_content", "new_str": "Rewritten with no sources."}
+        self.assertEqual(self.guard(COMPANY, "notion-update-page", rewrite)[0], "deny")
+
+    def test_the_wiki_is_followed_down_from_the_row(self):
+        """The row's fetch lists its child pages: each is known as a wiki page, so a page made under
+        it, and a rewrite of it, are held to the sources; a page the session makes there is known too."""
+        self.fetch(COMPANY, ROW, "Organizations", {"Name": "Example Corp", "Relationship": ["Customer"], "Status": "Active",
+                                                   "Sensitive": "None", "Access": json.dumps([OWNER])})
+        child = next(p.stem for p in (self.state_dir / "sessions" / self.session_id / "pages").glob("*.json")
+                     if json.loads(p.read_text()).get("wiki"))
+        deeper = {"parent": {"page_id": child}, "pages": [{"properties": {"title": "Annex"}, "content": "An annex."}]}
+        self.assertEqual(self.guard(COMPANY, "notion-create-pages", deeper)[0], "deny")
+        rewrite = {"page_id": child, "command": "replace_content", "new_str": "The page, rewritten with no sources."}
+        self.assertEqual(self.guard(COMPANY, "notion-update-page", rewrite)[0], "deny")
+        rewrite["new_str"] += "\n## Sources\n- https://example.org/contract"
+        self.assertEqual(self.guard(COMPANY, "notion-update-page", rewrite), ("allow", ""))
+        made = new_id("abcd")
+        good = {"parent": {"page_id": ROW}, "pages": [{"properties": {"title": "Billing"}, "content": "Text.\n## Sources\n- https://example.org/x"}]}
+        self.post(COMPANY, "notion-create-pages", good, json.dumps({"pages": [{"id": made, "url": "https://app.notion.com/p/" + made.replace("-", "")}]}))
+        under_made = {"parent": {"page_id": made}, "pages": [{"properties": {"title": "Detail"}, "content": "No sources."}]}
+        self.assertEqual(self.guard(COMPANY, "notion-create-pages", under_made)[0], "deny")
+
+    def test_schema_marker(self):
+        ds = self.company["databases"]["Memory"]["data_source_id"]
+        change = {"data_source_id": ds, "statements": 'ADD COLUMN "X" TEXT'}
+        self.assertEqual(self.guard(COMPANY, "notion-update-data-source", change)[0], "deny")
+        # A schema command opens the gate only when its run writes: not without
+        # its required arguments, not in a dry run.
+        self.skill("abrain:build-workspace")
+        self.skill("abrain:build-workspace", "--pack company --connection %s --dry-run" % COMPANY)
+        self.assertEqual(self.guard(COMPANY, "notion-update-data-source", change)[0], "deny")
+        self.skill("abrain:build-workspace", "--pack company --connection %s --parent %s" % (COMPANY, new_id("9f9f")))
+        self.assertEqual(self.guard(COMPANY, "notion-update-data-source", change), ("allow", ""))
+
+
+class TestWritesGoThroughASkill(HookCase):
+    """A write to a bound workspace from a session that has
+    loaded none of the plugin's write skills, and typed none of its commands that write, is
+    refused. The loads are recorded from the hooks' input by session_id (hooks/observe.py)."""
+
+    def row(self):
+        ds = self.company["databases"]["Tasks"]["data_source_id"]
+        return {"parent": {"data_source_id": ds}, "pages": [{"properties": task()}]}
+
+    def expand(self, command, args=""):
+        code, out, err = self.run_hook("observe.py", {"hook_event_name": "UserPromptExpansion", "command_name": command, "command_args": args})
+        self.assertEqual((code, out), (0, ""), err)
+
+    def test_a_write_without_a_skill_is_refused_and_names_the_skill(self):
+        outcome, reason = self.guard(COMPANY, "notion-create-pages", self.row(), loaded=False)
+        self.assertEqual(outcome, "deny")
+        self.assertIn("abrain:ingest", reason)
+        self.assertEqual(len(reason.splitlines()), 1)
+        note = {"parent": "memory", "pages": [{"properties": {"title": "Communication style", "Type": "Preference"}}]}
+        self.assertIn("abrain:remember", self.guard(COMPANY, "notion-create-pages", note, loaded=False)[1])
+        page = {"parent": {"page_id": ROW}, "pages": [{"properties": {"title": "Audit"}, "content": "Text."}]}
+        self.assertIn("abrain:ingest", self.guard(COMPANY, "notion-create-pages", page, loaded=False)[1])
+        tasks = {"parent": {"data_source_id": self.company["databases"]["Tasks"]["data_source_id"]}, "pages": [{"properties": {"Name": "x"}}]}
+        self.assertIn("abrain:ingest", self.guard(COMPANY, "notion-create-pages", tasks, loaded=False)[1])
+        for gone in ("abrain:wiki", "abrain:records"):  # references, no longer skills
+            self.assertNotIn(gone, self.guard(COMPANY, "notion-create-pages", page, loaded=False)[1] + self.guard(COMPANY, "notion-create-pages", tasks, loaded=False)[1])
+        for tool, tool_input in (("notion-update-page", {"page_id": ROW, "command": "update_properties", "properties": {"Status": "Done"}}),
+                                 ("notion-create-view", {"data_source_id": self.company["databases"]["Memory"]["data_source_id"], "name": "x", "type": "table"}),
+                                 ("notion-delete-pages", {"page_ids": [ROW]})):
+            self.assertEqual(self.guard(COMPANY, tool, tool_input, loaded=False)[0], "deny", tool)
+        # A connection with no binding, and a read, are not the rule's.
+        self.assertEqual(self.guard("Notion", "notion-create-pages", {"parent": {"page_id": new_id("7777")}, "pages": [{"properties": {"title": "x"}}]},
+                                    loaded=False), ("allow", ""))
+        self.assertEqual(self.guard(COMPANY, "notion-fetch", {"id": ROW}, loaded=False), ("allow", ""))
+
+    def test_with_remember_loaded_the_write_is_judged_as_before(self):
+        self.skill("abrain:other-plugin-skill")
+        self.skill("remember")                                   # another plugin's skill of that name opens nothing
+        self.assertEqual(self.guard(COMPANY, "notion-create-pages", self.row(), loaded=False)[0], "deny")
+        self.skill("abrain:remember")
+        self.assertEqual(self.guard(COMPANY, "notion-create-pages", self.row(), loaded=False), ("allow", ""))
+        bad = {"parent": {"data_source_id": self.company["databases"]["Tasks"]["data_source_id"]}, "pages": [{"properties": {"Title": "x"}}]}
+        self.assertEqual(self.guard(COMPANY, "notion-create-pages", bad, loaded=False)[0], "deny")   # the other checks still apply
+        self.assertEqual(self.guard(COMPANY, "notion-create-pages", self.row(), loaded=False, session_id="another-session")[0], "deny")
+
+    def test_a_subagent_writes_on_its_parent_sessions_load(self):
+        """The hooks page gives every hook the session's ``session_id`` and, inside a subagent,
+        its ``agent_id`` and ``agent_type`` (https://code.claude.com/docs/en/hooks#common-input-fields)."""
+        self.skill("abrain:ingest")
+        inside = {"agent_id": "agent-0001", "agent_type": "general-purpose"}
+        self.assertEqual(self.guard(COMPANY, "notion-create-pages", self.row(), loaded=False, **inside), ("allow", ""))
+        # A skill a subagent loads counts for its session too.
+        self.session_id = "test-session-sub"
+        code, out, err = self.run_hook("observe.py", dict({"hook_event_name": "PostToolUse", "tool_name": "Skill",
+                                                           "tool_input": {"skill": "abrain:remember"}, "tool_response": "Launching skill"}, **inside))
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.guard(COMPANY, "notion-create-pages", self.row(), loaded=False), ("allow", ""))
+
+    def test_a_typed_command_that_writes_opens_its_writes(self):
+        self.expand("abrain:setup", "--dry-run")
+        self.expand("abrain:open", "Website")                    # open writes only with --apply
+        self.expand("abrain:doctor", "")
+        self.expand("abrain:connect", "")                        # connect and doctor write nothing in Notion
+        self.assertEqual(self.guard(COMPANY, "notion-create-pages", self.row(), loaded=False)[0], "deny")
+        self.expand("abrain:setup", "--connection %s" % COMPANY)
+        self.assertEqual(self.guard(COMPANY, "notion-create-pages", self.row(), loaded=False), ("allow", ""))
+        # A typed /abrain:ingest reaches the observer (hooks.json's matcher, TestHooksFile) and opens the writes.
+        self.session_id = "test-session-publish"
+        self.assertEqual(self.guard(COMPANY, "notion-create-pages", self.row(), loaded=False)[0], "deny")
+        observe = next(g for g in json.loads((HOOKS / "hooks.json").read_text(encoding="utf-8"))["hooks"]["UserPromptExpansion"]
+                       if g["hooks"][0]["args"][-1].endswith("/hooks/observe.py"))
+        self.assertTrue(re.search(observe["matcher"], "abrain:ingest"))
+        self.expand("abrain:ingest", "")
+        self.assertEqual(self.guard(COMPANY, "notion-create-pages", self.row(), loaded=False), ("allow", ""))
+        self.session_id = "test-session-build"
+        self.expand("abrain:build-workspace", "--pack company --connection %s --parent %s" % (COMPANY, new_id("9f9f")))
+        self.assertEqual(sorted(session.markers(self.session_id, self.env())), [checks.SCHEMA_MARKER, checks.WRITE_MARKER])
+
+    def test_the_seeders_documented_path(self):
+        """evals/README.md, step 2: the seeding session loads abrain:ingest once, then makes each call as printed."""
+        sys.path.insert(0, str(HOOKS.parent / "evals"))
+        import seed
+        fixture = json.loads((HOOKS.parent / "evals" / "fixture.json").read_text(encoding="utf-8"))
+        step = seed.next_step(fixture, self.company, {})
+        self.assertEqual(self.guard(COMPANY, step["tool"], step["arguments"], loaded=False)[0], "deny")
+        self.skill("abrain:ingest")
+        self.assertEqual(self.guard(COMPANY, step["tool"], step["arguments"], loaded=False), ("allow", ""))
+
+    def test_an_unreadable_record_opens_nothing(self):
+        folder = self.state_dir / "sessions" / self.session_id / "markers"
+        folder.mkdir(parents=True)
+        (folder / "write.json").write_text("{not json", encoding="utf-8")
+        self.assertEqual(self.guard(COMPANY, "notion-create-pages", self.row(), loaded=False)[0], "deny")
+        (folder / "write.json").write_text(json.dumps({"marker": "schema"}), encoding="utf-8")   # not the record of this marker
+        self.assertEqual(self.guard(COMPANY, "notion-create-pages", self.row(), loaded=False)[0], "deny")
+        code, _out, _err = self.run_hook("observe.py", {"hook_event_name": "PostToolUse", "tool_name": "Skill", "tool_input": "abrain:remember"})
+        self.assertNotEqual(code, 0)                              # an input the observer cannot read records nothing
+        self.run_hook("observe.py", {"hook_event_name": "PostToolUse", "tool_name": "Skill", "tool_input": {}})
+        self.assertEqual(self.guard(COMPANY, "notion-create-pages", self.row(), loaded=False)[0], "deny")
+        proc = subprocess.run([sys.executable, "-I", "-B", str(HOOKS / "observe.py")], input="{broken", capture_output=True, text=True,
+                              env=self.env(), timeout=60)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertEqual(self.guard(COMPANY, "notion-create-pages", self.row(), loaded=False)[0], "deny")
+
+
+class TestAgentInTheHook(HookCase):
+    def git_repo(self, origin):
+        (self.project / ".git").mkdir()
+        (self.project / ".git" / "config").write_text(
+            '[core]\n\trepositoryformatversion = 0\n[remote "origin"]\n\turl = %s\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n' % origin,
+            encoding="utf-8")
+
+    def create_memory(self, access):
+        """A row an agent writes, in a record database that is not the Memory archive (Tasks)."""
+        ds = self.company["databases"]["Tasks"]["data_source_id"]
+        return self.guard(COMPANY, "notion-create-pages", {"parent": {"data_source_id": ds}, "pages": [{"properties": task(Access=access)}]})
+
+    def test_no_origin_is_the_person(self):
+        self.assertEqual(self.create_memory([COMPANY_GROUP]), ("allow", ""))
+
+    def test_an_origin_without_lines_is_its_persons_folder(self):
+        """A repository where setup never ran is its person's: no agent, so a company-level write passes."""
+        self.git_repo("git@github.com:example-org/never-set-up.git")
+        self.assertEqual(self.create_memory([COMPANY_GROUP]), ("allow", ""))
+        agent = session.agent_of(str(self.project))
+        self.assertIsNone(agent["agent_id"])
+        self.assertEqual(agent["origin_id"], session.agent_id_for("https://github.com/example-org/never-set-up"))
+
+    def test_lines_naming_the_origins_id_without_a_registry_row_write_private_only(self):
+        """An agent its lines name but no registry row of this machine knows stays unregistered: private only."""
+        self.git_repo("git@github.com:example-org/unregistered-repo.git")
+        ident = session.agent_id_for("https://github.com/example-org/unregistered-repo")
+        (self.project / "CLAUDE.md").write_text("<!-- abrain setup v1 -->\n## Knowledge\n- Agent id %s.\n<!-- abrain setup end -->\n" % ident, encoding="utf-8")
+        self.assertEqual(self.create_memory([OWNER]), ("allow", ""))
+        outcome, reason = self.create_memory([COMPANY_GROUP])
+        self.assertEqual(outcome, "deny")
+        self.assertIn(ident, reason)
+        self.assertIn("/abrain:setup", reason)
+
+    def test_the_four_instruction_files_are_read(self):
+        """The hooks read CLAUDE.md, .claude/CLAUDE.md, AGENTS.md and CLAUDE.local.md, as Claude Code does
+        (https://code.claude.com/docs/en/memory#when-claude-code-reads-agents-md)."""
+        self.git_repo("git@github.com:example-org/four-files.git")
+        ident = session.agent_id_for("https://github.com/example-org/four-files")
+        for name in ("CLAUDE.md", ".claude/CLAUDE.md", "AGENTS.md", "CLAUDE.local.md"):
+            with self.subTest(name):
+                for other in ("CLAUDE.md", ".claude/CLAUDE.md", "AGENTS.md", "CLAUDE.local.md"):
+                    if (self.project / other).exists():
+                        (self.project / other).unlink()
+                (self.project / name).parent.mkdir(exist_ok=True)
+                (self.project / name).write_text("- Agent id %s.\n" % ident, encoding="utf-8")
+                self.assertEqual(session.agent_of(str(self.project))["agent_id"], ident)
+
+    def test_a_symlink_loop_gives_no_agent_and_no_error(self):
+        """The guard fails closed on any exception: agent_of reads around a link that loops."""
+        self.git_repo("git@github.com:example-org/loop.git")
+        os.symlink("CLAUDE.md", str(self.project / "CLAUDE.md"))
+        self.assertIsNone(session.agent_of(str(self.project))["agent_id"])
+
+    def test_the_abrain_lines_name_the_agent(self):
+        # The lines give the agent only when their id is the origin's: the registered
+        # id is the computed one.
+        self.git_repo("git@github.com:example-org/registered-repo.git")
+        registered = session.agent_id_for("https://github.com/example-org/registered-repo")
+        company = dict(self.company)
+        company["agents"] = dict(company["agents"], **{registered: company["agents"][AGENT_OK]})
+        self.write_binding(company)
+        (self.project / "AGENTS.md").write_text(
+            "<!-- abrain setup v1 -->\n## Knowledge\n- This repository belongs to the company workspace (connection %s).\n"
+            "- Agent id %s.\n" % (COMPANY, registered), encoding="utf-8")
+        self.assertEqual(self.create_memory([COMPANY_GROUP]), ("allow", ""))
+        ds = self.company["databases"]["Projects"]["data_source_id"]
+        from fixtures import project
+        outcome, _ = self.guard(COMPANY, "notion-create-pages", {"parent": {"data_source_id": ds}, "pages": [{"properties": project()}]})
+        self.assertEqual(outcome, "deny")
+        agent = session.agent_of(str(self.project))
+        self.assertEqual((agent["agent_id"], agent["connection"]), (registered, COMPANY))  # the older line's connection, still read
+        agent = session.agent_of(str(self.project), {COMPANY: company, PERSONAL: self.personal})
+        self.assertEqual((agent["agent_id"], agent["connection"]), (registered, COMPANY))  # the binding that holds the agent
+
+    def test_each_machine_finds_its_own_connection(self):
+        """The same lines, with no connection name, on two machines whose connections have different names: each start
+        text names its own; the binding holding the agent comes first, then the only binding of the lines' side."""
+        self.git_repo("git@github.com:example-org/shared-agent.git")
+        ident = session.agent_id_for("https://github.com/example-org/shared-agent")
+        (self.project / "CLAUDE.md").write_text(
+            "<!-- abrain setup v1 -->\n## Knowledge\n- This repository belongs to the company workspace; the abrain start text names this "
+            "machine's connection to it.\n- Agent id %s.\n<!-- abrain setup end -->\n" % ident, encoding="utf-8")
+        for name in ("notion-work-a", "notion-work-b"):
+            with self.subTest(name):
+                for child in self.binding_dir.iterdir():
+                    child.unlink()
+                mine = dict(self.company, connection=name, agents={ident: {"enabled": True, "may_write": ["Tasks"], "page_id": new_id("ab0a")}})
+                self.write_binding(mine)
+                self.write_binding(self.personal)
+                code, out, err = self.run_hook("start.py", {"hook_event_name": "SessionStart", "source": "startup"})
+                self.assertEqual(code, 0, err)
+                text = json.loads(out)["hookSpecificOutput"]["additionalContext"]
+                self.assertIn("This repository's agent is %s, via %s:" % (ident, name), text)
+        lone = dict(self.company, connection="notion-lone", agents={})
+        found = session.agent_of(str(self.project), {"notion-lone": lone, PERSONAL: self.personal})
+        self.assertEqual((found["agent_id"], found["connection"], found["side"]), (ident, "notion-lone", "company"))
+        two = session.agent_of(str(self.project), {"notion-lone": lone, "notion-other": dict(lone, connection="notion-other")})
+        self.assertIsNone(two["connection"])  # two company bindings, neither holding the agent: none is guessed
+
+    def test_an_agent_updates_its_own_registry_row_with_what_setup_owns(self):
+        """Through the guard: a set-up agent's re-run of /abrain:setup updates its own registry row (read in the session, naming its
+        id) with the properties setup owns; the scope a person sets (Enabled, May write, Highest level, Access) stays refused to it,
+        as does another agent's row."""
+        self.git_repo("git@github.com:example-org/registered-repo.git")
+        ident = session.agent_id_for("https://github.com/example-org/registered-repo")
+        own, other = new_id("ab31"), new_id("ab32")
+        company = dict(self.company, agents=dict(self.company["agents"], **{ident: {"enabled": True, "may_write": ["Tasks"], "page_id": own}}))
+        self.write_binding(company)
+        (self.project / "CLAUDE.md").write_text("<!-- abrain setup v1 -->\n- Agent id %s.\n<!-- abrain setup end -->\n" % ident, encoding="utf-8")
+        ds = self.company["databases"]["Agents registry"]["data_source_id"]
+        rows = [{"url": "https://app.notion.com/p/%s" % p.replace("-", ""), "Name": n, "Agent id": a, "Kind": "Repository agent", "Enabled": "__YES__",
+                 "May write": json.dumps(["Tasks"]), "Person": json.dumps(["user://" + OWNER]), "Workspaces": json.dumps([COMPANY])}
+                for p, n, a in ((own, "registered-repo", ident), (other, "other-repo", "abr-0000eeee"))]
+        self.post(COMPANY, "notion-query-data-sources", {"data": {"mode": "rows", "data_source_url": "collection://%s" % ds}},
+                  as_mcp_content(json.dumps({"results": rows, "has_more": False})))
+        setup_owned = {"Name": "registered-repo", "Agent id": ident, "Kind": "Repository agent", "Repository": "https://github.com/example-org/registered-repo",
+                       "Person": ["user://" + OWNER], "Workspaces": [COMPANY], "Projects": []}
+        self.assertEqual(self.guard(COMPANY, "notion-update-page", self.update(COMPANY, own, setup_owned)), ("allow", ""))
+        for scope in ({"May write": ["Tasks", "Decisions"]}, {"Highest level": "internal"}, {"Enabled": "__YES__"}, {"Access": [COMPANY_GROUP]}):
+            with self.subTest(scope=sorted(scope)):
+                outcome, reason = self.guard(COMPANY, "notion-update-page", self.update(COMPANY, own, dict(setup_owned, **scope)))
+                self.assertEqual(outcome, "deny")
+                self.assertIn("may not write Agents registry", reason)
+        outcome, _ = self.guard(COMPANY, "notion-update-page", self.update(COMPANY, other, dict(setup_owned, **{"Agent id": "abr-0000eeee", "Name": "other-repo"})))
+        self.assertEqual(outcome, "deny")
+        outcome, _ = self.guard(COMPANY, "notion-update-page", self.update(COMPANY, own, dict(setup_owned, **{"Agent id": "abr-0000eeee"})))
+        self.assertEqual(outcome, "deny")  # its own row, never another id
+
+    def test_lines_naming_another_repository_are_unregistered(self):
+        self.git_repo("git@github.com:example-org/a-fork.git")
+        (self.project / "AGENTS.md").write_text("- Agent id %s. Agent memory: on.\n" % AGENT_OK, encoding="utf-8")
+        outcome, reason = self.create_memory([COMPANY_GROUP])
+        self.assertEqual(outcome, "deny")
+        self.assertIn(session.agent_id_for("https://github.com/example-org/a-fork"), reason)
+
+
+class TestSessionLib(unittest.TestCase):
+    def test_agent_id_is_the_same_for_every_spelling_of_the_origin(self):
+        forms = ["git@github.com:Example-Org/Some-Repo.git", "https://github.com/Example-Org/Some-Repo.git",
+                 "https://user@github.com/example-org/some-repo", "ssh://git@github.com/Example-Org/Some-Repo.git",
+                 "ssh://git@github.com:22/example-org/some-repo/", "https://GitHub.com/Example-Org/Some-Repo"]
+        ids = {session.agent_id_for(f) for f in forms}
+        self.assertEqual(len(ids), 1, ids)
+        self.assertRegex(ids.pop(), r"^abr-[0-9a-f]{8}$")
+        self.assertEqual(session.normalize_origin("git@github.com:Example-Org/Some-Repo.git"), "github.com/example-org/some-repo")
+        self.assertIsNone(session.agent_id_for(""))
+        self.assertIsNone(session.agent_id_for("/local/path/without/host"))
+
+    def test_worktree_points_to_the_common_config(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            main = Path(tmp) / "main"
+            (main / ".git" / "worktrees" / "wt").mkdir(parents=True)
+            (main / ".git" / "config").write_text('[remote "origin"]\n\turl = https://github.com/example-org/r.git\n', encoding="utf-8")
+            (main / ".git" / "worktrees" / "wt" / "commondir").write_text("../..\n", encoding="utf-8")
+            tree = Path(tmp) / "wt"
+            tree.mkdir()
+            (tree / ".git").write_text("gitdir: %s\n" % (main / ".git" / "worktrees" / "wt"), encoding="utf-8")
+            ident = session.agent_id_for("https://github.com/example-org/r")
+            self.assertEqual(session.agent_of(str(tree))["origin_id"], ident)
+            self.assertIsNone(session.agent_of(str(tree))["agent_id"])  # no lines, no agent
+            (tree / "AGENTS.md").write_text("- Agent id %s.\n" % ident, encoding="utf-8")
+            self.assertEqual(session.agent_of(str(tree))["agent_id"], ident)
+
+    def test_parse_fetch_reads_the_page_not_its_children(self):
+        page, ds = new_id("1234"), new_id("5678")
+        found = session.parse_fetch(as_mcp_content(fetch_envelope(page, ds, {"Title": "x", "Access": json.dumps([OWNER])})))
+        self.assertEqual(len(found), 1)
+        page_id, entry = found[0]
+        self.assertEqual(page_id, checks.normalize_id(page))
+        self.assertEqual(entry["data_source_id"], checks.normalize_id(ds))
+        self.assertNotIn("url", entry["properties"])
+        self.assertTrue(entry["complete"])
+        self.assertEqual(session.parse_fetch("plain text"), [])
+        self.assertEqual(len(entry["children"]), 1)  # the pages its content lists, for the wiki's sake; never read as rows
+        envelope = fetch_envelope(page, ds, {"Title": "x"})
+        self.assertEqual(session.parse_fetch(envelope), session.parse_fetch([{"type": "text", "text": envelope}]))
+
+    def test_marker_names(self):
+        self.assertEqual(session.marker_for_skill("/abrain:module"), "schema")
+        self.assertEqual(session.marker_for_skill("abrain:build-workspace"), "schema")
+        self.assertIsNone(session.marker_for_skill("abrain:remember"))
+        self.assertIsNone(session.marker_for_skill("other-plugin:module"))
+
+    def test_binding_folder_precedence(self):
+        self.assertEqual(session.binding_folder({"ABRAIN_BINDING_PATH": "/a", "CLAUDE_PLUGIN_OPTION_BINDING_PATH": "/b"}), Path("/a"))
+        self.assertEqual(session.binding_folder({"CLAUDE_PLUGIN_OPTION_BINDING_PATH": "/b"}), Path("/b"))
+        self.assertEqual(session.binding_folder({}), Path(os.path.expanduser("~/.config/abrain")))
+
+    def test_the_manifest_names_no_connection(self):
+        """One option, the binding folder; the connections are those bound here."""
+        manifest = json.loads((ROOT / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))["userConfig"]
+        self.assertEqual(sorted(manifest), ["binding_path"])
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(session.bound_connections({"ABRAIN_BINDING_PATH": tmp}), [])
+            (Path(tmp) / "any-name.json").write_text(json.dumps({"connection": "any-name", "pack": "company"}), encoding="utf-8")
+            (Path(tmp) / "broken.json").write_text("[1]", encoding="utf-8")
+            self.assertEqual(session.bound_connections({"ABRAIN_BINDING_PATH": tmp}), ["any-name", "broken"])
+
+    def test_binding_named_after_its_connection(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            (folder / "a.json").write_text(json.dumps({"connection": "b", "pack": "company"}), encoding="utf-8")
+            (folder / "c.json").write_text(json.dumps([1]), encoding="utf-8")
+            (folder / "d.json").write_text(json.dumps({"pack": "personal"}), encoding="utf-8")
+            found, errors = session.load_bindings(folder)
+            self.assertEqual(sorted(found), ["d"])
+            self.assertEqual(sorted(errors), ["a", "c"])
+            self.assertEqual(session.load_bindings(folder / "missing"), ({}, {}))
+
+
+class TestHistoryPagesInTheSession(HookCase):
+    """The bound on an entity page: the session's cache marks a history page ``history``, never
+    ``wiki``, and counts the ④ lines it holds from its fetch, its creation and each insert."""
+
+    TITLE = "History — Example shop (1)"
+    PROJECT = {"Name": "Example shop", "Kind": "Client project", "Status": "Active", "Access": json.dumps([OWNER])}
+
+    def setUp(self):
+        super().setUp()
+        self.history_id, self.knowledge_id = new_id("4a4a"), new_id("4b4b")
+
+    def tag(self, page_id, title):
+        return '<page url="https://app.notion.com/p/%s">%s</page>' % (page_id.replace("-", ""), title)
+
+    def fetch_subject(self):
+        ds = self.company["databases"]["Projects"]["data_source_id"]
+        content = "## ① Current state\nSigned.\n## ② Knowledge\n%s\n## ③ Related\n## ④ History\n%s" % (
+            self.tag(self.knowledge_id, "Billing"), self.tag(self.history_id, self.TITLE))
+        self.post(COMPANY, "notion-fetch", {"id": ROW}, as_mcp_content(fetch_envelope(ROW, ds, self.PROJECT, content=content)))
+
+    def fetch_history(self, page_id, count, title=None):
+        content = "\n\n".join([HISTORY_LINE] * count)
+        self.post(COMPANY, "notion-fetch", {"id": page_id}, as_mcp_content(page_envelope(page_id, title or self.TITLE, content)))
+
+    def entry(self, page_id):
+        return session.known_row(self.session_id, COMPANY, page_id, self.env())
+
+    def append(self, page_id, content=HISTORY_LINE, **extra):
+        return dict({"page_id": page_id, "command": "insert_content", "content": content, "position": {"type": "end"}}, **extra)
+
+    def test_a_page_listed_under_its_entity_by_the_history_title_is_a_history_page(self):
+        self.fetch_subject()
+        history, knowledge = self.entry(self.history_id), self.entry(self.knowledge_id)
+        self.assertTrue(history["history"])
+        self.assertFalse(history["wiki"])
+        self.assertIsNone(history["history_lines"])  # listed, its own lines not read yet
+        self.assertTrue(knowledge["wiki"])
+        self.assertFalse(knowledge["history"])
+        outcome, reason = self.guard(COMPANY, "notion-update-page", self.append(self.history_id))
+        self.assertEqual(outcome, "deny")
+        self.assertIn("Timeline / Evidence row", reason)
+        self.assertEqual(self.guard(COMPANY, "notion-create-pages", {"parent": {"page_id": self.knowledge_id},
+                                                                     "pages": [{"properties": {"title": "Annex"}, "content": "No sources."}]})[0], "deny")
+
+    def test_the_hosted_tools_ruled_on_their_target_through_the_hook(self):
+        """The hook looks up the page a tool names in what the session read (``checks.target_ids``), with no
+        write skill needed for the tools ruled on their target alone; a page never read is refused until fetched."""
+        restore = lambda page: {"page": page, "time": "2026-12-01T10:00:00Z"}  # noqa: E731
+        outcome, reason = self.guard(COMPANY, "notion-restore-version", restore(self.history_id), loaded=False)
+        self.assertEqual(outcome, "deny")
+        self.assertIn("was not read in this session", reason)  # nothing read yet: fail closed
+        self.fetch_subject()
+        for page, words in ((ROW, "is an entity page"), (self.history_id, "is an older history page")):
+            with self.subTest(page):
+                outcome, reason = self.guard(COMPANY, "notion-restore-version", restore(page), loaded=False)
+                self.assertEqual(outcome, "deny")
+                self.assertIn(words, reason)
+                self.assertNotIn("write skills", reason)
+                self.assertEqual(self.guard(COMPANY, "notion-delete-pages", {"page_ids": [page]})[0], "deny")
+                self.assertEqual(self.guard(COMPANY, "notion-convert-page-to-skill", {"page_url": "https://app.notion.com/p/%s" % page.replace("-", "")},
+                                            loaded=False)[0], "deny")
+        self.assertEqual(self.guard(COMPANY, "notion-restore-version", restore(self.knowledge_id), loaded=False), ("allow", ""))  # a knowledge page
+        self.assertEqual(self.guard(COMPANY, "notion-delete-pages", {"page_ids": [self.knowledge_id]}), ("allow", ""))
+        outcome, reason = self.guard(COMPANY, "notion-delete-pages", {"page_ids": [self.knowledge_id]}, loaded=False, session_id="a-session-with-no-skill")
+        self.assertEqual(outcome, "deny")
+        self.assertIn("write skills", reason)  # a delete is still one of the brain's writes
+        self.assertEqual(self.guard(COMPANY, "notion-spawn-session", {"agent_url": "agent://x/y", "initial_message": "x"}, loaded=False),
+                         ("allow", ""))  # not refused, and not in the matcher
+        self.assertEqual(self.guard("Notion", "notion-restore-version", restore(new_id("4c4c")), loaded=False), ("allow", ""))  # no binding
+
+    def test_a_database_outside_the_brain_counts_as_read_once_fetched(self):
+        """The rows' cache keeps pages only: a database the session fetched whole is recorded apart (``session.database_read``),
+        so a restore or a move of a database that is not the brain's is not refused for ever as unread."""
+        database, ds = new_id("4d4d"), new_id("4e4e")
+        restore = {"page": database, "time": "2026-12-01T10:00:00Z"}
+        move = {"page_or_database_ids": [database], "new_parent": {"page_id": ROW}}
+        self.assertEqual(self.guard(COMPANY, "notion-restore-version", restore, loaded=False)[0], "deny")
+        self.post(COMPANY, "notion-fetch", {"id": database},
+                  as_mcp_content(fake_notion_mcp.database_text(database, ds, "Reading list", {"Name": {"type": "title"}})))
+        self.assertTrue(session.database_read(self.session_id, COMPANY, ds, self.env()))
+        self.assertEqual(self.guard(COMPANY, "notion-restore-version", restore, loaded=False), ("allow", ""))
+        self.fetch_subject()  # the new parent, read
+        self.assertEqual(self.guard(COMPANY, "notion-move-pages", move), ("allow", ""))
+        brain = self.company["databases"]["Projects"]["database_id"]
+        self.assertEqual(self.guard(COMPANY, "notion-restore-version", {"page": brain, "time": "2026-12-01T10:00:00Z"}, loaded=False)[0], "deny")
+
+    def test_the_lines_are_counted_from_the_fetch_then_from_each_insert(self):
+        self.fetch_subject()
+        self.fetch_history(self.history_id, 49)
+        self.assertEqual(self.entry(self.history_id)["history_lines"], 49)
+        insert = self.append(self.history_id)
+        self.assertEqual(self.guard(COMPANY, "notion-update-page", insert), ("allow", ""))
+        self.post(COMPANY, "notion-update-page", insert, json.dumps({"page_id": self.history_id}))
+        self.assertEqual(self.entry(self.history_id)["history_lines"], 50)
+        outcome, reason = self.guard(COMPANY, "notion-update-page", insert)
+        self.assertEqual(outcome, "deny")
+        self.assertIn("Timeline / Evidence row", reason)
+        self.assertNotIn("« History — Example shop (2) »", reason)  # no next history page is taught
+        self.fetch_subject()  # read again: the page stays a history page, its count kept
+        self.assertTrue(self.entry(self.history_id)["history"])
+        self.assertFalse(self.entry(self.history_id)["wiki"])
+        self.assertEqual(self.entry(self.history_id)["history_lines"], 50)
+        rewrite = {"page_id": self.history_id, "command": "replace_content", "new_str": HISTORY_LINE}
+        self.assertEqual(self.guard(COMPANY, "notion-update-page", rewrite)[0], "deny")
+
+    def test_a_history_page_fetched_alone_is_known_by_its_title(self):
+        """A page under a page shows no parent in its fetch (its ancestor path is empty), so the
+        title alone marks it: the stricter guess."""
+        alone = new_id("4c4c")
+        self.fetch_history(alone, 3, "History — Example shop (4)")
+        entry = self.entry(alone)
+        self.assertTrue(entry["history"])
+        self.assertEqual(entry["history_lines"], 3)
+        # One form only: the former French title marks no history page.
+        french = new_id("4f4f")
+        self.fetch_history(french, 3, "Historique — Example shop (5)")
+        self.assertFalse(self.entry(french)["history"])
+        # The whole shape is required, its em dash and its number.
+        for title in ("History — early days", "History - early days"):
+            page = new_id("4a5a" if "—" in title else "4a5b")
+            self.post(COMPANY, "notion-fetch", {"id": page}, as_mcp_content(page_envelope(page, title, "Text.")))
+            self.assertFalse(self.entry(page)["history"], title)
+        other = new_id("4d4d")
+        self.post(COMPANY, "notion-fetch", {"id": other}, as_mcp_content(page_envelope(other, "Meeting notes", "Text.")))
+        self.assertFalse(self.entry(other)["history"])
+
+    def test_a_history_page_the_session_creates(self):
+        self.fetch_subject()
+        made = new_id("4e4e")
+        create = {"parent": {"page_id": ROW}, "pages": [{"properties": {"title": "History — Example shop (2)"}, "content": HISTORY_LINE}]}
+        self.assertEqual(self.guard(COMPANY, "notion-create-pages", create), ("allow", ""))
+        self.post(COMPANY, "notion-create-pages", create, json.dumps({"pages": [{"id": made, "url": "https://app.notion.com/p/" + made.replace("-", "")}]}))
+        entry = self.entry(made)
+        self.assertTrue(entry["history"])
+        self.assertFalse(entry["wiki"])
+        self.assertEqual(entry["history_lines"], 1)
+        self.assertEqual(self.guard(COMPANY, "notion-update-page", self.append(made)), ("allow", ""))
+        prose = {"parent": {"page_id": ROW}, "pages": [{"properties": {"title": "History — Example shop (3)"}, "content": "Prose."}]}
+        self.assertEqual(self.guard(COMPANY, "notion-create-pages", prose)[0], "deny")
+
+    def test_an_insert_in_the_background_forgets_the_count(self):
+        self.fetch_subject()
+        self.fetch_history(self.history_id, 10)
+        background = self.append(self.history_id, allow_async=True)
+        self.post(COMPANY, "notion-update-page", background, json.dumps({"object": "async_task", "id": "task_" + "0" * 32, "status": "queued"}))
+        self.assertIsNone(self.entry(self.history_id)["history_lines"])
+        outcome, reason = self.guard(COMPANY, "notion-update-page", self.append(self.history_id))
+        self.assertEqual(outcome, "deny")
+        self.assertIn("Timeline / Evidence row", reason)
+
+    def test_parse_fetch_gives_the_children_s_titles_and_the_lines(self):
+        page = new_id("4f4f")
+        found = session.parse_fetch(as_mcp_content(page_envelope(page, self.TITLE, HISTORY_LINE + "<br />" + HISTORY_LINE + "\n\n" + HISTORY_LINE)))
+        self.assertEqual(found[0][1]["history_lines"], 3)
+        # Every paragraph of a history page counts toward its cap, a line in another form too: a count never runs low.
+        found = session.parse_fetch(as_mcp_content(page_envelope(page, self.TITLE, HISTORY_LINE + "\n\nA line Notion shows in another form\n<empty-block/>")))
+        self.assertEqual(found[0][1]["history_lines"], 2)
+        ds = self.company["databases"]["Projects"]["data_source_id"]
+        found = session.parse_fetch(as_mcp_content(fetch_envelope(ROW, ds, self.PROJECT, content=self.tag(self.history_id, self.TITLE))))
+        titles = found[0][1]["child_titles"]
+        self.assertEqual(titles[checks.normalize_id(self.history_id)], self.TITLE)
+
+
+class TestAPageSeenOnlyAsAStub(HookCase):
+    """A fetch the model saw as a stub: its page is marked
+    ``stub`` until a fetch returns it whole, and the guard refuses an edit of its text. A PostToolUse
+    hook gets the tool's own output (https://code.claude.com/docs/en/hooks#posttoolbatch-input): the
+    token-limit wording as text, the "Output too large" one as the whole result, over 50,000
+    characters. Reading the saved file back feeds the
+    guard's other checks; it is never a read of the page."""
+
+    TITLE = "History — Example shop (1)"
+    PROJECT = {"Name": "Example shop", "Kind": "Client project", "Status": "Active", "Access": json.dumps([OWNER])}
+    EDIT = {"page_id": ROW, "command": "update_content", "content_updates": [{"old_str": "Signed.", "new_str": "Delivered."}]}
+
+    def setUp(self):
+        super().setUp()
+        base = Path(self.tmp.name) / "projects" / "folder"
+        self.results = base / "another-session-id" / "tool-results"
+        self.results.mkdir(parents=True)
+        self.transcript = base / "session.jsonl"
+        self.transcript.write_text("", encoding="utf-8")
+        self.ds = self.company["databases"]["Projects"]["data_source_id"]
+
+    def entity(self, size=0):
+        """The entity's fetch as the tool returns it, padded under ② to about ``size`` characters."""
+        content = "## ① Current state\nSigned.\n## ② Knowledge\n%s\n## ③ Related\n## ④ History" % ("Old text. " * (size // 10))
+        return fetch_envelope(ROW, self.ds, self.PROJECT, content=content)
+
+    def token_limit(self, path, characters=57182):
+        return ("Error: result (%s characters) exceeds maximum allowed tokens. Output has been saved to %s.\n"
+                "Format: JSON with schema: {metadata: {type: string}, title: string, url: string, text: string}\n" % ("{:,}".format(characters), path))
+
+    def too_large(self, path, preview):
+        return ("<persisted-output>\nOutput too large (57.8KB). Full output saved to: %s\n\nPreview (first 2KB):\n%s\n...\n</persisted-output>"
+                % (path, preview[:2000]))
+
+    def saved(self, text, name="mcp-notion-fetch-1.txt"):
+        path = self.results / name
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    def post_fetch(self, page_id, response):
+        payload = {"hook_event_name": "PostToolUse", "tool_name": "mcp__%s__notion-fetch" % COMPANY,
+                   "tool_input": {"id": "https://app.notion.com/p/%s" % page_id.replace("-", "")},
+                   "tool_response": response, "transcript_path": str(self.transcript)}
+        code, out, err = self.run_hook("observe.py", payload)
+        self.assertEqual((code, out), (0, ""), err)
+
+    def stub(self, page_id=ROW):
+        return session.stub_of(self.session_id, COMPANY, page_id, self.env())
+
+    def test_the_token_limit_wording_marks_the_page_and_the_file_feeds_the_other_checks(self):
+        self.post_fetch(ROW, as_mcp_content(self.entity()))
+        self.assertIsNone(self.stub())
+        self.assertEqual(self.guard(COMPANY, "notion-update-page", self.EDIT), ("allow", ""))
+        self.post_fetch(ROW, self.token_limit(self.saved(self.entity())))
+        self.assertEqual(self.stub()["wording"], "token-limit")
+        outcome, reason = self.guard(COMPANY, "notion-update-page", self.EDIT)
+        self.assertEqual(outcome, "deny")
+        self.assertIn("too long to read in one fetch", reason)
+        self.assertIn("57,182 characters", reason)
+        known = session.known_row(self.session_id, COMPANY, ROW, self.env())
+        self.assertEqual(known["database"], "Projects")                       # what the file holds, for the other checks
+        under = {"parent": {"page_id": ROW}, "pages": [{"properties": {"title": self.TITLE}, "content": HISTORY_LINE}]}
+        outcome, reason = self.guard(COMPANY, "notion-create-pages", under)  # nor a page under it: it lands in its text
+        self.assertEqual(outcome, "deny")
+        self.assertIn("too long to read in one fetch", reason)
+        self.assertEqual(self.guard(COMPANY, "notion-update-page", {"page_id": ROW, "command": "update_properties",
+                                                                     "properties": {"Status": "Done"}}), ("allow", ""))
+
+    def test_the_too_large_wording_reaches_the_hook_as_the_whole_result(self):
+        """Then a later whole fetch lifts the mark."""
+        big = self.entity(size=52000)
+        self.assertGreater(len(big), 50000)
+        self.post_fetch(ROW, big)
+        self.assertEqual(self.stub()["wording"], "over-limit")
+        outcome, reason = self.guard(COMPANY, "notion-update-page", self.EDIT)
+        self.assertEqual(outcome, "deny")
+        self.assertIn("too long to read in one fetch", reason)
+        self.post_fetch(ROW, self.entity(size=30000))
+        self.assertIsNone(self.stub())
+        self.assertEqual(self.guard(COMPANY, "notion-update-page", self.EDIT), ("allow", ""))
+
+    def test_the_too_large_wording_as_text_is_a_stub_too(self):
+        self.post_fetch(ROW, self.too_large(self.saved(self.entity()), self.entity()))
+        self.assertEqual(self.stub()["wording"], "too-large")
+        self.assertEqual(self.guard(COMPANY, "notion-update-page", self.EDIT)[0], "deny")
+
+    def test_an_unreadable_file_still_marks_the_page_read_whole_before(self):
+        """The latest fetch decides: a whole read earlier in the session does not open the page."""
+        self.post_fetch(ROW, as_mcp_content(self.entity()))
+        self.post_fetch(ROW, self.token_limit(self.results / "gone.txt"))
+        self.assertIsNotNone(self.stub())
+        outcome, reason = self.guard(COMPANY, "notion-update-page", self.EDIT)
+        self.assertEqual(outcome, "deny")
+        self.assertIn("too long to read in one fetch", reason)
+        never = new_id("5a5a")
+        self.post_fetch(never, self.token_limit(self.results / "gone-too.txt"))
+        outcome, reason = self.guard(COMPANY, "notion-update-page", dict(self.EDIT, page_id=never))
+        self.assertEqual(outcome, "deny")
+        self.assertIn("too long to read in one fetch", reason)              # not "fetch it first": a fetch gives the stub again
+
+    def test_the_preview_is_never_a_read(self):
+        """The 2 KB preview of a short history page holds its head and a few lines: they are never
+        taken for the page, nor its count of lines."""
+        page = new_id("5b5b")
+        whole = page_envelope(page, self.TITLE, "\n\n".join([HISTORY_LINE] * 40))
+        self.post_fetch(page, self.too_large(self.results / "gone.txt", whole))
+        self.assertIsNone(session.known_row(self.session_id, COMPANY, page, self.env()))
+        self.assertIsNotNone(self.stub(page))
+        insert = {"page_id": page, "command": "insert_content", "content": HISTORY_LINE, "position": {"type": "end"}}
+        outcome, reason = self.guard(COMPANY, "notion-update-page", insert)
+        self.assertEqual(outcome, "deny")
+        self.assertIn("too long to read in one fetch", reason)
+
+    def test_a_stubbed_history_page_takes_no_line(self):
+        page = new_id("5c5c")
+        self.post_fetch(page, as_mcp_content(page_envelope(page, self.TITLE, "\n\n".join([HISTORY_LINE] * 10))))
+        insert = {"page_id": page, "command": "insert_content", "content": HISTORY_LINE, "position": {"type": "end"}}
+        self.assertEqual(self.guard(COMPANY, "notion-update-page", insert), ("allow", ""))
+        self.post_fetch(page, self.token_limit(self.saved(page_envelope(page, self.TITLE, "\n\n".join([HISTORY_LINE] * 10)), "h.txt")))
+        known = session.known_row(self.session_id, COMPANY, page, self.env())
+        self.assertEqual((known["history"], known["history_lines"]), (True, 10))  # the file feeds the cap's count
+        outcome, reason = self.guard(COMPANY, "notion-update-page", insert)
+        self.assertEqual(outcome, "deny")
+        self.assertIn("History — Example shop (1)", reason)
+
+
+class TestStartTexts(HookCase):
+    """The start-up text: a map, never an order, of memory model v3 in GBrain's words, within the
+    tested bound of 2,700 characters; the detail is the Brain manual's bootstrap page and reference/lookup.md."""
+    AGENT = {"agent_id": "abr-0123abcd", "connection": COMPANY}
+    ENTITIES = {COMPANY: ["Projects", "People", "Organizations"], PERSONAL: ["Dossiers", "People", "Organizations"]}
+
+    def text(self, *connections):
+        both = {COMPANY: self.company, PERSONAL: self.personal}
+        return " ".join(starttext.session_text({c: both[c] for c in connections or (COMPANY,)}, {}, self.AGENT, self.ENTITIES).split())
+
+    def test_the_tested_bound(self):
+        self.assertLessEqual(len(starttext._SESSION_ORDERS), 2700)
+        self.assertLess(len(starttext._SUBAGENT_ORDERS), 1000)
+
+    def test_under_the_limit_in_the_worst_case(self):
+        long = "x" * 2000
+        many = {COMPANY: dict(self.company, perimeter=long), PERSONAL: dict(self.personal, perimeter=long),
+                "notion-third-test": dict(self.company, connection="notion-third-test", perimeter=long)}
+        for render in (starttext.session_text, starttext.subagent_text):
+            for case in ({"bindings": many, "errors": {"notion-broken": "x"}}, {"bindings": {}, "errors": {}},
+                         {"bindings": {COMPANY: self.company, PERSONAL: self.personal}, "errors": {}}):
+                with self.subTest(render=render.__name__, case=sorted(case["bindings"])):
+                    text = render(case["bindings"], case["errors"], self.AGENT)
+                    statements = "\n".join(line for line in text.split("\n") if not line.startswith("  "))
+                    self.assertLess(len(statements), starttext.LIMIT)
+                    self.assertTrue(text.startswith("abrain: ") if (case["bindings"] or render is starttext.session_text) else text == "", text[:80])
+                    self.assertLess(len(render(case["bindings"], case["errors"], self.AGENT, self.ENTITIES)), 10000)
+
+    def test_the_v3_layout_in_gbrains_words(self):
+        """The entity pages and their compiled truth, the timeline, decisions, facts and takes
+        as rows linked to them, the wikis, the bootstrap page, Agent Memory read by the agent's own scope plus Global, native
+        memory for the person; GBrain's words, each v3 database named once beside its GBrain word."""
+        layout = self.text()[:self.text().index("Where answers sit")]
+        for words in ("follows GBrain's model", "An entity has one entity page, a row of its database", "Concepts for offers, tools, terms",
+                      "its compiled truth (under 2 KB) say where it stands", "the views at its foot are not in a fetch",
+                      "Its timeline, decisions, facts and takes are rows linked to it", "Timeline / Evidence (the timeline:",
+                      "never edited", "Decisions (the register", "Facts & Beliefs (Kind fact, take, bet or hunch; Active or Superseded)",
+                      "Meetings and Sources: the evidence", "Lasting knowledge: the wikis", "the Brain manual's Bootstrap index and schema page lists every base",
+                      "Agent Memory holds agents' lessons and guardrails: an agent's own rows and the Global ones, which bear on a text for a person",
+                      "Notion's own memory is a person's context, never authority on an entity"):
+            self.assertIn(words, layout)
+        for gone in ("①", "②", "③", "④", "Memory archive", "history pages", "Products", "Glossary", "subject"):
+            self.assertNotIn(gone, self.text())
+
+    def test_the_reading_of_imported_statuses(self):
+        """Timeline's Status is the old system's value, history; an empty Decisions Status beside Imported status is an
+        imported decision not yet reviewed."""
+        text = self.text()
+        self.assertIn("its Imported status is history", text)  # 3.0.6: the contract applied
+        self.assertIn("an empty Status beside Imported status: an imported decision not yet reviewed", text)
+        self.assertIn("Decisions (the register: Status, Scope and Why;", text)
+
+    def test_the_scoped_read_sentence_and_its_switch(self):
+        """GBrain's entity-scoped facts, as information; ABRAIN_SCOPED_READ=off leaves the sentence out."""
+        # One case's reason is never another's, and a session that answers loads no skill: the start text has to say it.
+        # Another entity's decision is read with its Scope and Why, to understand it; the person is asked.
+        sentence = ("Another entity's decision or reason is context, read with its Scope and Why, never the answer here: when it seems "
+                    "to fit, the person is asked.")
+        self.assertEqual(self.text().count(sentence), 1)
+        old = os.environ.get("ABRAIN_SCOPED_READ")
+        os.environ["ABRAIN_SCOPED_READ"] = "off"
+        try:
+            self.assertNotIn(sentence, self.text())
+        finally:
+            if old is None:
+                os.environ.pop("ABRAIN_SCOPED_READ")
+            else:
+                os.environ["ABRAIN_SCOPED_READ"] = old
+
+    def test_brain_first_lookup_as_a_fact_and_the_lookup_table(self):
+        """GBrain's brain-first lookup is named, never as a sequence; the lookup table is given by
+        its path on its own line, outside the statements' budget."""
+        text = starttext.session_text({COMPANY: self.company}, {}, self.AGENT, self.ENTITIES)
+        self.assertIn("Where answers sit (GBrain's brain-first lookup):", text)
+        self.assertIn("  lookup table: %s" % starttext.LOOKUP, text)
+        self.assertTrue(starttext.LOOKUP.is_file())
+        for order in ("mandatory", "first,", "before calling", "must", "always", "only when", "follows one path"):
+            self.assertNotIn(order, text[:text.index("Workspaces:")])
+
+    def test_where_answers_sit(self):
+        where = self.text()[self.text().index("Where answers sit"):]
+        for words in ("what happened and why, in an entity's timeline rows, then the row they cite", "what was decided, in Decisions",
+                      "a changing value, in Facts & Beliefs", "how a thing is done, in the wikis"):
+            self.assertIn(words, where)
+
+    def test_the_tools_and_the_whole_workspace(self):
+        """The search tools take connection; a restriction is an option beside the whole workspace."""
+        text = self.text()
+        for words in ("notion-search matches words, notion-ai-search meaning", "both take connection (below)",
+                      "data_source_url (one database) or page_url (a page and those under it), or neither for the whole workspace, "
+                      "pages outside this structure included"):
+            self.assertIn(words, text)
+        self.assertNotIn("pass workspace", text)
+        self.assertNotIn("How to search is the session's choice.", text)  # it tells a session nothing
+
+    def test_the_answer_and_not_found(self):
+        text = self.text()
+        self.assertIn("An answer gives its Notion links; what was not found is said plainly, with the pages read and whom to ask.", text)
+        self.assertIn("When a compiled truth and a newer row disagree, the answer says so with both links.", text)
+        for gone in ("no guess", "naming only", '"not found"'):
+            self.assertNotIn(gone, text)
+
+    def test_a_durable_fact_is_ingested_at_once_without_asking(self):
+        """The write skill is GBrain's ingest."""
+        text = self.text()
+        line = ("a durable fact that changes an entity's state (decision, status, date, amount, owner, next step) is ingested by "
+                "abrain:ingest at once, without asking;")
+        self.assertEqual(text.count(line), 1)
+        self.assertLess(text.index("is it still true if the agent changes?"), text.index(line))
+        self.assertLess(text.index(line), text.index("abrain:remember"))
+        self.assertNotIn("publish", text.replace(str(ROOT), ""))  # the lookup table's path is the checkout's, whatever its folder is named
+
+    def test_the_guards_v3_refusals_are_named(self):
+        for words in ("an edited timeline row", "a rewritten Accepted decision", "a fact superseded without its successor",
+                      "a compiled truth over 2,048 bytes", "an entity page rewritten whole"):
+            self.assertIn(words, starttext._SESSION_ORDERS)
+
+    def test_the_read_map(self):
+        """The ids a lookup uses: the entity databases, the timeline (under any name a binding gives it), the back-office
+        registers and Agent Memory, the person writing."""
+        text = starttext.session_text({COMPANY: self.company}, {}, self.AGENT, self.ENTITIES)
+        for name in ("Timeline / Evidence", "Organizations", "Decisions", "Facts & Beliefs", "Agent Memory"):
+            self.assertIn("%s collection://%s" % (name, self.company["databases"][name]["data_source_id"]), text)
+        self.assertNotIn(self.company["databases"]["Tasks"]["data_source_id"], text)
+        self.assertIn("the person writing, in Access, Owner or any people field, %s" % checks.person_value(self.company["bound_user_id"]), text)
+        archive = {"data_source_id": new_id("a1a1")}
+        others = {n: d for n, d in self.company["databases"].items() if n not in checks.MEMORY_ARCHIVE_NAMES | {"Memories"}}
+        for name in ("Timeline / Evidence", "Memory archive (old OS)", "Memory", "Memories"):
+            with self.subTest(name):
+                found = starttext.read_map(dict(self.company, databases=dict(others, **{name: archive})), ["Organizations"])
+                self.assertEqual(found.count("Timeline / Evidence collection://%s" % archive["data_source_id"]), 1)
+
+    def test_the_read_map_gives_the_wikis_and_the_bootstrap_page(self):
+        """The wikis and the Brain manual's bootstrap page the binding records are in the read map (outside the
+        statements' bound), so a read narrows to a wiki and the place to start is one fetch away; a binding without them is unchanged."""
+        delivery, boot, direction = new_id("d1d1"), new_id("b0b0"), new_id("d2d2")
+        binding = dict(self.company, wikis={"Delivery & Clients": {"page_id": new_id("d1d2"), "data_source_id": delivery},
+                                            "Direction, HR & Legal": {"page_id": direction}},
+                       pages=dict(self.company["pages"], bootstrap={"page_id": boot}))
+        found = starttext.read_map(binding, ["Organizations"])
+        self.assertIn("the Brain manual's bootstrap page %s" % boot, found)
+        self.assertIn("Delivery & Clients wiki collection://%s" % delivery, found)
+        self.assertIn("Direction, HR & Legal wiki page %s (not a wiki yet)" % direction, found)
+        self.assertNotIn("bootstrap", starttext.read_map(self.company, ["Organizations"]))
+        text = starttext.session_text({COMPANY: binding}, {}, self.AGENT, self.ENTITIES)
+        statements = "\n".join(line for line in text.split("\n") if not line.startswith("  "))
+        self.assertLessEqual(len(statements), starttext.LIMIT)
+
+    def test_the_agents_registry_row_for_agent_memory(self):
+        """Agent Memory's Agent relation names the agent's registry row, so the read map gives it when the
+        binding records it; a headless session gets it the same way, from the SessionStart hook."""
+        row = new_id("ag01")
+        binding = dict(self.company, agents={"abr-0123abcd": {"enabled": True, "may_write": ["Agent Memory"], "page_id": row}})
+        text = starttext.session_text({COMPANY: binding}, {}, self.AGENT, self.ENTITIES)
+        self.assertIn("this repository's agent abr-0123abcd, its Agents registry row %s" % row, text)
+        self.assertNotIn("its Agents registry row", starttext.session_text({COMPANY: self.company}, {}, self.AGENT, self.ENTITIES))
+
+    def test_the_start_text_fits_the_limit_with_the_fixture_bindings(self):
+        both = {COMPANY: self.company, PERSONAL: self.personal}
+        for render in (starttext.session_text, starttext.subagent_text):
+            with self.subTest(render.__name__):
+                text = render(both, {}, self.AGENT, self.ENTITIES)
+                statements = "\n".join(line for line in text.split("\n") if not line.startswith("  "))
+                self.assertLessEqual(len(statements), starttext.LIMIT)
+                self.assertNotIn("…", text)
+                self.assertIn("- %s: %s" % (COMPANY, COMPANY_PERIMETER), text)
+                self.assertIn("- %s: %s" % (PERSONAL, PERSONAL_PERIMETER), text)
+                self.assertEqual(text.count("  ids: "), 2)
+                self.assertLess(len(text), 10000)
+        room = starttext.perimeter_room(both, {}, self.AGENT)
+        self.assertEqual(room["kept"], room["lengths"])
+
+    def test_the_subagent_text_says_the_same_structure(self):
+        text = starttext.subagent_text({COMPANY: self.company}, {}, self.AGENT)
+        for words in ("entity page", "compiled truth", "Timeline / Evidence", "Decisions", "Facts & Beliefs", "wikis", "Agent Memory",
+                      "Bootstrap index and schema page", "A Timeline row's Imported status is history", "an imported decision not yet reviewed",
+                      "never authority on an entity", "take connection, the connection name below", "neither for the whole workspace"):
+            self.assertIn(words, text)
+
+    def test_the_texts_are_statements_not_orders(self):
+        """https://code.claude.com/docs/en/hooks#add-context-for-claude: factual statements."""
+        for text in (starttext._SESSION_ORDERS, starttext._SUBAGENT_ORDERS):
+            for word in ("You must", "MUST", "ALWAYS", "NEVER", "relentlessly", "IMPORTANT"):
+                self.assertNotIn(word, text)
+
+    def test_the_agent_line_whenever_the_repository_has_an_agent(self):
+        """The repository's agent is named whenever it has one, in every session (a headless one too:
+        the SessionStart hook gives it), with its Agent field and its own Agent Memory rows."""
+        # The machine's own connection; its Agent Memory rows are its own and those of the projects its lines name.
+        line = ("This repository's agent is abr-0123abcd, via %s: its rows name it in their Agent field; Agent Memory's rows of it and of "
+                "its lines' projects are its own." % COMPANY)
+        for modules in (["crm", "content", "wiki"], ["crm", "content", "wiki", "agent-memory", "routines"], ["crm"]):
+            binding = dict(self.company, modules=modules)
+            for render in (starttext.session_text, starttext.subagent_text):
+                with self.subTest(modules=modules, render=render.__name__):
+                    self.assertEqual(render({COMPANY: binding}, {}, self.AGENT).count(line), 1)
+        unbound = starttext.session_text({COMPANY: self.company}, {}, {"agent_id": "abr-0123abcd", "connection": None})
+        self.assertIn("This repository's agent is abr-0123abcd: its rows name it", unbound)  # no connection found: none named
+        for agent in (None, {}, {"agent_id": None}, {"agent_id": session.UNREGISTERED_PREFIX + "abr-0123abcd"}):
+            with self.subTest(agent=agent):
+                self.assertNotIn("This repository's agent", starttext.session_text({COMPANY: self.company}, {}, agent))
+
+    def test_no_agent_line_in_a_persons_folder(self):
+        """A folder with an origin and no abrain lines is its person's; the start text names no agent."""
+        (self.project / ".git").mkdir()
+        (self.project / ".git" / "config").write_text('[remote "origin"]\n\turl = git@github.com:example-org/mine.git\n', encoding="utf-8")
+        code, out, err = self.run_hook("start.py", {"hook_event_name": "SessionStart", "source": "startup"})
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("This repository's agent", json.loads(out)["hookSpecificOutput"]["additionalContext"])
+
+    def test_no_binding_names_connect_and_no_connection(self):
+        text = starttext.session_text({}, {}, None)
+        self.assertIn("/abrain:connect", text)
+        self.assertNotIn("notion-", text)
+        self.assertLess(len(text), 160)
+        self.assertEqual(starttext.subagent_text({}, {}, None), "")
+
+    def test_hook_returns_additional_context_for_both_events(self):
+        for event in ("SessionStart", "SubagentStart"):
+            with self.subTest(event):
+                payload = {"hook_event_name": event, "source": "startup"} if event == "SessionStart" else {
+                    "hook_event_name": event, "agent_id": "agent-x", "agent_type": "Explore"}
+                code, out, err = self.run_hook("start.py", payload)
+                self.assertEqual(code, 0, err)
+                output = json.loads(out)["hookSpecificOutput"]
+                self.assertEqual(output["hookEventName"], event)
+                self.assertIn(COMPANY_PERIMETER, output["additionalContext"])
+                self.assertIn("Timeline / Evidence collection://", output["additionalContext"])
+                self.assertLess(len(output["additionalContext"]), 10000)
+
+    def test_the_hook_still_gives_the_orders_without_bindings(self):
+        for child in self.binding_dir.iterdir():
+            child.unlink()
+        code, out, err = self.run_hook("start.py", {"hook_event_name": "SessionStart", "source": "startup"})
+        self.assertEqual(code, 0, err)
+        text = json.loads(out)["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("/abrain:connect binds each one", text)
+        self.assertNotIn("Where answers sit", text)  # a session that touches no Notion carries one line
+        code, out, err = self.run_hook("start.py", {"hook_event_name": "SubagentStart", "agent_id": "a", "agent_type": "abrain:helper"})
+        self.assertEqual((code, out), (0, ""), err)
+
+
+class TestSearchInTheHook(HookCase):
+    """No hook holds a search. A session, or a subagent, searches as it needs, through a
+    connection or the plugin's search server, restricted or over the whole workspace."""
+
+    def test_the_guard_leaves_every_search_alone(self):
+        server = {"name": "plugin:abrain:notion"}
+        for agent_type in (None, "abrain:recall", "Explore"):
+            extra = {"agent_type": agent_type} if agent_type else {}
+            self.assertEqual(self.guard(COMPANY, "notion-search", {"query": "day rate"}, loaded=False, **extra), ("allow", ""))
+            for tool in ("notion-search", "notion-ai-search"):
+                self.assertEqual(self.guard("plugin_abrain_notion", tool, {"query": "x", "connection": COMPANY}, loaded=False,
+                                            mcp_server=server, **extra), ("allow", ""))
+
+    def test_the_connection_argument_names_the_binding_for_the_hooks(self):
+        """A call to the plugin's search server names its workspace by `connection`, and
+        the hooks resolve it from there (``session.connection_of``); the old key `workspace` no longer
+        names one when two are bound. A call through a connection is named by its server, whatever
+        its arguments."""
+        both = {COMPANY: self.company, PERSONAL: self.personal}
+        for name in ("mcp__plugin_abrain_notion__notion-search", "mcp__plugin_abrain_notion__notion-ai-search"):
+            with self.subTest(name):
+                event = {"tool_name": name, "mcp_server": {"name": "plugin:abrain:notion"}}
+                self.assertEqual(session.connection_of(dict(event, tool_input={"query": "x", "connection": PERSONAL}), both)[0], PERSONAL)
+                self.assertEqual(session.connection_of(dict(event, tool_input={"query": "x", "connection": COMPANY}), both)[0], COMPANY)
+                self.assertIsNone(session.connection_of(dict(event, tool_input={"query": "x", "workspace": PERSONAL}), both)[0])
+                self.assertEqual(session.connection_of(dict(event, tool_input={"query": "x"}), {COMPANY: self.company})[0], COMPANY)
+        fetch = {"tool_name": "mcp__%s__notion-fetch" % COMPANY, "tool_input": {"id": "x", "connection": PERSONAL}}
+        self.assertEqual(session.connection_of(fetch, both)[0], COMPANY)
+
+    def test_an_unbound_machine_is_left_alone(self):
+        for child in self.binding_dir.iterdir():
+            child.unlink()
+        self.assertEqual(self.guard(COMPANY, "notion-search", {"query": "x"}, loaded=False), ("allow", ""))
+
+
+class TestHooksFile(unittest.TestCase):
+    def setUp(self):
+        self.config = json.loads((HOOKS / "hooks.json").read_text(encoding="utf-8"))["hooks"]
+
+    def matcher(self, event, index=0):
+        return re.compile(self.config[event][index]["matcher"])
+
+    def test_guard_matcher(self):
+        """The matcher holds exactly the tools ``checks.HOSTED_TOOLS`` guards: the brain's writes, the tools
+        ruled on their target, the Custom Agent sessions; never a read or a write left unguarded (comments, suggestions,
+        attachments, favourites)."""
+        guard = self.matcher("PreToolUse")
+        for tool, (status, _rule) in sorted(checks.HOSTED_TOOLS.items()):
+            for server in ("notion-company", "claude_ai_Notion", "plugin_x_notion", "Notion"):
+                self.assertEqual(bool(guard.search("mcp__%s__%s" % (server, tool))), tool in checks.GUARDED_TOOLS, tool)
+            self.assertEqual(tool in checks.GUARDED_TOOLS, status in ("checked", "target"), tool)
+        for name in ("mcp__notion-company__notion-fetch", "Bash", "mcp__x__notion-search", "mcp__x__notion-ai-search",
+                     "mcp__x__notion-query-data-sources", "mcp__x__notion-get-comments", "mcp__x__notion-list-pages",
+                     "mcp__x__other-create-pages", "mcp__x__notion-create-comment", "mcp__x__notion-restore-pages",
+                     "mcp__x__notion-restore-version-x", "mcp__x__notion-create-suggested-edit", "mcp__x__notion-spawn-session",
+                     "mcp__x__notion-send-message-to-session"):
+            self.assertFalse(guard.search(name), name)
+        self.assertNotIn("SubagentStart", self.config)  # the plugin ships no agent, so no subagent is its own
+        handler = self.config["PreToolUse"][0]["hooks"][0]
+        self.assertEqual(handler.get("onFailure"), "block")
+
+    def test_a_typed_write_skill_reaches_the_observer(self):
+        """A typed /abrain:ingest opens the writes. UserPromptExpansion
+        "Matches on command_name", which the hooks page shows namespaced
+        ("my-plugin:example-skill", https://code.claude.com/docs/en/hooks#userpromptexpansion):
+        every write skill and writing command is in the matcher; the folded skills are not."""
+        observe = next(g for g in self.config["UserPromptExpansion"] if g["hooks"][0]["args"][-1].endswith("/hooks/observe.py"))
+        matcher = re.compile(observe["matcher"])
+        for name in sorted(checks.WRITE_SKILLS | checks.WRITING_COMMANDS):
+            self.assertTrue(matcher.search(name), name)
+        for name in ("abrain:wiki", "abrain:records", "abrain:connect", "abrain:doctor", "abrain:check", "publish", "other:publish"):
+            self.assertFalse(matcher.search(name), name)
+
+    def test_every_typed_command_reaches_its_hook(self):
+        """doctor, once named check, is GBrain's counterpart (``gbrain doctor``). A plugin skill's command is
+        ``/<plugin>:<name>`` (https://code.claude.com/docs/en/skills#how-a-skill-gets-its-command-name) and UserPromptExpansion
+        matches ``command_name`` (https://code.claude.com/docs/en/hooks#userpromptexpansion): each command of ``runs.COMMANDS``
+        reaches command.py, the old name no longer does, and each has its skill folder, named as its command."""
+        group = next(g for g in self.config["UserPromptExpansion"] if g["hooks"][0]["args"][-1].endswith("/hooks/command.py"))
+        matcher = re.compile(group["matcher"])
+        for command in runs.COMMANDS:
+            self.assertTrue(matcher.search("abrain:" + command), command)
+            skill = ROOT / "skills" / command / "SKILL.md"
+            self.assertTrue(skill.is_file(), command)
+            self.assertIn("\nname: %s\n" % command, skill.read_text(encoding="utf-8"))
+        self.assertIn("doctor", runs.COMMANDS)
+        for old in ("abrain:check", "abrain:ingest", "abrain:remember"):
+            self.assertFalse(matcher.search(old), old)
+        self.assertFalse((ROOT / "skills" / "check").exists())
+
+    def test_the_guard_is_the_only_pre_tool_hook(self):
+        """No search matcher and no Agent matcher: the plugin ships no read-only agent to hold."""
+        self.assertEqual(len(self.config["PreToolUse"]), 1)
+        self.assertTrue(self.config["PreToolUse"][0]["hooks"][0]["args"][-1].endswith("/hooks/guard.py"))
+
+    def test_every_script_exists_and_runs_in_exec_form(self):
+        for event, groups in self.config.items():
+            for group in groups:
+                for handler in group["hooks"]:
+                    self.assertEqual(handler["type"], "command")
+                    self.assertEqual(handler["command"], "python3")
+                    script = handler["args"][-1].replace("${CLAUDE_PLUGIN_ROOT}", str(ROOT))
+                    self.assertTrue(Path(script).is_file(), script)
+
+
+class TestRealResultShapes(HookCase):
+    """The session's cache on the result shapes the hosted Notion MCP returned on 02-12-2026, as the
+    stand-in returns them, ids and values invented. A hook receives the result as a JSON string,
+    more rarely as a list of content blocks: both forms are fed."""
+
+    def setUp(self):
+        super().setUp()
+        self.view = new_id("7e7e")
+        self.company["databases"]["Memory"]["view_ids"] = [self.view.replace("-", "")]
+        self.write_binding(self.company)
+        self.ds = self.company["databases"]["Memory"]["data_source_id"]
+        self.widen = self.update(COMPANY, ROW, {"Access": [OWNER, COLLEAGUE]})
+
+    def real_fetch(self, page_id, properties, deleted=False, form="string"):
+        row = {"data_source_id": self.ds, "database": "Memory", "database_id": self.company["databases"]["Memory"]["database_id"],
+               "properties": properties, "title": properties.get("Title", ""), "content": "Body.", "deleted": deleted}
+        text = fake_notion_mcp.row_text(page_id, row)
+        self.post(COMPANY, "notion-fetch", {"id": "https://app.notion.com/p/%s?pvs=204" % page_id.replace("-", "")},
+                  text if form == "string" else as_mcp_content(text))
+
+    def rows(self, query, rows):
+        """A query's result in the rows/view form: properties, then the page's address."""
+        out = {"results": [dict(props, url="https://app.notion.com/p/%s" % page.replace("-", "")) for page, props in rows], "has_more": True}
+        if query["data"].get("mode") == "view":
+            out["next_cursor"] = "cursor-0001"
+        self.post(COMPANY, "notion-query-data-sources", query, json.dumps(out))
+
+    def stand_in(self):
+        """The stand-in, on a workspace holding the Memory data source and the row ROW."""
+        memories = self.company["databases"]["Memory"]
+        return fake_notion_mcp.Notion({"schemas": {self.ds: {"name": "Memory", "database_id": memories["database_id"], "schema": {}}},
+                                       "rows": {ROW: {"data_source_id": self.ds, "database": "Memory", "properties": {}}}})
+
+    def known(self, page_id=ROW):
+        return session.known_row(self.session_id, COMPANY, page_id, self.env())
+
+    # The trash.
+    def test_a_row_fetched_in_the_trash_takes_no_update_until_fetched_live(self):
+        self.real_fetch(ROW, memory(Sensitive="Health", Access=[OWNER]), deleted=True)
+        self.assertTrue(self.known()["deleted"])
+        outcome, reason = self.guard(COMPANY, "notion-update-page", self.update(COMPANY, ROW, {"Compiled?": True}))
+        self.assertEqual(outcome, "deny")
+        self.assertIn("the page is in the trash: restore it in Notion, then retry", reason)
+        # A query says nothing about the trash: the state the last fetch saw is kept.
+        self.rows({"data": {"mode": "rows", "data_source_url": "collection://" + self.ds}}, [(ROW, {"Title": "x", "Type": "Event"})])
+        self.assertTrue(self.known()["deleted"])
+        self.assertEqual(self.guard(COMPANY, "notion-update-page", self.update(COMPANY, ROW, {"Compiled?": True}))[0], "deny")
+        # Restored in Notion, then fetched again: judged as a live row.
+        self.real_fetch(ROW, memory(Sensitive="Health", Access=[OWNER]), form="list")
+        self.assertFalse(self.known()["deleted"])
+        self.assertEqual(self.guard(COMPANY, "notion-update-page", self.update(COMPANY, ROW, {"Compiled?": True})), ("allow", ""))
+        self.assertEqual(self.guard(COMPANY, "notion-update-page", self.widen)[0], "ask")
+
+    def test_a_trashed_page_outside_the_pack_is_refused_too(self):
+        page = new_id("eeef")
+        text = fake_notion_mcp.row_text(page, {"title": "Loose notes", "deleted": True})
+        self.post(COMPANY, "notion-fetch", {"id": page}, text)
+        outcome, reason = self.guard(COMPANY, "notion-update-page", {"page_id": page, "command": "replace_content", "new_str": "x"})
+        self.assertEqual(outcome, "deny")
+        self.assertIn("in the trash", reason)
+
+    # A view's address is view://<uuid>.
+    def test_a_view_the_binding_lists_is_a_query_of_its_database(self):
+        query = {"data": {"mode": "view", "view_url": "view://%s" % self.view, "page_size": 2}}
+        self.rows(query, [(ROW, {"Title": "Pay talk", "Access": json.dumps([OWNER]), "Sensitive": "Health"})])
+        self.assertEqual(self.known()["database"], "Memory")
+        self.assertEqual(self.guard(COMPANY, "notion-update-page", self.widen)[0], "ask")
+
+    def test_a_view_the_binding_does_not_list_keeps_nothing(self):
+        query = {"data": {"mode": "view", "view_url": "view://%s" % new_id("7e7f"), "page_size": 2}}
+        self.rows(query, [(ROW, {"Title": "Pay talk", "Access": json.dumps([OWNER]), "Sensitive": "None"})])
+        self.assertIsNone(self.known())
+        self.assertEqual(self.guard(COMPANY, "notion-update-page", self.widen)[0], "deny")
+
+    def test_the_database_address_form_of_a_view_still_reads(self):
+        db = self.company["databases"]["Memory"]["database_id"].replace("-", "")
+        query = {"data": {"mode": "view", "view_url": "https://www.notion.so/%s?v=%s" % (db, self.view.replace("-", ""))}}
+        self.rows(query, [(ROW, {"Title": "Pay talk", "Access": json.dumps([OWNER]), "Sensitive": "Health"})])
+        self.assertIn(self.known()["database"], checks.MEMORY_ARCHIVE_NAMES)  # the pack's name for the old Memory database
+
+    # One property, several spellings.
+    def test_a_property_read_in_two_modes_is_stored_in_one_form(self):
+        self.real_fetch(ROW, memory(Title='Sync <b><date start="2025-03-04" start-time="10:00" time-zone="America/Chicago" /></b>',
+                                     Access=[OWNER]))
+        self.assertEqual(self.known()["properties"]["Title"], "Sync 2025-03-04 10:00")
+        rows_form = {"Title": "Sync", "Written on": "2025-03-04T05:06:07.890Z"}
+        self.rows({"data": {"mode": "rows", "data_source_url": "collection://" + self.ds}}, [(ROW, rows_form)])
+        first = self.known()["properties"]["Written on"]
+        sql = {"data": {"mode": "sql", "data_source_urls": ["collection://" + self.ds],
+                        "query": 'SELECT * FROM "collection://%s" ORDER BY createdTime ASC LIMIT 2' % self.ds}}
+        sql_row = {"id": ROW, "url": "https://app.notion.com/%s" % ROW.replace("-", ""), "createdTime": "2025-03-04 05:06:07Z",
+                   "Title": "Sync", "Written on": "2025-03-04 05:06:07Z"}
+        self.post(COMPANY, "notion-query-data-sources", sql, json.dumps({"results": [sql_row], "has_more": False, "data_source_ids": [self.ds]}))
+        self.assertEqual(self.known()["properties"]["Written on"], first)
+        self.assertEqual(first, "2025-03-04T05:06:07Z")
+        self.assertNotIn("createdTime", self.known()["properties"])
+        self.assertTrue(self.known()["complete"])  # partial reads merged into the fetched row
+
+    def test_an_sql_query_that_can_rename_a_column_keeps_nothing(self):
+        for query in ('SELECT url, \'None\' AS "Sensitive" FROM "collection://%s"', 'SELECT url, \'None\' "Sensitive" FROM "collection://%s"',
+                      'SELECT a.url, b."Sensitive" FROM "collection://%s" a JOIN "collection://%s" b'):
+            text = query.replace("%s", self.ds)
+            self.assertFalse(session.sql_keeps_columns(text), text)
+            self.post(COMPANY, "notion-query-data-sources", {"data": {"mode": "sql", "data_source_urls": ["collection://" + self.ds], "query": text}},
+                      json.dumps({"results": [{"url": "https://app.notion.com/%s" % ROW.replace("-", ""), "Sensitive": "None", "Access": [OWNER]}],
+                                  "has_more": False, "data_source_ids": [self.ds]}))
+            self.assertIsNone(self.known())
+        for text in ('SELECT * FROM "collection://x" ORDER BY createdTime ASC LIMIT 2', 'SELECT url, "Access", Sensitive FROM t WHERE "Title" = ?'):
+            self.assertTrue(session.sql_keeps_columns(text), text)
+
+    # A create or update that ran in the background.
+    def test_a_create_that_returned_a_task_keeps_nothing(self):
+        tool_input = {"parent": {"data_source_id": self.ds}, "pages": [{"properties": memory(Sensitive="Health", Access=[OWNER])}]}
+        notion = self.stand_in()
+        task = notion.call("notion-create-pages", dict(tool_input, allow_async=True))
+        self.assertIn("async_task", task)
+        self.assertEqual(session.created_ids(tool_input, task), [])
+        # Even a task id shaped like a page id is never taken for one.
+        disguised = json.dumps({"async_task": {"task_id": new_id("7a5c"), "status": "queued"}})
+        self.assertEqual(session.created_ids(tool_input, disguised), [])
+        self.assertEqual(session.created_ids(dict(tool_input, allow_async=True), json.dumps({"pages": [{"id": new_id("7a5d")}]})), [])
+        self.post(COMPANY, "notion-create-pages", tool_input, disguised)
+        self.assertEqual(list((self.state_dir / "sessions").glob("*/pages/*.json")), [])
+        made = notion.call("notion-create-pages", dict(tool_input, allow_async=False))
+        self.assertEqual(len(session.created_ids(dict(tool_input, allow_async=False), made)), 1)
+
+    def test_an_update_that_returned_a_task_forgets_what_it_wrote(self):
+        self.real_fetch(ROW, memory(Sensitive="None", Access=[OWNER]))
+        mark = dict(self.update(COMPANY, ROW, {"Sensitive": "Health"}), allow_async=True)
+        self.post(COMPANY, "notion-update-page", mark, self.stand_in().call("notion-update-page", mark))
+        self.assertNotIn("Sensitive", self.known()["properties"])
+        self.assertFalse(self.known()["complete"])
+        outcome, reason = self.guard(COMPANY, "notion-update-page", self.widen)
+        self.assertEqual(outcome, "deny")
+        self.assertIn("Sensitive", reason)
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+class TestV3GuardThroughTheHooks(HookCase):
+    """End to end: what the session read feeds the v3 rules. A fetched entity page's compiled truth is kept,
+    so an edit inside it is measured against the 2,048-byte cap; a row the session wrote whose Supersedes names an older one
+    lets that one take Status Superseded."""
+
+    def fetch_row(self, page_id, database, properties, content):
+        entry = self.company["databases"][database]
+        row = {"data_source_id": entry["data_source_id"], "database": database, "database_id": entry["database_id"],
+               "properties": properties, "title": "", "content": content}
+        self.post(COMPANY, "notion-fetch", {"id": "https://app.notion.com/p/%s" % page_id.replace("-", "")},
+                  fake_notion_mcp.row_text(page_id, row))
+
+    def test_an_edit_inside_the_compiled_truth_is_measured_on_what_was_read(self):
+        page = new_id("c7c7")
+        text = "The project is live. " + "x" * 2000
+        self.fetch_row(page, "Projects", {"Name": "Example shop"}, "## Compiled truth\n%s\n## ③ Related\n" % text)
+        self.assertEqual(session.known_row(self.session_id, COMPANY, page, self.env())["compiled_truth"], text)
+        small = {"page_id": page, "command": "update_content", "content_updates": [{"old_str": "The project is live.", "new_str": "The project is paused."}]}
+        self.assertEqual(self.guard(COMPANY, "notion-update-page", small), ("allow", ""))
+        self.post(COMPANY, "notion-update-page", small, as_mcp_content(json.dumps({"page_id": page})))
+        self.assertTrue(session.known_row(self.session_id, COMPANY, page, self.env())["compiled_truth"].startswith("The project is paused."))
+        big = {"page_id": page, "command": "update_content", "content_updates": [{"old_str": "The project is paused.", "new_str": "The project is paused. " + "y" * 60}]}
+        outcome, reason = self.guard(COMPANY, "notion-update-page", big)
+        self.assertEqual(outcome, "deny")
+        self.assertIn("over its 2048", reason)
+
+    def test_a_fact_is_superseded_once_its_successor_is_written(self):
+        old = new_id("fa0f")
+        fact_row = {"Statement": "The day rate is 640 EUR.", "Kind": "Fact", "Status": "Active", "Projects": [PROJECT],
+                    "Access": [OWNER], "Sensitive": "None", "Author": [OWNER], "Written by": "Person"}
+        self.fetch_row(old, "Facts & Beliefs", fact_row, "")
+        supersede = self.update(COMPANY, old, {"Status": "Superseded"})
+        outcome, reason = self.guard(COMPANY, "notion-update-page", supersede)
+        self.assertEqual(outcome, "deny")
+        self.assertIn("superseding pair", reason)
+        newer = new_id("fa1f")
+        create = {"parent": {"data_source_id": self.company["databases"]["Facts & Beliefs"]["data_source_id"]},
+                  "pages": [{"properties": dict(fact_row, Statement="The day rate is 700 EUR.", Supersedes=["https://app.notion.com/p/" + old.replace("-", "")])}]}
+        self.assertEqual(self.guard(COMPANY, "notion-create-pages", create), ("allow", ""))
+        self.post(COMPANY, "notion-create-pages", create, as_mcp_content(json.dumps({"pages": [{"id": newer, "url": "https://app.notion.com/p/" + newer.replace("-", "")}]})))
+        self.assertEqual(self.guard(COMPANY, "notion-update-page", supersede), ("allow", ""))
+
+
+class TestOneTimelineRowThroughTheHooks(HookCase):
+    """End to end: the observer marks the timeline rows the session created, the mark outlives the
+    Compiled? tick and a later fetch of the row, and the guard refuses a second row citing the same source for the same entity,
+    naming the first by its link. A row the session only read stays citable."""
+
+    MEETING = new_id("ee11")
+    fetch_row = TestV3GuardThroughTheHooks.fetch_row
+
+    def row(self, title, action="Fact"):
+        return {"Title": title, "date:Date:start": "2026-12-10", "Action": action, "Projects": [PROJECT], "Access": [OWNER],
+                "Sensitive": "None", "Author": [OWNER], "Written by": "Person", "Evidence meeting": [self.MEETING]}
+
+    def create(self, row):
+        return {"parent": {"data_source_id": self.company["databases"]["Memory"]["data_source_id"]},
+                "pages": [{"properties": row, "content": "The client said so in the meeting."}]}
+
+    def test_the_second_row_is_refused_through_the_hooks(self):
+        first = new_id("ee12")
+        create = self.create(self.row("The client wants the app in the second half of 2027"))
+        self.assertEqual(self.guard(COMPANY, "notion-create-pages", create), ("allow", ""))
+        self.post(COMPANY, "notion-create-pages", create, as_mcp_content(json.dumps({"pages": [{"id": first, "url": "https://app.notion.com/p/" + first.replace("-", "")}]})))
+        tick = self.update(COMPANY, first, {"Compiled?": True})
+        self.assertEqual(self.guard(COMPANY, "notion-update-page", tick), ("allow", ""))
+        self.post(COMPANY, "notion-update-page", tick, as_mcp_content(json.dumps({"page_id": first})))
+        self.fetch_row(first, "Memory", self.row("The client wants the app in the second half of 2027"), "The client said so in the meeting.")
+        self.assertEqual([r["page_id"] for r in session.created_rows(self.session_id, COMPANY, self.env())], [first.replace("-", "")])
+        outcome, reason = self.guard(COMPANY, "notion-create-pages", self.create(self.row("Nothing starts before the quote is signed", "Decision")))
+        self.assertEqual(outcome, "deny")
+        self.assertIn("https://app.notion.com/p/%s" % first.replace("-", ""), reason)
+        self.assertIn("a Decisions row whose Evidence is that row", reason)
+
+    def test_a_row_only_read_stays_citable(self):
+        older = new_id("ee13")
+        self.fetch_row(older, "Memory", self.row("Kick-off held"), "Held at the client's.")
+        self.assertEqual(session.created_rows(self.session_id, COMPANY, self.env()), [])
+        self.assertEqual(self.guard(COMPANY, "notion-create-pages", self.create(self.row("All documents to the client are in French", "Decision"))), ("allow", ""))
+
+    def test_the_conversations_sources_row_stays_citable(self):
+        """The conversation's Sources row (Channel Chat) the session wrote is not held by the one-row rule: a second thing the
+        person says later about the same entity is a second event."""
+        conversation = new_id("ee14")
+        sources = {"parent": {"data_source_id": self.company["databases"]["Sources"]["data_source_id"]},
+                   "pages": [{"properties": {"Title": "Claude conversation 18-12-2026 — Example shop", "Channel": "Chat", "Projects": [PROJECT],
+                                             "Access": [OWNER], "Sensitive": "None", "Author": [OWNER], "Written by": "Person"},
+                              "content": "The person said two things."}]}
+        self.post(COMPANY, "notion-create-pages", sources, as_mcp_content(json.dumps({"pages": [{"id": conversation, "url": "https://app.notion.com/p/" + conversation.replace("-", "")}]})))
+        self.assertEqual(session.chat_sources(self.session_id, COMPANY, self.env()), [conversation.replace("-", "")])
+        first, row = new_id("ee15"), dict(self.row("The price is now 5,400 EUR"), **{"Evidence meeting": None, "Evidence sources": [conversation]})
+        create = self.create(row)
+        self.post(COMPANY, "notion-create-pages", create, as_mcp_content(json.dumps({"pages": [{"id": first, "url": "https://app.notion.com/p/" + first.replace("-", "")}]})))
+        self.assertEqual(self.guard(COMPANY, "notion-create-pages", self.create(dict(row, Title="Version 2 is planned for March"))), ("allow", ""))
+
+
+class TestTheReplyHook(HookCase):
+    """The Stop hook reads the turn's last message (``last_assistant_message``,
+    https://code.claude.com/docs/en/hooks#stop-input) and blocks the stop once when it states a number of rows that the rows it
+    lists do not match (``decision: "block"`` with a reason, https://code.claude.com/docs/en/hooks#stop-decision-control). It
+    never blocks twice in a row (``stop_hook_active``), and it is silent on a machine with no binding."""
+
+    fetch_row = TestV3GuardThroughTheHooks.fetch_row
+
+    def stop(self, message, active=False, env=None):
+        code, out, err = self.run_hook("reply.py", {"hook_event_name": "Stop", "stop_hook_active": active,
+                                                    "last_assistant_message": message}, env)
+        self.assertEqual(code, 0, err)
+        return json.loads(out) if out.strip() else None
+
+    def reply(self, stated, rows):
+        lines = ["**Latest decisions** (the register holds %d decisions for the client)" % stated]
+        lines += ["- A decision ([decision](https://app.notion.com/p/%s))." % r.replace("-", "") for r in rows]
+        lines.append("- Version 1 accepted on 25-05-2026.")
+        return "\n".join(lines)
+
+    def test_a_count_the_list_does_not_match_blocks_once(self):
+        rows = [new_id("dd2%d" % i) for i in range(3)]
+        for row in rows:
+            self.fetch_row(row, "Decisions", {"Title": "A decision", "Status": "Accepted"}, "")
+        out = self.stop(self.reply(4, rows))
+        self.assertEqual(out["decision"], "block")
+        self.assertIn("« 4 decisions »", out["reason"])
+        self.assertIn("lists 3 rows of Decisions", out["reason"])
+        self.assertIsNone(self.stop(self.reply(4, rows), active=True))  # the continuation it asked for is not blocked again
+        self.assertIsNone(self.stop(self.reply(3, rows)))
+
+    def test_silent_without_a_binding_or_a_message(self):
+        env = dict(self.env(), ABRAIN_BINDING_PATH=str(Path(self.tmp.name) / "none"))
+        self.assertIsNone(self.stop("The register holds 5 decisions.", env=env))
+        self.assertIsNone(self.stop(""))
+
+    def test_the_hook_is_declared_on_stop(self):
+        config = json.loads((HOOKS / "hooks.json").read_text(encoding="utf-8"))["hooks"]
+        self.assertEqual([h["args"][-1] for g in config["Stop"] for h in g["hooks"]], ["${CLAUDE_PLUGIN_ROOT}/hooks/reply.py"])
+        self.assertNotIn("matcher", config["Stop"][0])  # Stop takes no matcher
+
+
+FAKE_VERIFIER = """import json, sys
+prompt = sys.stdin.read()
+verdict, out = sys.argv[1], sys.argv[2]
+with open(out, "a", encoding="utf-8") as handle:
+    handle.write(prompt + "\\n=====\\n")
+text = open(verdict, encoding="utf-8").read()
+if text.startswith("EXIT"):
+    sys.stderr.write("could not sign in")
+    sys.exit(3)
+print(json.dumps({"type": "result", "result": text}))
+"""
+
+
+class TestVerifyBeforeReporting(HookCase):
+    """The Stop hook's second look. On a turn that wrote to the brain or read it, one verifier call (here a
+    stand-in set by ABRAIN_VERIFY_COMMAND, in place of claude -p in safe mode) checks the turn's writes and last message against what
+    the session fetched or was told, with its checklist; a flag blocks the stop once, its fix asking to repair only a real
+    error and to send the previous answer again, whole, for a wrong flag; a second stop is never blocked; a verifier that cannot run blocks
+    nothing."""
+
+    REQUEST = "J'ai un point avec Ines Marlow le 10 décembre 2026 : prépare-moi les dernières décisions."
+    FETCHED = "<page url=\"https://app.notion.com/p/%s\">Invoices go out on the first working day. Date: 2026-03-17. Status: (imported)</page>" % ("d" * 32)
+
+    def setUp(self):
+        super().setUp()
+        base = Path(self.tmp.name)
+        self.script = base / "fake_verifier.py"
+        self.script.write_text(FAKE_VERIFIER, encoding="utf-8")
+        self.verdict, self.prompts = base / "verdict.txt", base / "prompts.txt"
+        self.transcript = base / "transcript.jsonl"
+
+    def verifier_env(self, **extra):
+        return dict(self.env(), ABRAIN_VERIFY_COMMAND="%s -I %s %s %s" % (sys.executable, self.script, self.verdict, self.prompts), **extra)
+
+    def answer(self, **errors):
+        verdict = {k: {"verdict": "ok", "evidence": "checked", "repair": ""} for k in ("i", "ii", "iii", "iv", "v")}
+        for item, (evidence, repair) in errors.items():
+            verdict[item] = {"verdict": "error", "evidence": evidence, "repair": repair}
+        self.verdict.write_text("Here is my verdict:\n" + json.dumps(verdict, ensure_ascii=False), encoding="utf-8")
+
+    def write_transcript(self, tools):
+        """A session as Claude Code records it: the person's request, then each Notion call and its result."""
+        entries = [{"type": "user", "message": {"role": "user", "content": self.REQUEST}}]
+        for index, (name, tool_input, result) in enumerate(tools):
+            entries.append({"type": "assistant", "message": {"role": "assistant", "content": [
+                {"type": "tool_use", "id": "toolu_%d" % index, "name": name, "input": tool_input}]}})
+            entries.append({"type": "user", "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "toolu_%d" % index, "content": result}]}})
+        self.transcript.write_text("\n".join(json.dumps(e, ensure_ascii=False) for e in entries) + "\n", encoding="utf-8")
+
+    def stop(self, message, active=False, env=None):
+        code, out, err = self.run_hook("reply.py", {"hook_event_name": "Stop", "stop_hook_active": active, "last_assistant_message": message,
+                                                    "transcript_path": str(self.transcript)}, env or self.verifier_env())
+        self.assertEqual(code, 0, err)
+        return json.loads(out) if out.strip() else None
+
+    def calls(self):
+        return self.prompts.read_text(encoding="utf-8").count("\n=====\n") if self.prompts.exists() else 0
+
+    def outcomes(self):
+        path = session.session_dir(self.session_id, self.env()) / "verify.jsonl"
+        return [json.loads(l)["outcome"] for l in path.read_text(encoding="utf-8").splitlines()] if path.exists() else []
+
+    def read_decisions(self):
+        return [("mcp__%s__notion-query-data-sources" % COMPANY, {"data": {"mode": "rows"}}, self.FETCHED)]
+
+    def test_a_turn_with_no_brain_tool_is_not_checked(self):
+        self.write_transcript([("Read", {"file_path": "/tmp/notes.md"}, "some notes")])
+        self.answer()
+        self.assertIsNone(self.stop("Here is the plan for the refactor."))
+        self.assertEqual(self.calls(), 0)
+        self.assertEqual(self.outcomes(), ["skipped"])
+
+    def test_a_seeded_wrong_date_blocks_once_with_the_fix(self):
+        self.write_transcript(self.read_decisions())
+        self.answer(iv=("the reply says « Le 12 mars » for the invoicing decision; its fetched row says Date: 2026-03-17",
+                        "say « le 17 mars 2026 »"))
+        reply = "La dernière décision : le 12 mars, factures le premier jour ouvré du mois."
+        out = self.stop(reply)
+        self.assertEqual(out["decision"], "block")
+        for words in ("abrain, verify before reporting", "(iv) the reply says « Le 12 mars »", "Repair proposed: say « le 17 mars 2026 »",
+                      "Who acts: you, before this turn ends", "Repair only a real error",
+                      "When a flag is wrong, send your previous answer again as it was, whole, changing nothing",
+                      "the last message carries the whole answer"):
+            self.assertIn(words, out["reason"])
+        prompt = self.prompts.read_text(encoding="utf-8")
+        for words in (verify_module().CHECKLIST, self.REQUEST, "Date: 2026-03-17", reply, "ITS FINAL REPLY", "WHAT IT READ IN NOTION"):
+            self.assertIn(words, prompt)
+        self.assertIsNone(self.stop(reply, active=True))  # the continuation it asked for is never blocked again
+        self.assertEqual(self.calls(), 1)                 # nor checked again
+        self.assertEqual(self.outcomes(), ["blocked"])
+
+    def test_a_correct_session_is_not_blocked(self):
+        self.write_transcript(self.read_decisions())
+        self.answer()
+        self.assertIsNone(self.stop("La dernière décision : le 17 mars 2026, factures le premier jour ouvré du mois (import, non revue)."))
+        self.assertEqual(self.calls(), 1)
+        self.assertEqual(self.outcomes(), ["passed"])
+
+    def test_a_second_stop_never_blocks(self):
+        self.write_transcript(self.read_decisions())
+        self.answer(iv=("a wrong date", "fix it"))
+        self.assertIsNone(self.stop("Le 12 mars.", active=True))
+        self.assertEqual(self.calls(), 0)
+
+    def test_a_write_alone_opens_the_check_and_its_call_is_in_the_material(self):
+        create = {"parent": {"data_source_id": self.company["databases"]["Decisions"]["data_source_id"]},
+                  "pages": [{"properties": {"Title": "Nothing starts before the quote is signed", "Scope": "This entity"}}]}
+        self.write_transcript([("mcp__%s__notion-create-pages" % COMPANY, create, json.dumps({"pages": [{"id": new_id("ab01")}]}))])
+        self.answer()
+        self.assertIsNone(self.stop("Recorded: the decision, linked to the loyalty app."))
+        prompt = self.prompts.read_text(encoding="utf-8")
+        self.assertIn("Nothing starts before the quote is signed", prompt.split("WHAT IT WROTE", 1)[1])
+
+    def test_a_verifier_that_cannot_run_blocks_nothing_and_says_so(self):
+        self.write_transcript(self.read_decisions())
+        for verdict, why in (("EXIT", "ended with code 3"), ("I think it is fine.", "holds no verdict on the five items")):
+            with self.subTest(why):
+                self.verdict.write_text(verdict, encoding="utf-8")
+                out = self.stop("La dernière décision : le 17 mars 2026.")
+                self.assertNotIn("decision", out)
+                self.assertIn("the reply's second look did not run", out["systemMessage"])
+                self.assertIn(why, out["systemMessage"])
+        self.assertEqual(self.outcomes(), ["failed", "failed"])
+
+    def test_the_switch_and_the_verifiers_own_session(self):
+        self.write_transcript(self.read_decisions())
+        self.answer(iv=("a wrong date", "fix it"))
+        self.assertIsNone(self.stop("Le 12 mars.", env=self.verifier_env(ABRAIN_VERIFY="off")))
+        self.assertIsNone(self.stop("The register holds 9 decisions.", env=self.verifier_env(ABRAIN_VERIFYING="1")))
+        self.assertEqual(self.calls(), 0)
+
+    def test_a_turn_already_flagged_is_not_checked_again(self):
+        """Once per turn even when the repair called tools and its stop is not marked as continued (``stop_hook_active`` false)."""
+        self.write_transcript(self.read_decisions())
+        self.answer(iv=("a wrong date", "fix it"))
+        self.assertEqual(self.stop("Le 12 mars.")["decision"], "block")
+        self.assertIsNone(self.stop("Le 17 mars (corrigé)."))
+        self.assertEqual(self.calls(), 1)
+        self.assertEqual(self.outcomes(), ["blocked", "skipped"])
+
+    def test_the_material_holds_the_other_sources_and_the_layout_the_session_was_told(self):
+        """A value taken from a file, a mail or a web page is in the material (cut), so it is not flagged as unfounded; the start text's
+        layout is given as context, never as a source of a value."""
+        self.write_transcript(self.read_decisions() + [("Read", {"file_path": "/tmp/spec.md"}, "Specification of 01-06-2026: orders up to 14 days ahead.")])
+        self.answer()
+        self.stop("The shop now takes orders up to 14 days ahead.")
+        prompt = self.prompts.read_text(encoding="utf-8")
+        self.assertIn("orders up to 14 days ahead", prompt.split("WHAT ITS OTHER TOOLS RETURNED", 1)[1])
+        self.assertIn("an empty Status beside Imported status: an imported decision not yet reviewed", prompt)
+
+    def test_retiring_a_page_is_no_stale_page_and_a_missing_property_flag_is_wrong_by_default(self):
+        """Item (iii) leaves out the page being retired (a flag there makes a session edit the retired
+        page); the verifier is told a fetch of a page below a wiki root shows no wiki properties; and a flag whose only evidence is
+        « the fetch shows no X » is answered by the previous answer, sent again."""
+        verify = verify_module()
+        self.assertIn("except the page being retired or one the request says to leave as it is", verify.CHECKLIST)
+        self.write_transcript(self.read_decisions())
+        self.answer(iii=("the Courier pilot page still says the pilot is planned", "confirm the page no longer presents it"))
+        out = self.stop("Retired the Courier pilot page (Status Archived).")
+        prompt = self.prompts.read_text(encoding="utf-8")
+        self.assertIn("A fetch of a page below a wiki root shows none of its wiki properties", prompt)
+        self.assertIn("except the page being retired", prompt)
+        for words in ("A flag whose only evidence is that a fetch of a page below a wiki root lists no such property is wrong by default",
+                      "a write the tool accepted is its own confirmation; send your previous answer again"):
+            self.assertIn(words, out["reason"])
+
+    def test_a_count_and_a_flag_make_one_block(self):
+        rows = [new_id("dd3%d" % i) for i in range(2)]
+        for row in rows:
+            TestV3GuardThroughTheHooks.fetch_row(self, row, "Decisions", {"Title": "A decision", "Status": "Accepted"}, "")
+        self.write_transcript(self.read_decisions())
+        self.answer(iv=("a wrong date", "fix it"))
+        reply = "\n".join(["The register holds 3 decisions:"] + ["- [decision](https://app.notion.com/p/%s)" % r.replace("-", "") for r in rows])
+        out = self.stop(reply)
+        self.assertIn("« 3 decisions »", out["reason"])
+        self.assertIn("abrain, verify before reporting", out["reason"])
+
+    def test_the_default_verifier_is_claude_in_safe_mode_with_no_tool(self):
+        verify = verify_module()
+        bin_dir = Path(self.tmp.name) / "bin"
+        bin_dir.mkdir()
+        (bin_dir / "claude").write_text("#!/bin/sh\n", encoding="utf-8")
+        (bin_dir / "claude").chmod(0o755)
+        command = verify.verifier_command({"PATH": str(bin_dir)})
+        self.assertEqual(command[1:], ["-p", "--safe-mode", "--model", "sonnet", "--tools", "", "--strict-mcp-config",
+                                       "--no-session-persistence", "--output-format", "json"])
+        self.assertIsNone(verify.verifier_command({"PATH": str(Path(self.tmp.name) / "empty")}))
+        seen = {}
+
+        def runner(cmd, **kwargs):
+            seen.update(kwargs)
+            return subprocess.CompletedProcess(cmd, 0, json.dumps({"result": json.dumps({k: {"verdict": "ok"} for k in verify.ITEMS})}), "")
+        self.assertEqual(verify.flags(verify.run_verifier("p", {"PATH": str(bin_dir)}, runner)), [])
+        self.assertEqual(seen["env"][verify.SENTINEL], "1")         # abrain's Stop hook stays out of the verifier's own session
+        self.assertEqual(seen["timeout"], verify.TIMEOUT)
+        config = json.loads((HOOKS / "hooks.json").read_text(encoding="utf-8"))["hooks"]
+        self.assertGreater(config["Stop"][0]["hooks"][0]["timeout"], verify.TIMEOUT)
+
+
+def verify_module():
+    import verify
+    return verify

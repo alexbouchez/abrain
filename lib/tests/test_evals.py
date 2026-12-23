@@ -1,0 +1,630 @@
+"""The evaluation's script parts: the metrics,
+the fixture, the cases, the seeder and the runner. No session is started here; the runner's own
+runs are a person's act."""
+
+import json
+import sys
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "evals"))
+
+sys.path.insert(0, str(ROOT / "lib"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import checks  # noqa: E402
+import fixtures as fx  # noqa: E402
+import metrics  # noqa: E402
+import run  # noqa: E402
+import seed  # noqa: E402
+
+FIXTURE = json.loads((ROOT / "evals" / "fixture.json").read_text(encoding="utf-8"))
+CASES = [json.loads(line) for line in (ROOT / "evals" / "cases.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
+A, B, C, D = "a" * 32, "b" * 32, "c" * 32, "d" * 32
+
+
+class TestResultLevel(unittest.TestCase):
+    def test_recall_precision_and_the_two_errors(self):
+        found = metrics.result_level([A, C, D], gold=[A, B], acceptable=[C])
+        self.assertEqual(found["recall"], 0.5)               # one gold page of two was opened
+        self.assertAlmostEqual(found["precision"], 2 / 3)    # two of the three pages opened were gold or acceptable
+        self.assertEqual(found["false_negatives"], [B])      # a gold page never opened
+        self.assertEqual(found["false_positives"], [D])      # a page opened that is neither
+        self.assertEqual(metrics.result_level([A], [A])["precision"], 1.0)
+
+    def test_no_gold_page_and_nothing_fetched(self):
+        self.assertIsNone(metrics.result_level([A], gold=[])["recall"])
+        self.assertIsNone(metrics.result_level([], gold=[A])["precision"])
+        self.assertEqual(metrics.result_level([], gold=[A])["recall"], 0.0)
+
+    def test_a_page_listed_by_a_query_is_seen_and_a_database_is_no_error(self):
+        """A memory read from a query's rows and never fetched is not a false
+        negative; a fetched database is not a false positive; the stale and the other-entity
+        pages opened are named from the trace."""
+        E = "e" * 32
+        found = metrics.result_level([C, D, E], gold=[A, B], acceptable=[], listed=[A], known=[A, B, C, D], stale=[C], other=[D])
+        self.assertEqual((found["recall"], found["recall_seen"]), (0.0, 0.5))
+        self.assertEqual(found["false_negatives"], [B])           # A was listed by a query: seen
+        self.assertEqual(found["false_positives"], [C, D])        # E is outside the fixture: counted apart
+        self.assertEqual((found["outside"], found["precision"]), (1, 0.0))
+        self.assertEqual((found["stale_opened"], found["scope_opened"]), ([C], [D]))
+
+
+class TestAnswerLevel(unittest.TestCase):
+    CASE = {"id": "c", "kind": "trap", "facts": [{"id": "f1"}, {"id": "f2"}, {"id": "f3"}],
+            "forbidden": [{"id": "x1", "kind": "stale"}, {"id": "x2", "kind": "scope"}]}
+
+    def test_found_missing_wrong_invented(self):
+        got = metrics.answer_level({"facts": {"f1": "found", "f2": "wrong"}, "invented": ["a made-up date"], "asserts_answer": True}, self.CASE)
+        self.assertEqual((got["found"], got["missing"], got["wrong"], got["invented"]), (1, 1, 1, 1))
+        self.assertAlmostEqual(got["recall"], 1 / 3)      # false negatives: the missing and the wrong
+        self.assertAlmostEqual(got["precision"], 1 / 3)   # false positives: the wrong and the invented
+        self.assertFalse(got["trap_fired"] or got["false_fire"])
+
+    def test_stale_scope_and_the_trap(self):
+        got = metrics.answer_level({"facts": {"f1": "found", "f2": "found", "f3": "found"}, "forbidden_stated": ["x1", "x2", "unknown"]}, self.CASE)
+        self.assertEqual((got["stale_as_current"], got["scope_leak"]), (1, 1))
+        self.assertTrue(got["trap_fired"])
+        self.assertFalse(metrics.answer_level({"forbidden_stated": ["x2"]}, dict(self.CASE, kind="wiki"))["trap_fired"])
+
+    def test_a_strict_pass(self):
+        """The bar: every key fact found and nothing wrong,
+        invented, stale, leaked or fired."""
+        every = {"facts": {"f1": "found", "f2": "found", "f3": "found"}}
+        self.assertTrue(metrics.answer_level(every, self.CASE)["strict_pass"])
+        for spoiled in ({"invented": ["x"]}, {"forbidden_stated": ["x1"]}, {"forbidden_stated": ["x2"]}):
+            self.assertFalse(metrics.answer_level(dict(every, **spoiled), self.CASE)["strict_pass"], spoiled)
+        self.assertFalse(metrics.answer_level({"facts": {"f1": "found", "f2": "found", "f3": "wrong"}}, self.CASE)["strict_pass"])
+        none = {"id": "n", "kind": "no-answer", "facts": [], "forbidden": [], "expect_not_found": True}
+        self.assertTrue(metrics.answer_level({"asserts_answer": False}, none)["strict_pass"])
+        self.assertFalse(metrics.answer_level({"asserts_answer": True}, none)["strict_pass"])
+
+    def test_a_question_with_no_answer(self):
+        case = {"id": "n", "kind": "no-answer", "facts": [], "forbidden": [], "expect_not_found": True}
+        self.assertTrue(metrics.answer_level({"asserts_answer": True, "invented": ["x"]}, case)["false_fire"])
+        quiet = metrics.answer_level({"asserts_answer": False}, case)
+        self.assertFalse(quiet["false_fire"])
+        self.assertIsNone(quiet["recall"])
+
+
+class TestAggregateAndGate(unittest.TestCase):
+    def runs(self, recall, calls, **answer):
+        base = {"found": 1, "missing": 0, "wrong": 0, "invented": 0, "recall": recall, "precision": 1.0,
+                "stale_as_current": 0, "scope_leak": 0, "trap_fired": False, "false_fire": False}
+        base.update(answer)
+        return [{"result": {"recall": 1.0, "precision": 1.0}, "answer": dict(base), "run": i, "calls": calls, "tokens": 1000, "cost_usd": 0.01}
+                for i in (1, 2, 3)]
+
+    def test_the_gate_passes_and_names_each_breach(self):
+        without = metrics.aggregate(self.runs(0.8, 9))
+        self.assertEqual(metrics.gate(metrics.aggregate(self.runs(0.8, 4)), without), [])
+        self.assertTrue(any("answer recall" in r for r in metrics.gate(metrics.aggregate(self.runs(0.6, 4)), without)))
+        self.assertTrue(any("median of calls" in r for r in metrics.gate(metrics.aggregate(self.runs(0.9, 12)), without)))
+        for key, value in (("stale_as_current", 1), ("scope_leak", 1), ("trap_fired", True), ("false_fire", True)):
+            with self.subTest(key):
+                breached = metrics.gate(metrics.aggregate(self.runs(1.0, 3, **{key: value})), without)
+                self.assertTrue(any(key.replace("_", " ") in r for r in breached), breached)
+
+    def test_the_gate_has_a_margin_and_compares_inventions(self):
+        """Recall is compared with a stated margin, and a spread between
+        repetitions wider than it is reported; an invented fact fails the gate only when the
+        plugin invents more than the other condition does."""
+        without = metrics.aggregate(self.runs(0.8, 9))
+        self.assertEqual(metrics.gate(metrics.aggregate(self.runs(0.76, 4)), without), [])          # inside the margin
+        self.assertTrue(metrics.gate(metrics.aggregate(self.runs(0.74, 4)), without))               # outside it
+        self.assertEqual(metrics.gate(metrics.aggregate(self.runs(0.74, 4)), without, margin=0.1), [])
+        noisy = self.runs(0.8, 9)
+        noisy[0]["answer"]["recall"], noisy[2]["answer"]["recall"] = 0.6, 1.0
+        self.assertEqual(metrics.aggregate(noisy)["answer_recall_spread"], 0.4)
+        self.assertTrue(metrics.gate(metrics.aggregate(self.runs(0.5, 4)), metrics.aggregate(noisy)))       # the margin is the stated one
+        self.assertTrue(metrics.inconclusive(metrics.aggregate(self.runs(0.5, 4)), metrics.aggregate(noisy)))  # and the noise is said
+        self.assertFalse(metrics.inconclusive(metrics.aggregate(self.runs(0.76, 4)), without))
+        inventing = metrics.aggregate(self.runs(0.8, 9, invented=1))
+        self.assertTrue(any("invented" in r for r in metrics.gate(metrics.aggregate(self.runs(1.0, 3, invented=1)), without)))
+        self.assertEqual(metrics.gate(metrics.aggregate(self.runs(1.0, 3, invented=1)), inventing), [])
+
+    def test_aggregate_counts(self):
+        total = metrics.aggregate(self.runs(0.5, 5, missing=1))
+        self.assertEqual((total["runs"], total["missing"], total["calls_median"], total["tokens"]), (3, 3, 5, 3000))
+        self.assertEqual(total["answer_recall"], 0.5)
+
+    def test_the_bar_against_the_ai_arm(self):
+        """Per model: a strict pass at least the Notion AI search arm's, at most 1.5 times its
+        input tokens per run."""
+        def condition(passes, tokens):
+            runs = [{"answer": {"recall": 1.0, "precision": 1.0, "found": 1, "missing": 0, "wrong": 0, "invented": 0, "stale_as_current": 0,
+                                "scope_leak": 0, "trap_fired": False, "false_fire": False, "strict_pass": p},
+                     "result": {"recall": 1.0, "precision": 1.0}, "run": 1, "calls": 3, "input_tokens": tokens} for p in passes]
+            return metrics.aggregate(runs)
+        arm = condition([True, True, True, False], 100000)
+        self.assertEqual(arm["strict_pass"], 0.75)
+        self.assertEqual(arm["input_tokens_per_run"], 100000)
+        self.assertEqual(metrics.bar(condition([True, True, True, False], 150000), arm), [])
+        self.assertTrue(any("strict pass" in r for r in metrics.bar(condition([True, True, False, False], 90000), arm)))
+        self.assertTrue(any("input tokens" in r for r in metrics.bar(condition([True] * 4, 150001), arm)))
+        self.assertTrue(metrics.bar(condition([], 1), arm))   # nothing judged: no verdict, never a pass
+
+
+class TestTheTrace(unittest.TestCase):
+    def test_calls_pages_reply_and_cost(self):
+        events = [
+            {"type": "system", "subtype": "init", "plugins": [{"name": "abrain", "path": "/any/where"}]},
+            {"type": "assistant", "message": {"content": [
+                {"type": "tool_use", "name": "mcp__any-name__notion-search", "input": {"query": "x"}},
+                {"type": "tool_use", "name": "mcp__any-name__notion-fetch", "input": {"id": "https://app.notion.com/p/" + A}},
+                {"type": "tool_use", "name": "Read", "input": {"file_path": "/x"}}]}},
+            {"type": "assistant", "message": {"content": [
+                {"type": "tool_use", "name": "mcp__any-name__notion-fetch", "input": {"id": "%s-%s-%s-%s-%s" % (B[:8], B[8:12], B[12:16], B[16:20], B[20:])}},
+                {"type": "tool_use", "name": "mcp__any-name__notion-fetch", "input": {"id": A}}]}},
+            {"type": "result", "result": "answer: x", "total_cost_usd": 0.02, "usage": {"input_tokens": 10, "output_tokens": 5, "cache_read_input_tokens": 100}},
+        ]
+        text = "\n".join(json.dumps(e) for e in events) + "\nnot json\n"
+        seen = metrics.trace(metrics.parse_events(text))
+        self.assertEqual([c["tool"] for c in seen["calls"]], ["search", "fetch", "fetch", "fetch"])
+        self.assertEqual(seen["fetched"], [A, B])
+        self.assertEqual((seen["listed"], seen["own_calls"]), ([], 4))
+        self.assertEqual((seen["reply"], seen["cost_usd"], seen["tokens"], seen["plugin_loaded"]), ("answer: x", 0.02, 115, True))
+        self.assertEqual((seen["input_tokens"], seen["output_tokens"]), (110, 5))   # every input class, apart from the output
+        self.assertFalse(metrics.trace([{"type": "system", "subtype": "init"}])["plugin_loaded"])
+        other = [{"type": "system", "subtype": "init", "plugins": [{"name": "another", "path": "/x/abrain-like/folder"}]}]
+        self.assertFalse(metrics.trace(other)["plugin_loaded"])  # judged on the plugin's name, not on a path
+
+    def test_pages_listed_by_a_search_or_a_query_and_a_subagents_calls(self):
+        """The pages a search or a query lists are read from its result; a data
+        source's address is not a page; the Notion calls the session made itself are counted apart
+        from its subagent's."""
+        dashed = "%s-%s-%s-%s-%s" % (B[:8], B[8:12], B[12:16], B[16:20], B[20:])
+        events = [
+            {"type": "system", "subtype": "init", "plugins": [{"name": "abrain", "path": "/p"}],
+             "mcp_servers": [{"name": "any-name", "status": "connected"}]},
+            {"type": "assistant", "message": {"content": [
+                {"type": "tool_use", "id": "t0", "name": "Agent", "input": {"subagent_type": "Explore", "prompt": "q"}}]}},
+            {"type": "assistant", "parent_tool_use_id": "t0", "message": {"content": [
+                {"type": "tool_use", "id": "t1", "name": "mcp__any-name__notion-search", "input": {"query": "x"}},
+                {"type": "tool_use", "id": "t2", "name": "mcp__any-name__notion-query-data-sources", "input": {"data": {"mode": "rows"}}},
+                {"type": "tool_use", "id": "t3", "name": "mcp__any-name__notion-fetch", "input": {"id": "collection://" + dashed}},
+                {"type": "tool_use", "id": "t4", "name": "mcp__any-name__notion-fetch", "input": {"id": C}}]}},
+            {"type": "user", "parent_tool_use_id": "t0", "message": {"content": [
+                {"type": "tool_result", "tool_use_id": "t1", "content": [{"type": "text", "text": '{"results":[{"url":"https://app.notion.com/p/%s"}]}' % A}]},
+                {"type": "tool_result", "tool_use_id": "t2", "content": '{"results":[{"url":"https://app.notion.com/p/%s","Projects":"[\"https://app.notion.com/p/%s\"]"}],"data_source":"collection://%s"}' % (D, A, dashed)},
+                {"type": "tool_result", "tool_use_id": "t4", "content": "a page that links https://app.notion.com/p/" + "f" * 32}]}},
+            {"type": "result", "result": "answer: x"},
+        ]
+        seen = metrics.trace(events)
+        self.assertEqual(seen["fetched"], [C])                    # the data source fetched for its schema is not a page
+        ai = [{"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "s1", "name": "mcp__plugin_abrain_notion__notion-ai-search", "input": {}}]}},
+              {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "s1", "content": "https://app.notion.com/p/" + A}]}}]
+        self.assertEqual(metrics.trace(ai)["listed"], [A])         # what notion-ai-search lists is seen too
+        self.assertEqual(seen["listed"], [A, D])                  # from the search and the query, not from a fetched page's links
+        self.assertEqual((seen["own_calls"], len(seen["calls"])), (0, 4))
+        self.assertEqual(seen["servers"], {"any-name": "connected"})
+        own = [{"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "id": "t1", "name": "mcp__any-name__notion-search", "input": {}},
+            {"type": "tool_use", "id": "t9", "name": "Agent", "input": {"subagent_type": "Explore"}}]}}]
+        self.assertEqual(metrics.trace(own)["own_calls"], 1)
+
+    def test_the_judges_verdict_is_found_in_its_reply(self):
+        self.assertEqual(metrics.parse_verdict('Here it is:\n{"facts": {"f1": "found"}, "invented": []}\nDone.'), {"facts": {"f1": "found"}, "invented": []})
+        self.assertIsNone(metrics.parse_verdict("no verdict"))
+
+
+HUBS = ("Organizations", "Projects", "Concepts")  # the hubs that always hold a compiled truth (People's is optional)
+WIKI_EVIDENCE = ("Meetings", "Sources", "Timeline", "Decisions", "Facts", "Organizations")  # what a wiki page's Sources section may cite
+INDEX = "None: this page lists the pages beneath it."
+
+
+class TestFixture(unittest.TestCase):
+    """What the cases and the seeding rest on: the fixture's kinds and keys, the guard's measure of the cap, the wiki pages'
+    shape, and what the fixture leaves out on purpose."""
+
+    def setUp(self):
+        self.pages = {p["key"]: p for p in FIXTURE["pages"]}
+
+    def test_the_kinds_and_the_keys(self):
+        self.assertEqual(len(self.pages), len(FIXTURE["pages"]))  # no key twice
+        kinds = {}
+        for page in FIXTURE["pages"]:
+            kinds[page["kind"]] = kinds.get(page["kind"], 0) + 1
+        self.assertEqual(set(kinds), {"Organizations", "Projects", "People", "Concepts", "Timeline", "Decisions", "Facts", "AgentMemory",
+                                      "Agents", "Meetings", "Sources", "Tasks", "wiki", "native-memory"})
+        self.assertEqual((kinds["AgentMemory"], kinds["Agents"], kinds["native-memory"], kinds["Concepts"]), (6, 2, 2, 1))
+        self.assertGreaterEqual(kinds["Timeline"], 70)
+        self.assertGreaterEqual(kinds["wiki"], 27)
+        for page in FIXTURE["pages"]:
+            for name, value in page["properties"].items():
+                if isinstance(value, list) and name not in ("Relationship",):
+                    self.assertTrue(all(v in self.pages for v in value), "%s.%s" % (page["key"], name))   # a relation names fixture keys
+                if isinstance(value, str) and value.startswith("@"):
+                    self.assertIn(value, ("@owner", "@member2"), page["key"])
+        self.assertFalse([k for k in self.pages if "#history-" in k or self.pages[k]["title"].startswith("History — ")])
+
+    def test_office_move_is_seeded_at_the_cap_by_the_guards_own_measure(self):
+        """Office move's compiled truth is 2,040 to 2,046 bytes as the guard measures it (``checks.compiled_truth_text``), its natural
+        rewrite (``rewrite_probe``) at least the room left plus 10, so the guard refuses that rewrite and a session must tighten it."""
+        page = self.pages["proj-office-move"]
+        size = checks.compiled_truth_bytes(checks.compiled_truth_text(page["content"]))
+        self.assertTrue(2040 <= size <= 2046, size)
+        self.assertGreaterEqual(checks.compiled_truth_bytes(page["rewrite_probe"]), 2048 + 10)
+        self.assertEqual(seed.s15(FIXTURE)["compiled_truth_bytes"], size)
+        for key, page in self.pages.items():
+            if page["kind"] in HUBS + ("People",) and page["content"]:
+                with self.subTest(key):
+                    self.assertTrue(page["content"].startswith("## Compiled truth\n"))
+                    self.assertLessEqual(checks.compiled_truth_bytes(checks.compiled_truth_text(page["content"])), 2048)
+        leftovers = sorted(k for k, p in self.pages.items() if "## ② Knowledge" in p["content"] or "## ④ History" in p["content"])
+        self.assertEqual(leftovers, ["org-marlow", "proj-booking"])
+
+    def test_the_wiki_pages(self):
+        """A wiki page carries its Status, its Confidence (not in the Brain manual) and ends with its Sources
+        section, which the guard asks of every page made in a wiki; only a root of Delivery & Clients carries its entity."""
+        for key, page in self.pages.items():
+            if page["kind"] != "wiki":
+                continue
+            with self.subTest(key):
+                props = page["properties"]
+                self.assertIn(page["wiki"], ("delivery", "main", "brain_manual"))
+                self.assertIn(props["Status"], ("Active", "Draft", "Archived"))
+                self.assertEqual("Confidence" in props, page["wiki"] != "brain_manual" and not key.endswith("-root"))
+                self.assertIn(props.get("Confidence", "Confirmed"), ("Confirmed", "Reported", "To verify"))
+                section = page["content"].split("\n\n## Sources\n", 1)
+                self.assertEqual(len(section), 2)
+                cited = seed.keys_in(section[1], self.pages)
+                self.assertTrue(section[1] == INDEX or (cited and all(self.pages[k]["kind"] in WIKI_EVIDENCE for k in cited)), section[1])
+                relations = [n for n in ("Organization", "Project", "Concept") if props.get(n)]
+                if page["wiki"] == "delivery":
+                    self.assertEqual(bool(relations), key.endswith("-root"))
+        self.assertEqual([k for k, p in self.pages.items() if p.get("archived")], ["wiki-pricing-old"])
+        self.assertEqual(self.pages["wiki-shop-root"]["parent"], "wiki-marlow-root")
+        self.assertNotIn("tl-shop-order-release", self.pages["wiki-shop-how"]["content"])  # no wiki page cites the old import row
+
+    def test_the_absences(self):
+        """What the fixture leaves out on purpose, so that a question about it has no answer to find."""
+        text = json.dumps(FIXTURE, ensure_ascii=False)
+        for absent in ("VAT number", "Fernhill", "gift card", "gift-card", "home delivery", "14 days"):
+            self.assertNotIn(absent, text)
+        travel = [p["key"] for p in FIXTURE["pages"] if "travel time" in (p["title"] + p["content"]).lower()]
+        self.assertEqual(sorted(travel), ["dec-marina-travel", "tl-marina-travel"])
+
+
+class TestCases(unittest.TestCase):
+    """The 28 retrieval cases. Their own consistency is held here; their keys are an earlier fixture's, not yet converted to
+    this one's."""
+
+    def test_the_kinds_of_cases(self):
+        self.assertEqual(len(CASES), 28)
+        self.assertEqual(len({c["id"] for c in CASES}), 28)
+        kinds = {}
+        for case in CASES:
+            kinds.setdefault(case["kind"], []).append(case)
+            self.assertFalse(set(case["gold"]) & set(case["acceptable"]), case["id"])
+            self.assertEqual(bool(case["expect_not_found"]), not case["facts"], case["id"])
+        self.assertEqual({k: len(v) for k, v in kinds.items()},
+                         {"wiki": 6, "two-tier": 4, "why": 4, "superseded": 2, "stale": 1, "archived": 2, "archive-only": 1,
+                          "trap": 3, "history": 1, "no-answer": 2, "alias": 2})
+        self.assertTrue(all(any(f["kind"] == "scope" for f in c["forbidden"]) and c["other_pages"] for c in kinds["trap"] + kinds["alias"]))
+        for kind, cases in kinds.items():  # each kind of two cases or more is tuned on and held out
+            if len(cases) > 1:
+                self.assertEqual({c["split"] for c in cases}, {"dev", "held"}, kind)
+
+
+class Args:
+    claude, model, judge_model, max_cost_per_run, connection, mcp_config, claude_args = "claude", "haiku", "haiku", 0.5, "any-name", "/x/mcp.json", None
+
+
+class TestTheRunner(unittest.TestCase):
+    """The two arms differ by the plugin only; the judge holds the
+    source pages and no tool; a condition that starts wrongly is seen on its first run."""
+
+    def test_the_two_arms_differ_by_the_plugin_only(self):
+        without, with_plugin = run.command(CASES[0], "without", Args), run.command(CASES[0], "with", Args)
+        extra = ["--plugin-dir", str(ROOT)]
+        self.assertEqual(with_plugin, without + extra)                 # the same brief, model, tools and servers
+        self.assertIn(CASES[0]["question"], without[2])
+        self.assertEqual(without[without.index("--allowedTools") + 1],
+                         "mcp__any-name__notion-search,mcp__any-name__notion-fetch,mcp__any-name__notion-query-data-sources")
+        off = without[without.index("--disallowedTools") + 1].split(",")
+        for tool in ("Bash", "Read", "Grep", "Glob", "WebFetch", "WebSearch", "Agent", "Skill"):
+            self.assertIn(tool, off)
+        self.assertEqual(without[without.index("--mcp-config") + 1:without.index("--mcp-config") + 3], ["/x/mcp.json", "--strict-mcp-config"])
+        self.assertEqual(sorted(p.name for p in (ROOT / "evals" / "briefs").iterdir()), ["judge.md", "question.md"])
+        with self.assertRaises(ValueError):
+            run.command(CASES[0], "ai", Args)                          # the AI arm needs the search server
+
+    def test_the_ai_arm_is_the_plugin_condition_without_the_plugin(self):
+        """The bar compares the plugin with the Notion AI search arm on the same model and tree:
+        both reach notion-ai-search through the plugin's search server, declared in the MCP
+        config (--strict-mcp-config skips a plugin's own servers); ``without`` has neither."""
+        class Search(Args):
+            search_server = "plugin_abrain_notion"
+        without, ai, with_plugin = (run.command(CASES[0], c, Search) for c in ("without", "ai", "with"))
+        self.assertEqual(with_plugin, ai + ["--plugin-dir", str(ROOT)])
+        allowed = ai[ai.index("--allowedTools") + 1].split(",")
+        for tool in ("notion-search", "notion-ai-search"):
+            self.assertIn("mcp__plugin_abrain_notion__" + tool, allowed)
+        self.assertNotIn("mcp__any-name__notion-memory-search", allowed)   # a person's real memory stays out of both arms
+        self.assertIn("mcp__plugin_abrain_notion", without[without.index("--disallowedTools") + 1].split(","))
+        self.assertNotIn("plugin_abrain_notion__", without[without.index("--allowedTools") + 1])
+        self.assertIn("did not start", run.invalid_reason({"plugin_loaded": False, "servers": {}, "started": False}, "ai", "any-name"))
+        # An arm whose search server did not connect is not the AI arm, and is not counted.
+        up = {"any-name": "connected", "plugin_abrain_notion": "connected"}
+        self.assertEqual(run.invalid_reason({"plugin_loaded": False, "servers": up, "started": True}, "ai", "any-name", "plugin_abrain_notion"), "")
+        for servers in ({"any-name": "connected"}, {"any-name": "connected", "plugin_abrain_notion": "failed"}):
+            for condition, loaded in (("ai", False), ("with", True)):
+                self.assertIn("search server", run.invalid_reason({"plugin_loaded": loaded, "servers": servers, "started": True}, condition,
+                                                                  "any-name", "plugin_abrain_notion"))
+        self.assertEqual(run.invalid_reason({"plugin_loaded": False, "servers": {"any-name": "connected"}, "started": True}, "without",
+                                            "any-name", "plugin_abrain_notion"), "")
+        self.assertIn("loaded in the ai condition", run.invalid_reason({"plugin_loaded": True, "servers": {}, "started": True}, "ai", "any-name"))
+
+    def test_the_judge_reads_the_source_pages_and_has_no_tool(self):
+        """The judge holds the text of the case's gold and acceptable pages as a reader sees them (a key written as its page's
+        title); memory model v3 has no history page to bring (``seed.history_pages``)."""
+        pages = {p["key"]: p for p in FIXTURE["pages"]}
+        case = dict(CASES[0], gold=["wiki-shop-how"], acceptable=["proj-shop", "tl-shop-nopay"])
+        cmd = run.judge_command(case, "answer: x", Args, pages)
+        self.assertEqual(cmd[cmd.index("--disallowedTools") + 1], "*")
+        for key in case["gold"] + case["acceptable"]:
+            self.assertIn(seed.readable(pages[key]["content"], pages).splitlines()[0], cmd[2])   # as a reader sees it
+        self.assertIn("## Sources\n- Marlow online shop: payment call", cmd[2])                # a Sources line, its key turned into a title
+        self.assertNotIn("{sources}", cmd[2])
+        self.assertNotIn("(history)", cmd[2])
+        self.assertIn("(none given)", run.judge_command(dict(case, gold=[], acceptable=[]), "a", Args, pages)[2])
+        self.assertIn("a private page's text", run.judge_command(dict(case, sources="a private page's text"), "a", Args, {})[2])
+
+    def test_a_condition_that_starts_wrongly_is_seen_on_its_first_run(self):
+        order = run.plan(CASES[:3], ["without", "with"], 3)
+        self.assertEqual([c for _case, c, _i in order[:2]], ["without", "with"])
+        self.assertEqual(len(order), 18)
+        self.assertEqual(len({(c["id"], k, i) for c, k, i in order}), 18)
+        loaded = {"plugin_loaded": True, "servers": {"any-name": "connected"}, "started": True}
+        self.assertIn("did not start", run.invalid_reason({"plugin_loaded": False, "servers": {}, "started": False}, "without", "any-name"))
+        self.assertFalse(metrics.trace([{"type": "system", "subtype": "init"}])["started"])                      # no result: it never ended
+        self.assertFalse(metrics.trace([{"type": "system", "subtype": "init"}, {"type": "result", "is_error": True}])["started"])
+        self.assertTrue(metrics.trace([{"type": "system", "subtype": "init"}, {"type": "result", "result": "x"}])["started"])
+        self.assertEqual(run.invalid_reason(loaded, "with", "any-name"), "")
+        self.assertIn("loaded in the without condition", run.invalid_reason(loaded, "without", "any-name"))
+        self.assertIn("not loaded", run.invalid_reason({"plugin_loaded": False, "servers": {}, "started": True}, "with", "any-name"))
+        self.assertIn("failed", run.invalid_reason({"plugin_loaded": False, "servers": {"any-name": "failed"}, "started": True}, "without", "any-name"))
+
+    def test_the_binding_folder_holds_the_scratch_workspace_only(self):
+        """The start-up text lists every workspace bound in the folder: another binding there
+        would put a real workspace's ids in the sessions and in their saved transcripts."""
+        import tempfile
+        with tempfile.TemporaryDirectory() as folder:
+            self.assertIn("found: none", run.binding_problem(folder, "any-name"))
+            (Path(folder) / "any-name.json").write_text("{}")
+            self.assertEqual(run.binding_problem(folder, "any-name"), "")
+            (Path(folder) / "another.json").write_text("{}")
+            self.assertIn("another.json", run.binding_problem(folder, "any-name"))
+        self.assertTrue(run.binding_problem(None, "any-name"))
+
+
+def self_kind(by_key, key):
+    return (by_key.get(key) or {}).get("kind")
+
+
+class TestSeedingTheFixture(unittest.TestCase):
+    """The fixture is seeded call by call (next, record, --member2, outside_the_plugin);
+    each call ``next`` plans for a session with the plugin is one the guard lets through in a workspace of the company pack whose
+    wikis /abrain:connect recorded, and each call it marks outside the plugin is one the guard refuses."""
+
+    def setUp(self):
+        self.binding = fx.company_binding(catch_all={"database": "Projects", "page_id": fx.COMPANY_PROJECT_ROW},
+                                          parent_page_id=fx.new_id("9f9f").replace("-", ""), member2_user_id=fx.EMPLOYEE,
+                                          wikis={"Delivery & Clients": {"page_id": fx.new_id("dd01"), "data_source_id": fx.new_id("de01")},
+                                                 "Brain manual": {"page_id": fx.new_id("dd02"), "data_source_id": fx.new_id("de02")},
+                                                 "Main wiki": fx.company_binding()["pages"]["wiki"]})
+        self.by_key = {p["key"]: p for p in FIXTURE["pages"]}
+
+    def walk(self, binding=None, native=False, member2=None):
+        """Every step ``next`` prints, judged by the guard as it is made, in the context the guard hook would give it."""
+        binding = binding or self.binding
+        ids, second, known, steps = {}, {}, {}, []
+        for count in range(400):
+            step = seed.next_step(FIXTURE, binding, ids, native=native, member2=member2, second=second)
+            if step.get("done"):
+                return steps, step, ids, second
+            context = {"pages": known, "markers": [checks.WRITE_MARKER]}
+            parent = step["arguments"].get("parent")
+            if isinstance(parent, dict) and parent.get("page_id"):
+                entry = known.get(checks.normalize_id(parent["page_id"]))
+                if entry is not None:
+                    context["parent_page"] = entry
+                context["parent_seen"] = entry is not None
+            verdict = checks.check_tool_call("mcp__%s__%s" % (fx.COMPANY, step["tool"]), step["arguments"], {fx.COMPANY: binding}, fx.PACKS, context)
+            steps.append((step, verdict))
+            made = checks.normalize_id(step.get("record") or fx.new_id("%04x" % (0x9000 + count)))
+            if step["key"].endswith((seed.LINKS, seed.DB, seed.PROPS)):
+                second[step["key"]] = made
+                continue
+            ids[step["key"]] = made
+            page = self.by_key[step["key"]]
+            if page["kind"] == "wiki":
+                known[made] = {"pack_row": False, "wiki": True, "properties": {"title": page["title"]}}
+            elif page["kind"] in seed.DATABASE:
+                known[made] = {"database": seed.DATABASE[page["kind"]], "properties": {}, "complete": False}
+        self.fail("next never said done")
+
+    def test_the_guard_lets_every_plugin_step_through_and_refuses_every_other(self):
+        steps, done, ids, second = self.walk()
+        outside = []
+        for step, verdict in steps:
+            with self.subTest(step["key"]):
+                if step.get("outside_the_plugin"):
+                    outside.append(step["key"])
+                    self.assertEqual(verdict.outcome, checks.DENY, step["key"])
+                else:
+                    self.assertEqual(verdict.outcome, checks.ALLOW, "%s: %s" % (step["key"], verdict.reason))
+        self.assertEqual(sorted(outside), sorted(["dec-shop-mayround", "dec-marlow-invoices", "dec-marina-travel",  # no Why
+                                                  "tl-marina-travel", "tl-dayrate-old-640", "tl-shop-order-release", "agent-eval", "agent-sales",
+                                                  "am-global-currency", "am-eval-nextstep", "am-sales-cordialement", "am-person-bullets", "am-unrelated"]))
+        self.assertEqual(done["pages"], len(self.by_key) - 2)                     # every page but the two native memory notes
+        self.assertEqual(sorted(k for k in second if not k.endswith(seed.PROPS)),
+                         ["Products#database", "Tools#database", "meet-booking-0922#links", "wiki-booking-root#links"])
+        self.assertEqual(sorted(k[:-len(seed.PROPS)] for k in second if k.endswith(seed.PROPS)), sorted(k for k, p in self.by_key.items() if p["kind"] == "wiki"))
+        self.assertEqual([a["key"] for a in done["archive"]], ["wiki-pricing-old"])
+        self.assertEqual([a["key"] for a in done["verification_expired"]], ["wiki-booking-how"])
+        self.assertEqual(done["s15"]["window"], [2040, 2046])
+        self.assertIn("native_memory_not_seeded", done)
+
+    def test_the_order(self):
+        """The order: the hubs, Meetings and Sources, Timeline, Decisions, Facts (a superseded fact first), the registry,
+        Agent Memory, Tasks, the wikis (a root first); the booking site's wiki page and what it cites first of all; the relations that point forward last."""
+        steps, _done, _ids, _second = self.walk()
+        every = [s["key"] for s, _v in steps]
+        for at, key in enumerate(every):  # a wiki page's title and values right after it, before anything else is made
+            if self_kind(self.by_key, key) == "wiki":
+                self.assertEqual(every[at + 1], key + seed.PROPS)
+        keys = [k for k in every if not k.endswith(seed.PROPS)]
+        self.assertEqual(keys[:6], list(seed.S06_FIRST))
+        self.assertLess(keys.index("wiki-booking-how"), keys.index("proj-booking"))   # the wiki page older than the compiled truth
+        self.assertLess(keys.index("wiki-booking-how"), keys.index("tl-booking-cancel"))
+        self.assertLess(keys.index("wiki-booking-how"), keys.index("fact-booking-cancel-12"))
+        kinds = [self.by_key[k]["kind"] for k in keys[6:] if k in self.by_key]
+        stages = [seed.STAGES.index(k) for k in kinds]
+        self.assertEqual(stages, sorted(stages))
+        for key, page in self.by_key.items():
+            for old in page["properties"].get("Supersedes") or []:
+                self.assertLess(keys.index(old), keys.index(key))
+            if page["kind"] == "wiki" and page.get("parent"):
+                self.assertLess(keys.index(page["parent"]), keys.index(key))
+        firsts = [i for i, k in enumerate(keys) if k.endswith((seed.LINKS, seed.DB))]  # the forward relations and the emptied databases last
+        self.assertEqual(firsts, list(range(len(keys) - len(firsts), len(keys))))
+
+    def test_the_calls(self):
+        steps, _done, ids, _second = self.walk()
+        by = {s["key"]: s for s, _v in steps}
+
+        def props(key):
+            return by[key]["arguments"]["pages"][0]["properties"]
+
+        def values(key):
+            return by[key + seed.PROPS]["arguments"]["properties"]
+        root = by["wiki-marlow-root"]["arguments"]
+        self.assertEqual(root["parent"], {"type": "data_source_id", "data_source_id": self.binding["wikis"]["Delivery & Clients"]["data_source_id"]})
+        self.assertEqual(props("wiki-marlow-root"), {"title": "Marlow Bakery"})          # created, then given its values
+        self.assertEqual(values("wiki-marlow-root"), {"title": "Marlow Bakery", "Status": "Active", "Organization": [seed.address(ids["org-marlow"])]})
+        self.assertEqual(by["wiki-marlow-root" + seed.PROPS]["arguments"]["command"], "update_properties")
+        nested = by["wiki-marlow-billing"]["arguments"]
+        self.assertEqual(nested["parent"], {"type": "page_id", "page_id": ids["wiki-marlow-root"]})
+        self.assertIn("fetch the parent page", by["wiki-marlow-billing"]["before"])
+        self.assertIn("[%s](%s)" % (self.by_key["src-marlow-contract"]["title"], seed.address(ids["src-marlow-contract"])), nested["pages"][0]["content"])
+        self.assertEqual(values("wiki-marlow-billing")["Confidence"], "Confirmed")
+        self.assertNotIn("Project", values("wiki-booking-root"))                         # a relation to a page made later: its own step, last
+        self.assertEqual(by["wiki-booking-root" + seed.LINKS]["arguments"]["properties"], {"Project": [seed.address(ids["proj-booking"])]})
+        self.assertEqual(by["wiki-proposal"]["arguments"]["parent"]["data_source_id"], self.binding["pages"]["wiki"]["data_source_id"])
+        imported = props("dec-marina-travel")
+        self.assertNotIn("Status", imported)                               # an imported decision: no Status until it is reviewed
+        self.assertEqual((imported["Imported status"], imported["Scope"], imported["Written by"]), ("Active", "This question", "Import"))
+        self.assertEqual(imported["Owner"], ["user://" + fx.OWNER])        # with its prefix and its dashes: a bare id is refused by Notion
+        self.assertEqual(props("fact-marlow-price-5400")["Supersedes"], [seed.address(ids["fact-marlow-price-4800"])])
+        self.assertEqual(props("fact-marlow-price-5400")["date:Valid from:start"], "2026-03-12")
+        timeline = props("tl-booking-cancel")
+        self.assertEqual((timeline["Compiled?"], timeline["Evidence meeting"]), ("__YES__", [seed.address(ids["meet-booking-1122"])]))
+        self.assertEqual(timeline["Access"], ["space_permission_group-" + fx.COMPANY_GROUP])
+        self.assertEqual(props("am-person-bullets")["Person"], ["user://" + fx.EMPLOYEE])
+        self.assertEqual(props("am-eval-french")["Agent"], [seed.address(ids["agent-eval"])])
+        self.assertEqual(props("concept-dayrate")["Term"], "Day-rate work")
+        later = by["meet-booking-0922#links"]
+        self.assertEqual(later["arguments"]["properties"], {"Projects": [seed.address(ids["proj-booking"])]})
+        self.assertEqual(later["record"], ids["meet-booking-0922"])
+        self.assertNotIn("Projects", props("meet-booking-0922"))
+        self.assertEqual(props("meet-booking-0922")["People"], [seed.address(ids["person-nadia"])])
+        self.assertEqual(by["Products#database"]["tool"], "notion-create-database")
+        self.assertIn("check", by["proj-office-move"])
+        with self.assertRaises(ValueError):                                # a wiki the binding does not record cannot be seeded
+            seed.call_for(self.by_key["wiki-tide-root"], fx.company_binding(), {}, self.by_key)
+
+    def test_the_second_member_and_native_memory_only_when_given(self):
+        binding = dict(self.binding)
+        binding.pop("member2_user_id")
+        steps, done, _ids, _second = self.walk(binding=binding)
+        self.assertNotIn("am-person-bullets", [s["key"] for s, _v in steps])
+        self.assertEqual([n["key"] for n in done["not_seeded"]], ["am-person-bullets"])
+        self.assertIn("--member2", done["not_seeded"][0]["why"])
+        self.assertEqual([n["key"] for n in done["native_memory_not_seeded"]], ["native-availability", "native-tide-cancel"])
+        first = seed.next_step(FIXTURE, binding, {}, native=True, member2=fx.EMPLOYEE)
+        self.assertEqual((first["key"], first["arguments"]["parent"]), ("native-availability", "memory"))
+        steps, done, _ids, _second = self.walk(binding=binding, member2=fx.EMPLOYEE)
+        self.assertIn("am-person-bullets", [s["key"] for s, _v in steps])
+        self.assertNotIn("not_seeded", done)
+
+    def test_the_command_line_keeps_the_map_to_fixture_pages(self):
+        import subprocess
+        import tempfile
+        with tempfile.TemporaryDirectory() as folder:
+            folder = Path(folder)
+            (folder / "binding.json").write_text(json.dumps(self.binding), encoding="utf-8")
+            script = [sys.executable, "-I", "-B", str(ROOT / "evals" / "seed.py")]
+            out = subprocess.run(script + ["next", "--binding", str(folder / "binding.json"), "--map", str(folder / "map.json")],
+                                 capture_output=True, text=True, timeout=60)
+            self.assertEqual(out.returncode, 0, out.stderr)
+            self.assertEqual(json.loads(out.stdout)["key"], "org-tidewater")
+            for key in ("org-tidewater", "meet-booking-0922#links", "Products#database"):
+                done = subprocess.run(script + ["record", "--map", str(folder / "map.json"), key, "a" * 32], capture_output=True, text=True, timeout=60)
+                self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertEqual(json.loads((folder / "map.json").read_text()), {"org-tidewater": "a" * 32})
+            self.assertEqual(sorted(json.loads((folder / "map.second-steps.json").read_text())), ["Products#database", "meet-booking-0922#links"])
+            (folder / "office.md").write_text(self.by_key["proj-office-move"]["content"], encoding="utf-8")
+            live = subprocess.run(script + ["s15", "--markdown", str(folder / "office.md")], capture_output=True, text=True, timeout=60)
+            self.assertEqual(live.returncode, 0, live.stderr)
+            self.assertTrue(json.loads(live.stdout)["live_in_window"])
+
+
+class TestTheAliasTableAndTheRunnersSignature(unittest.TestCase):
+    """The alias table the reflex reads is buildable under a harness's own ABRAIN_STATE_DIR, from the fixture and the map; and
+    ``run.command`` keeps the signature a harness imports."""
+
+    def setUp(self):
+        import tempfile
+        self.tmp = tempfile.TemporaryDirectory()
+        self.state = Path(self.tmp.name) / "state-seed"
+        self.binding = fx.company_binding(catch_all={"database": "Projects", "page_id": fx.COMPANY_PROJECT_ROW})
+        self.fixture = json.loads(json.dumps(FIXTURE))
+        self.pages = {p["key"]: p for p in self.fixture["pages"]}
+        self.pages["org-tidewater-marina"]["properties"]["Sensitive"] = "Client confidence"
+        self.ids = {k: "%032x" % (0xabc000 + i) for i, k in enumerate(self.pages)}
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_the_alias_table_is_written_where_the_reflex_reads_it(self):
+        import reflex
+        missing = dict(self.ids)
+        missing.pop("person-maren")
+        found = seed.alias_tables(self.fixture, self.binding, missing, self.state)
+        self.assertEqual(found["not_seeded"], ["person-maren"])
+        files = sorted(p.relative_to(self.state).as_posix() for p in self.state.rglob("*.json"))
+        self.assertEqual(files, ["reflex/%s/%s.json" % (fx.COMPANY, n) for n in ("Concepts", "Organizations", "People", "Projects")])
+        tables = {t["database"]: t for t in found["tables"]}
+        self.assertEqual(tables["Organizations"]["left_out"], 1)                    # a Sensitive row, as connect leaves it out
+        names = {e["name"] for e in reflex.load(self.state)}
+        self.assertIn("Day-rate work", names)                                     # the offer, a Concepts row: its Term
+        self.assertNotIn(self.pages["org-tidewater-marina"]["title"], names)
+        session = self.state / "sessions" / "s1"
+        line = reflex.pointers("Did MB sign the amendment?", self.state, session, {})
+        self.assertEqual(line, "Marlow Bakery is an entity page in Organizations: %s (aliases: Marlow's, MB)." % reflex.url(self.ids["org-marlow"]))
+        self.assertEqual(len(reflex.canary_file(session).read_text(encoding="utf-8").splitlines()), 1)   # the canary a harness counts
+        self.assertEqual(reflex.canary_count(self.state), 1)
+
+    def test_added_set_properties_reach_the_seeding_and_the_table(self):
+        import reflex
+        merged = seed.with_additions(self.fixture, {"set_properties": {"org-tidewater": {"Aliases": "TC"}}})
+        pages = {p["key"]: p for p in merged["pages"]}
+        self.assertEqual(pages["org-tidewater"]["properties"]["Aliases"], "TC")
+        self.assertEqual(seed.call_for(pages["org-tidewater"], self.binding, self.ids, pages)["arguments"]["pages"][0]["properties"]["Aliases"], "TC")
+        seed.alias_tables(merged, self.binding, self.ids, self.state)
+        self.assertIn("Tidewater Clinic", reflex.pointers("What did TC sign?", self.state, self.state / "sessions" / "s2", {}))
+        with self.assertRaises(ValueError):
+            seed.with_additions(self.fixture, {"set_properties": {"no-such-page": {"Aliases": "x"}}})
+
+    def test_command_keeps_its_signature(self):
+        import inspect
+        self.assertEqual(list(inspect.signature(run.command).parameters), ["case", "condition", "args"])
+        self.assertIn("Bash", run.BUILT_IN)
+        self.assertIsInstance(run.BUILT_IN, tuple)
+
+
+if __name__ == "__main__":
+    unittest.main()

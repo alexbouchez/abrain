@@ -1,0 +1,55 @@
+# Privacy
+
+Where your data is, what leaves your Mac, and how to remove it.
+
+- [In Notion](#in-notion)
+- [On your Mac](#on-your-mac)
+- [What leaves your Mac](#what-leaves-your-mac)
+- [What a colleague can see](#what-a-colleague-can-see)
+- [Removing it](#removing-it)
+
+## In Notion
+
+All the knowledge: pages, rows, wikis. abrain keeps no copy of your workspace and has no server of its own.
+
+Every call uses your own Notion sign-in. Claude can read what you can read, and nothing more.
+
+## On your Mac
+
+| What | Where | Holds |
+|---|---|---|
+| Binding files | `~/.config/abrain/<connection>.json` | The workspace's name and perimeter, the ids of its databases, pages and views, your Notion user id and name, the agents and their rights |
+| Search sign-in | The macOS Keychain, item `abrain-notion-search` | The Notion tokens for search. Never written to a file, never printed |
+| Entity names | `reflex/` in the state folder | The names, aliases and links of your entities, for the pointer line. Sensitive rows are left out |
+| Session files | `sessions/<session id>/` in the state folder | What the guard needs to judge the next write: the properties and compiled truths of the rows this session read, the skills it loaded, the words that matched an entity, the result of each second look |
+
+The **state folder** is `abrain-<your user id>` in the system's temporary folder, or the folder named by `ABRAIN_STATE_DIR`. Only your account can open it. It holds text from your workspace, so treat it as you treat Claude Code's own transcripts. The plugin does not clean it up: delete it whenever you like, then type `/abrain:connect` to rebuild the entity names. Delete it between sessions, not during one.
+
+In a repository, `/abrain:setup` writes links to entity pages in the instruction file. Anyone who can read the repository sees those links and the names in them. Opening them still needs Notion access. Think of it before you run it in a public repository.
+
+## What leaves your Mac
+
+| To | What | When |
+|---|---|---|
+| Notion | Reads and writes, through your Notion connection | When Claude makes them |
+| Notion | Your search words, through the plugin's search server | On each search |
+| Claude | What the session reads, as with anything Claude Code reads | During the session |
+| Claude | The reply, the writes and what was fetched, up to 100,000 characters, through your own `claude` command | The second look, after a turn that touched Notion |
+
+"Claude" is the provider your Claude Code is set up with, Anthropic by default.
+
+The search server talks to `mcp.notion.com` and the sign-in addresses Notion gives it. The [plugin manifest](https://code.claude.com/docs/en/plugins-reference) names that host. There is no telemetry, no analytics, and no call to the plugin's author.
+
+`ABRAIN_VERIFY=off` stops the second look. Not signing in to search stops the search server's calls.
+
+## What a colleague can see
+
+- **Rows shared with them** in Notion. The rules are Notion's: see [who sees a row](workspace.md#who-sees-a-row).
+- **Not your Notion memory.** What `remember` saves is [private to you](https://www.notion.com/help/view-your-notion-agent-memories).
+- **Not your conversations.** When a conversation is the only source of a fact, Claude writes a short summary of what you said as a row in Sources, with you alone in its `Access`.
+
+Two things to tell your team before they start: Claude records decisions as they are said, without asking first, and the workspace owner is meant to see private rows too.
+
+## Removing it
+
+The steps are in [install.md](install.md#remove). In short: sign out of search, uninstall the plugin, delete `~/.config/abrain` and the state folder. Your Notion workspace is not touched.

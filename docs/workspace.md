@@ -1,0 +1,159 @@
+# The workspace
+
+What `/abrain:build-workspace` makes, and what each part is for.
+
+- [Three containers](#three-containers)
+- [The entity page](#the-entity-page)
+- [Databases](#databases)
+- [The rows that hold evidence](#the-rows-that-hold-evidence)
+- [Wikis](#wikis)
+- [Modules](#modules)
+- [Who sees a row](#who-sees-a-row)
+- [Changing the shape](#changing-the-shape)
+
+## Three containers
+
+| Page | What is in it | Who opens it |
+|---|---|---|
+| **Hubs** | Entities, Tasks, Meetings, Content | Everyone, every day |
+| **Data foundation** | Timeline / Evidence, Decisions, Facts & Beliefs, Sources | People checking something; agents |
+| **Agents** | Agent Memory, Agents registry, the settings page | The admin |
+
+People work in Hubs. The rest is there so that every statement in Hubs can be checked.
+
+Tasks, Meetings and Content are records, not entities: each row links to the project, person or organization it is about.
+
+## The entity page
+
+One entity, one page, in this order:
+
+1. **Properties.** Status, dates, owner, links to other entities, and `Aliases`, the other names people use for it.
+2. **Compiled truth.** Where it stands today, in plain text, under 2,048 bytes. The detail goes to the wiki, and this text links to it.
+
+Everything else is linked to it from other databases. Claude reads those rows with a query, since a fetch of the page does not return linked views.
+
+What belongs to no entity goes to a catch-all row: "General" in Projects for a company, "Administrative" in Dossiers for a personal workspace.
+
+## Databases
+
+| Database | One row is | Company | Personal | Container |
+|---|---|:---:|:---:|---|
+| **Projects** | A project | ✓ | | Hubs |
+| **Dossiers** | A matter of your own life or work | | ✓ | Hubs |
+| **People** | A person | ✓ | ✓ | Hubs |
+| **Organizations** | A client, a supplier, any organization | ✓ | ✓ | Hubs |
+| **Deals** | A sale in progress | `crm` | | Hubs |
+| **Concepts** | An offer, a tool or a term | ✓ | | Hubs |
+| **Tasks** | Something to do | ✓ | ✓ | Hubs |
+| **Meetings** | A meeting or a call | ✓ | ✓ | Hubs |
+| **Timeline / Evidence** | Something that happened | ✓ | ✓ | Data foundation |
+| **Decisions** | Something decided | ✓ | ✓ | Data foundation |
+| **Facts & Beliefs** | A value that can change, or a belief | ✓ | ✓ | Data foundation |
+| **Sources** | A mail, a file, a conversation | ✓ | ✓ | Data foundation |
+| **Content** | A piece to publish | `content` | `content` | Hubs |
+| **Agent Memory** | A lesson other agents need | ✓ | ✓ | Agents |
+| **Agents registry** | An agent and its rights | ✓ | ✓ | Agents |
+| **Brand Kit** | A brand asset or rule | `content` | | under the main wiki, with `--place` |
+| **Confidential register** | A pointer to a confidential matter | ✓ | | in a private teamspace, with `--place` |
+
+A name in code style means the database comes with that module. The full list of properties, values and views is in [`packs/company.yaml`](../packs/company.yaml) and [`packs/personal.yaml`](../packs/personal.yaml).
+
+A row outside the Confidential register never links to it, so nobody learns from a link that a confidential record exists. The guard refuses such a link.
+
+## The rows that hold evidence
+
+**Timeline / Evidence.** A title, a `Date`, a source, and an `Action`: Fact, Decision, Correction or Supersedes. The detail is in the row's text. `Compiled?` says whether the entity page already carries it. Apart from that box and its access, a row is never edited: a mistake is corrected by a new row that points to it.
+
+**Decisions.**
+
+| Property | Values |
+|---|---|
+| `Status` | Proposed (an agent suggests it), Accepted, Superseded, Rejected |
+| `Scope` | This question · This entity · The whole company (or The whole workspace) |
+| `Why` | The reason and the circumstances |
+| `Decided by`, `Owner` | Who took it |
+| `Evidence` | The timeline row it came from |
+| `Supersedes` | The decision it replaces |
+
+**Facts & Beliefs.**
+
+| Property | Values |
+|---|---|
+| `Kind` | Fact · Take (an opinion) · Bet (a wager on what will happen) · Hunch (an untested guess) |
+| `Status` | Active, Superseded, Retracted |
+| `Weight` | How strongly it is held, from 0 to 1 |
+| `Confidence` | How sure the workspace is that it is true, from 0 to 1 |
+| `Holder` | Who holds it, for an opinion |
+| `Valid from`, `Valid to` | When it holds |
+| `Resolved on`, `Outcome` | For a bet: when it was settled, and how |
+
+**Agent Memory.** A lesson enters as `To validate`. A person sets it to `Active`, and other agents then follow it.
+
+## Wikis
+
+An entity page says where things stand. A wiki says how things are done, and has room for it.
+
+| Wiki | Holds | Pack |
+|---|---|---|
+| **Main wiki** | Procedures, and whatever is too long for an entity page | both |
+| **Delivery & Clients** | One page tree per client and project, and business playbooks | company |
+| **Direction, HR & Legal** | What only a few people may read. In a private teamspace | company |
+| **Brain manual** | How this workspace works, and a page listing every database. Written by its admins, not by agents | both |
+
+For a company, the build makes the main wiki's page. You make the other wikis in the Notion app and record them with [`--wiki`](install.md#what-the-build-leaves-to-you). The name must be the one in the table. For a personal workspace, you make and record both.
+
+**Properties to add to a wiki:**
+
+| Property | Type | Where |
+|---|---|---|
+| `Status` | Select: Active, Draft, Archived | every wiki |
+| `Confidence` | Select: Confirmed, Reported, To verify | all but the Brain manual |
+| `Organization`, `Project`, `Concept` | Relations to those databases | Delivery & Clients |
+| `Decisions` | Relation to Decisions | Delivery & Clients |
+| `Dossier` | Relation to Dossiers | the personal main wiki |
+
+A client's page tree is found through its `Organization` or `Project` relation, so set it on the first page of the tree.
+
+Every wiki page ends with a `Sources` section. The guard refuses a page without one. A page that is out of date is set to `Archived`, never deleted.
+
+> [!NOTE]
+> A wiki page is read by everyone who reads that wiki, whatever the access of the client it describes. Keep private matters in the private wiki.
+
+## Modules
+
+| Module | Adds | Company | Personal |
+|---|---|:---:|:---:|
+| `crm` | Deals, and a link to deals on the other databases | on | not offered |
+| `content` | Content, and for a company Brand Kit | on | on |
+| `wiki` | The company's main wiki page | on | not needed |
+
+Choose them with `--modules` when you build, or later with [`/abrain:module`](commands.md#abrainmodule). A module turned off keeps its databases and their rows.
+
+## Who sees a row
+
+A personal workspace has one member, so it has no access levels. In a company workspace, each row has a people property, `Access`, that says who may see it:
+
+| Level | `Access` holds |
+|---|---|
+| private | One person |
+| shared | A project's group, or a few named people |
+| internal | The company group |
+| public | Never set by an agent. A person publishes a page from the app |
+
+**Notion enforces this, not abrain.** You set page-level rules on `Access` once, in the app, after the build. Until then, everyone who can open a database sees its rows.
+
+Claude is told to share with the company by default, and to narrow only what is sensitive, personal or restricted by a client. The `Sensitive` property marks those rows:
+
+| `Sensitive` | Who may see it |
+|---|---|
+| HR and pay | The author alone. Written only from the workspace owner's session |
+| Health, Personal data, Money and legal | The author alone |
+| Client confidence | The project's people |
+
+The guard refuses a sensitive row that holds the company group, and asks you before one is widened. The workspace owner is meant to see every row, private ones included: say so to your team.
+
+## Changing the shape
+
+The shape is in the pack file, not in the code. To change it, edit the pack in a fork, then run `/abrain:build-workspace` again. `/abrain:add-entity-type` prints what a new kind of entity needs.
+
+What you add by hand in Notion stays there. The guard refuses writes to a property the pack does not declare, and `/abrain:doctor` lists it.

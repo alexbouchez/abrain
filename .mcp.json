@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "notion": {
+      "command": "python3",
+      "args": ["-I", "-B", "${CLAUDE_PLUGIN_ROOT}/servers/notion_search.py"],
+      "env": {"CLAUDE_PLUGIN_OPTION_BINDING_PATH": "${user_config.binding_path}", "ABRAIN_EVIDENCE_CONTRACT": "${ABRAIN_EVIDENCE_CONTRACT:-on}"},
+      "alwaysLoad": true
+    }
+  }
+}
