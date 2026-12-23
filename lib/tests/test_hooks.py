@@ -1228,6 +1228,12 @@ class TestStartTexts(HookCase):
             else:
                 os.environ["ABRAIN_SCOPED_READ"] = old
 
+    def test_who_wrote_a_page_decides_how_it_is_read(self):
+        """An agent's text is a claim, a person's their word, but for what sessions marked Person before 0.3.2; a missing mark says nothing."""
+        self.assertEqual(self.text().count("Written by, or a wiki page's last line: Agent, an AI's claim, checked against its source, no proof of itself; "
+                                           "Person, a person's word (before abrain 0.3.2, as Agent); none, nobody said: neither is rewritten or "
+                                           "contradicted silently."), 1)
+
     def test_brain_first_lookup_as_a_fact_and_the_lookup_table(self):
         """GBrain's brain-first lookup is named, never as a sequence; the lookup table is given by
         its path on its own line, outside the statements' budget."""
@@ -1272,8 +1278,9 @@ class TestStartTexts(HookCase):
         self.assertNotIn("publish", text.replace(str(ROOT), ""))  # the lookup table's path is the checkout's, whatever its folder is named
 
     def test_the_guards_v3_refusals_are_named(self):
-        for words in ("an edited timeline row", "a rewritten Accepted decision", "a fact superseded without its successor",
-                      "a compiled truth over 2,048 bytes", "an entity page rewritten whole"):
+        """The timeline row never edited and the compiled truth's size are said in the layout."""
+        for words in ("never edited", "(under 2 KB)", "The guard refuses a rewritten Accepted decision", "a fact superseded without its successor",
+                      "an entity page rewritten whole"):
             self.assertIn(words, starttext._SESSION_ORDERS)
 
     def test_the_read_map(self):
