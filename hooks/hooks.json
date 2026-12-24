@@ -1,5 +1,5 @@
 {
-  "description": "abrain: the start-up text, the guard on Notion writes, what the guard needs to know of the session, the check of the last message (a count, and a second look at a turn that wrote to the brain or read it), and the commands' deterministic part",
+  "description": "abrain: the start-up text, the guard on Notion writes, what the guard needs to know of the session, the check of the last message (a count, the search a replaced value calls for, and, with ABRAIN_VERIFY=on, a second look by another model), and the commands' deterministic part",
   "hooks": {
     "SessionStart": [
       {
@@ -36,7 +36,7 @@
     ],
     "PreToolUse": [
       {
-        "matcher": "^mcp__.+__notion-(create-pages|update-page|move-pages|duplicate-page|create-database|update-data-source|create-view|update-view|delete-pages|delete-databases|restore-version|create-suggested-edit|resolve-suggested-edit|convert-page-to-skill|convert-to-meetings-database|upload-skill|create-meeting-note)$",
+        "matcher": "^mcp__.+__notion-(create-pages|update-page|move-pages|duplicate-page|create-database|update-data-source|create-view|update-view|delete-pages|delete-databases|restore-version|create-suggested-edit|resolve-suggested-edit|convert-page-to-skill|convert-to-meetings-database|upload-skill|create-meeting-note|spawn-session|send-message-to-session|(create|update|delete)-comment|set-discussion-resolved|(create|update)-folder|restore-pages|link-meeting-note-to-calendar-event|calendar-(create|update|cancel)-events)$",
         "hooks": [
           {
             "type": "command",
@@ -84,7 +84,7 @@
         ]
       },
       {
-        "matcher": "Skill",
+        "matcher": "Skill|AskUserQuestion",
         "hooks": [
           {
             "type": "command",
@@ -101,7 +101,7 @@
     ],
     "PostToolUseFailure": [
       {
-        "matcher": "^mcp__.+__notion-(create-database|update-data-source|create-view|update-view|update-page)$",
+        "matcher": "^mcp__.+__notion-(create-database|update-data-source|create-view|update-view|create-pages|update-page|query-data-sources)$",
         "hooks": [
           {
             "type": "command",
@@ -128,13 +128,24 @@
               "${CLAUDE_PLUGIN_ROOT}/hooks/reply.py"
             ],
             "timeout": 130
+          },
+          {
+            "type": "command",
+            "command": "python3",
+            "args": [
+              "-I",
+              "-B",
+              "${CLAUDE_PLUGIN_ROOT}/hooks/look.py"
+            ],
+            "timeout": 130,
+            "asyncRewake": true
           }
         ]
       }
     ],
     "UserPromptExpansion": [
       {
-        "matcher": "^abrain:(build-workspace|add-entity-type|module|setup|open|remember|ingest)$",
+        "matcher": "^abrain:(build-workspace|add-entity-type|module|setup|open|remember|ingest|digest)$",
         "hooks": [
           {
             "type": "command",
@@ -149,7 +160,7 @@
         ]
       },
       {
-        "matcher": "^abrain:(build-workspace|connect|setup|doctor|add-entity-type|module|open)$",
+        "matcher": "^abrain:(build-workspace|connect|setup|doctor|add-entity-type|module|open|digest)$",
         "hooks": [
           {
             "type": "command",

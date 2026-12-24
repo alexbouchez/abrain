@@ -1,12 +1,17 @@
-"""abrain: verify before reporting.
+"""abrain: verify before reporting. Off unless ``ABRAIN_VERIFY=on``: no hook imports this file otherwise.
 
-Before a turn's last message reaches the person, a second look by Sonnet checks the session's own writes and that message against
+A second look by Sonnet checks the session's own writes and a turn's last message against
 what the session fetched or was told: dates and values, links to an existing meeting or source, a claim about a page, a task or a
 date not fetched or contradicted by its fetch, another client's reason offered as the answer. GBrain's own mechanism: a meeting is
 never reported as ingested until its verification checklist passes
 (https://github.com/garrytan/gbrain/blob/555ccfb/skills/meeting-ingestion/SKILL.md?plain=1#L70-L75).
 
-How it runs (``hooks/reply.py``, the Stop hook, https://code.claude.com/docs/en/hooks#stop):
+How it runs (the Stop event, https://code.claude.com/docs/en/hooks#stop):
+- in the background when a person attends the session (``hooks/look.py``, ``asyncRewake``,
+  https://code.claude.com/docs/en/hooks#run-hooks-in-the-background): the person has the reply at once, and a flag wakes Claude, whose
+  finding names the reply it is about, since another request may be under way by then. In a session nobody attends
+  (``in_background``) it holds the end of the turn (``hooks/reply.py``): such a session may be closed as soon as the turn ends, and a
+  background finding would be lost;
 - only on a turn that wrote to the brain or read it (a fetch, a query or a search of Notion), since a reply that states what a page
   holds rests on such a read; a turn that touched no Notion tool is never checked;
 - the material is the session's own transcript (``transcript_path``) and the last message (``last_assistant_message``, which the
@@ -14,12 +19,15 @@ How it runs (``hooks/reply.py``, the Stop hook, https://code.claude.com/docs/en/
 - the verifier is one call of ``claude -p`` with ``CHECKLIST``, in safe mode (customizations, plugins and hooks off,
   the person's own sign-in kept: https://code.claude.com/docs/en/debug-your-config, « Test against a clean configuration »),
   with no tool and no MCP server, and ``ABRAIN_VERIFYING`` set so that abrain's own Stop hook never runs inside it;
-- a flag blocks the stop once (``{"decision": "block", "reason": ...}``, https://code.claude.com/docs/en/hooks#stop-decision-control);
-  a stop that a stop hook already continued (``stop_hook_active``) is never blocked again, and the fix is a short
+- a flag is given once per turn: in the background by exit code 2 with the finding on stderr, else by blocking the stop
+  (``{"decision": "block", "reason": ...}``, https://code.claude.com/docs/en/hooks#stop-decision-control). The correction it asks for
+  (``stop_hook_active``, or a turn already flagged) is not looked at, unless the person asked for something else during it. Looks of
+  several replies may run at once: each reports on its own. The fix is a short
   correction that reads alone, since the person has the message already and may receive the last one alone; the whole message is
   sent again only when it would mislead without the correction, and a wrong flag takes one line;
-- it fails open: a verifier that cannot run, times out or answers out of form blocks nothing, the person is told in one line, and
-  the session's state folder keeps each outcome (``verify.jsonl``: skipped, passed, blocked, failed, a failure with what helps find
+- it fails open: a verifier that cannot run, times out or answers out of form blocks nothing, the person is told in one line
+  (from the background, at their next message: ``hooks/prompt.py``), and the session's state folder keeps each outcome (``verify.jsonl``: skipped, started, passed, blocked, failed; a
+  background look that was started and says no more was cut off with its session; a failure with what helps find
   its cause); after two failures in a row the look is skipped for 30 minutes in that session, since each may take ``TIMEOUT``.
 
 Why a command hook and not a prompt or agent hook (read on 18-12-2026): a ``prompt`` hook receives only the hook's input (the
@@ -34,6 +42,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -42,17 +51,20 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 try:
-    from . import checks  # type: ignore
+    from . import checks, transcript  # type: ignore
 except ImportError:  # loaded from the hooks with lib on sys.path
     import checks  # type: ignore
+    import transcript  # type: ignore
 
-SWITCH = "ABRAIN_VERIFY"            # « off » turns the step off (a test harness, a cost choice)
+SWITCH = "ABRAIN_VERIFY"            # « on » runs the step; the hooks read it before they import this file (hooks/look.py, hooks/reply.py)
 COMMAND = "ABRAIN_VERIFY_COMMAND"   # the verifier's command line, for tests; else claude -p as below
+ATTENDED = "CLAUDE_CODE_SESSION_ATTENDED"  # Claude Code's own, not documented: "0" with -p and in an SDK session nobody attends, "1" otherwise (seen in 2.1.358)
 SENTINEL = "ABRAIN_VERIFYING"       # set in the verifier's environment: abrain's Stop hook does nothing there
 MODEL = "sonnet"                     # the verifier's model
 TIMEOUT = 110                        # seconds; the Stop hook's own timeout is above it (hooks/hooks.json)
 FAILURES, PAUSE = 2, 1800             # after that many failures in a row, no look for that many seconds in the session
 MATERIAL_LIMIT = 100000              # characters of material at most (``material`` says what enters first)
+EARLIER_LIMIT = 20000                # of which the earlier turns' writes and reads that no page links to this reply, at most
 REPLY_CAP = 40000                    # of which the reply, at most
 
 # The caps per result, in characters: a database's schema, a page, a query, a search.
@@ -94,15 +106,24 @@ INSTRUCTIONS = (
 
 ITEMS = ("i", "ii", "iii", "iv", "v")
 
+_REPAIR = "a row already written is corrected as ingest corrects it (a Timeline row, Action Correction, that quotes and links it; the compiled truth or the wiki sentence rewritten)"
+_WIKI_FLAG = ("A flag whose only evidence is that a "
+              "fetch of a page below a wiki root lists no such property is wrong by default: that fetch shows none of the page's properties, and a write the tool accepted is its own "
+              "confirmation")
 BLOCK_REASON = (
     "abrain, verify before reporting: a second look at this turn's writes and last message, against what the session fetched or was "
     "told, flags: %s. Who acts: you, before this turn ends. The fix: for each flag, check it against what you fetched or were told. "
-    "Repair only a real error: a row already written is corrected as ingest corrects it (a Timeline row, Action Correction, that "
-    "quotes and links it; the compiled truth or the wiki sentence rewritten), then end the turn with a short "
+    "Repair only a real error: " + _REPAIR + ", then end the turn with a short "
     "correction that reads alone: the point, what is right, its link. Send the whole message again only when it would mislead without "
-    "that. When a flag is wrong, one line that reads alone says the point stands, with its link. A flag whose only evidence is that a "
-    "fetch of a page below a wiki root lists no such property is wrong by default: that fetch shows none of the page's properties, and a write the tool accepted is its own "
-    "confirmation")
+    "that. When a flag is wrong, one line that reads alone says the point stands, with its link. " + _WIKI_FLAG)
+# From the background: the reply is out, and the session may be at work on something else.
+FINDING = (
+    "abrain, second look at an earlier reply. The reply: the one that begins « %s », to the request that begins « %s ». The person has it already. "
+    "Against what the session fetched or was told, the look flags: %s. Who acts: you, now; a request under way is finished too, in the "
+    "same turn. The fix: for each flag, check it against what you fetched or were told. Repair only a real error that no later message of yours has "
+    "corrected: " + _REPAIR + ", then give the person a short correction that reads alone: which reply it corrects, the "
+    "point, what is right, its link. Never send that reply again: only what changes. When every flag is wrong, one line says that the reply stands. " + _WIKI_FLAG)
+_FEEDBACK = "Stop hook feedback"  # how Claude Code opens what a Stop hook sends back, blocking or from the background
 
 
 def _tool_short(name: str) -> Tuple[Optional[str], str]:
@@ -137,44 +158,55 @@ def _is_prompt(entry: dict) -> bool:
     return bool(text) and not text.startswith(("Stop hook feedback", "<task-notification>", "<system-reminder>"))
 
 
-def turn_tools(path: Any) -> Tuple[Optional[List[str]], str]:
+def turn_tools(path: Any, end: Optional[int] = None) -> Tuple[Optional[List[str]], str]:
     """(the Notion tools this turn called since the person's last message, the key of that message), read from the transcript's end
-    so that a long session is not parsed whole at each stop; (None, "") when the transcript cannot be read."""
+    so that a long session is not read whole at each stop; (None, "") when the transcript cannot be read."""
+    found: List[str] = []
     try:
-        with open(os.path.expanduser(str(path or "")), "r", encoding="utf-8") as handle:
-            lines = handle.readlines()
+        for entry in transcript.entries_from_the_end(path, end, '"user"', '"tool_use"'):  # only a person's message or a tool call matters here
+            content = (entry.get("message") or {}).get("content")
+            if _is_prompt(entry):
+                return found, str(entry.get("uuid") or entry.get("promptId") or hashlib.sha1(_text_of(content).encode("utf-8")).hexdigest())
+            for block in content if entry.get("type") == "assistant" and isinstance(content, list) else []:
+                if isinstance(block, dict) and block.get("type") == "tool_use":
+                    tool = _tool_short(str(block.get("name") or ""))[1]
+                    if tool in checks.GUARDED_TOOLS or tool in READ_TOOLS:
+                        found.append(tool)
     except OSError:
         return None, ""
-    found: List[str] = []
-    key = ""
-    for line in reversed(lines):
-        if '"user"' not in line and '"tool_use"' not in line:
-            continue  # cheap: only a person's message or a tool call matters here
-        try:
-            entry = json.loads(line)
-        except ValueError:
-            continue
-        if not isinstance(entry, dict):
-            continue
-        if _is_prompt(entry):
-            key = str(entry.get("uuid") or entry.get("promptId") or
-                      hashlib.sha1(_text_of((entry.get("message") or {}).get("content")).encode("utf-8")).hexdigest())
-            break
-        content = (entry.get("message") or {}).get("content")
-        for block in content if entry.get("type") == "assistant" and isinstance(content, list) else []:
-            if isinstance(block, dict) and block.get("type") == "tool_use":
-                tool = _tool_short(str(block.get("name") or ""))[1]
-                if tool in checks.GUARDED_TOOLS or tool in READ_TOOLS:
-                    found.append(tool)
-    return found, key
+    return found, ""
 
 
-def read_transcript(path: Any) -> List[dict]:
-    """The transcript's entries, in order; [] when it cannot be read."""
+def asked_since_feedback(path: Any, end: Optional[int] = None) -> str:
+    """The key of what the person asked while Claude was at work on a stop hook's feedback, "" when nothing: the reply that ends
+    such a turn is a correction, not looked at, but it then answers a request too. A message sent during a turn is a
+    ``queued_command`` attachment."""
+    asked = ""
+    try:
+        for entry in transcript.entries_from_the_end(path, end, '"user"', "queued_command"):
+            queued = entry.get("attachment") if isinstance(entry.get("attachment"), dict) else {}
+            if queued.get("type") == "queued_command" and _origin(queued) in ("human", "prompt"):
+                asked = asked or str(entry.get("uuid") or hashlib.sha1(_text_of(queued.get("prompt")).encode("utf-8")).hexdigest())
+            elif _FEEDBACK in _text_of(queued.get("prompt") if queued else (entry.get("message") or {}).get("content"))[:200]:
+                return asked
+            elif _is_prompt(entry):
+                return ""
+    except OSError:
+        pass
+    return ""
+
+
+def read_transcript(path: Any, end: Optional[int] = None) -> List[dict]:
+    """The transcript's entries, in order; [] when it cannot be read. ``end`` leaves out what was written after that size: a new
+    request may reach the session while a background look starts."""
     out: List[dict] = []
     try:
-        with open(os.path.expanduser(str(path or "")), "r", encoding="utf-8") as handle:
+        with open(os.path.expanduser(str(path or "")), "rb") as handle:
             for line in handle:
+                if end is not None:
+                    end -= len(line)
+                    if end < 0:
+                        break
                 try:
                     entry = json.loads(line)
                 except ValueError:
@@ -202,6 +234,8 @@ def session_events(entries: List[dict]) -> List[dict]:
         origin = _origin(queued or entry)
         if origin in ARRIVALS or queued:
             text = _text_of(queued.get("prompt") if queued else content)
+            if _FEEDBACK in text[:200] and origin != "human":
+                continue  # an earlier look's own finding: no source of a value
             if text.strip() and not entry.get("isSidechain"):
                 events.append({"kind": "prompt", "turn": turn, "text": text} if origin in ("human", "prompt") else
                               {"kind": "other", "turn": turn, "tool": ARRIVALS.get(origin, "a message"), "input": {}, "result": text})
@@ -273,19 +307,45 @@ def _framed(kept: Dict[str, List[str]], left: Dict[str, int], unread: bool, repl
     return "%s%sITS FINAL REPLY:\n%s\n\n" % (_UNREAD if unread else "", "".join(parts), _cap(reply.strip(), REPLY_CAP))
 
 
+def _pages(text: Any) -> set:
+    """The Notion ids a text names, dashes or not."""
+    found = re.findall(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}|[0-9a-f]{32}", str(text or "").lower())
+    return {one.replace("-", "") for one in found}
+
+
+def _read_again(events: List[dict]) -> set:
+    """The reads a later one, sent with the same input, replaces: the same page or query, as it stands since."""
+    out, later = set(), {}
+    for index in reversed(range(len(events))):
+        event = events[index]
+        if event["kind"] == "read":
+            key, size = (event["tool"], json.dumps(event["input"], sort_keys=True)), len(event["result"] or "")
+            if key in later and 2 * later[key] >= size:   # a much shorter answer is an error or a stub: both stay
+                out.add(index)
+            later[key] = max(size, later.get(key, 0))
+    return out
+
+
 def material(events: List[dict], reply: str) -> str:
     """The verifier's material, never over ``MATERIAL_LIMIT``. It is filled in this order, the newest first, until the limit: the
-    reply and this turn's requests, this turn's writes, its reads, the agents launched, the other tools' results, the earlier writes, then the
-    earlier requests and reads. Each section says how many are left out."""
+    reply and this turn's requests, this turn's writes, its reads, the agents launched, the other tools' results, the earlier writes and
+    reads of a page this reply or this turn's writes name, the earlier requests, then the earlier writes and reads of other pages, which take
+    ``EARLIER_LIMIT`` at most. A page read twice is shown as last read. Each section says how many are left out."""
     turn = max([e["turn"] for e in events] or [0])
-    events = [e for e in events if e["kind"] != "other" or e["result"]]
+    replaced = _read_again(events)
+    events = [e for i, e in enumerate(events) if (e["kind"] != "other" or e["result"]) and not (i in replaced and e["turn"] != turn)]
+    named = _pages(reply).union(*[_pages(json.dumps(e["input"])) for e in events if e["kind"] == "write" and e["turn"] == turn])
     rank = {("prompt", True): 0, ("write", True): 1, ("read", True): 2, ("launch", True): 3, ("launch", False): 3,
-            ("other", True): 4, ("other", False): 4, ("write", False): 5}
-    order = sorted(reversed(range(len(events))), key=lambda i: rank.get((events[i]["kind"], events[i]["turn"] == turn), 6))
+            ("other", True): 4, ("other", False): 4, ("prompt", False): 6, ("write", False): 7, ("read", False): 8}
+    places = [rank[(e["kind"], e["turn"] == turn)] for e in events]
+    for index, event in enumerate(events):
+        if places[index] > 6 and named & _pages(json.dumps(event["input"]) + str(event["result"] or "")[:CAPS["notion-fetch"]]):
+            places[index] = 5
+    order = sorted(reversed(range(len(events))), key=places.__getitem__)
     left: Dict[str, int] = {}
     for event in events:
         left[event["kind"]] = left.get(event["kind"], 0) + 1
-    room, room_others = MATERIAL_LIMIT - len(_framed({}, left, True, reply)), OTHER_LIMIT  # every note in place: the frame's longest
+    room, room_others, room_earlier = MATERIAL_LIMIT - len(_framed({}, left, True, reply)), OTHER_LIMIT, EARLIER_LIMIT  # every note in place: the frame's longest
     kept: Dict[int, str] = {}
     for index in order:
         text = _shown(events[index], turn)
@@ -295,6 +355,11 @@ def material(events: List[dict], reply: str) -> str:
                 room_others = 0
                 continue
             room_others -= size
+        if places[index] > 6:
+            if size > room_earlier:
+                room_earlier = 0
+                continue
+            room_earlier -= size
         if size > room:
             break
         room -= size
@@ -326,9 +391,11 @@ def verifier_command(env: Optional[Dict[str, str]] = None) -> Optional[List[str]
 
 
 def _json_in(text: str) -> Optional[dict]:
-    """The first JSON object in a text that names the five items."""
+    """The first JSON object in a text that judges the five items, ``ok`` or ``error``. One with an item left unjudged is no
+    verdict, unless it holds an error to report."""
     for found in checks_json_objects(text):
-        if all(k in found for k in ITEMS):
+        said = [str(found[k].get("verdict") or "").strip().lower() if isinstance(found.get(k), dict) else "" for k in ITEMS]
+        if "error" in said or all(v == "ok" for v in said):
             return found
     return None
 
@@ -402,17 +469,43 @@ def block_reason(found: List[str]) -> Optional[str]:
     return BLOCK_REASON % " | ".join(found) if found else None
 
 
-def _last_blocked(folder: Path) -> str:
+def opening(text: Any, limit: int = 80) -> str:
+    """The first words of a message, on one line, without its Markdown marks: what names it to someone who has several."""
+    words = " ".join(re.sub(r"[*_`#>|]+", " ", re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", str(text or ""))).split())
+    return words if len(words) <= limit else words[:limit].rsplit(" ", 1)[0] + "…"
+
+
+def in_background(env: Optional[Dict[str, str]] = None) -> bool:
+    """Whether the look may run in the background: always, but in a session Claude Code says nobody attends."""
+    return str((os.environ if env is None else env).get(ATTENDED) or "").strip() != "0"
+
+
+def _flagged(folder: Path) -> List[str]:
+    """The keys of the turns already flagged in this session."""
     try:
-        return str(json.loads((folder / "verify-turn.json").read_text(encoding="utf-8")).get("blocked") or "")
-    except (OSError, ValueError, AttributeError):
-        return ""
+        return (folder / "verify-flagged.txt").read_text(encoding="utf-8").split("\n")
+    except OSError:
+        return []
 
 
-def _write_blocked(folder: Path, key: str) -> None:
+def _keep_flagged(folder: Path, key: str) -> None:
+    """One line added: two looks that end together each keep theirs."""
     try:
         folder.mkdir(parents=True, exist_ok=True, mode=0o700)
-        (folder / "verify-turn.json").write_text(json.dumps({"blocked": key}), encoding="utf-8")
+        with open(str(folder / "verify-flagged.txt"), "a", encoding="utf-8") as out:
+            out.write(key + "\n")
+    except OSError:
+        pass
+
+
+NOTICE_FILE = "verify-notice.txt"  # what a background look has to tell the person: ``hooks/prompt.py`` shows it at their next message
+
+
+def keep_notice(folder: Path, notice: str) -> None:
+    try:
+        folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+        with open(str(folder / NOTICE_FILE), "a", encoding="utf-8") as out:
+            out.write(notice + "\n")
     except OSError:
         pass
 
@@ -457,38 +550,52 @@ def _claude_version(env: Dict[str, str], runner: Callable[..., Any]) -> str:
 
 
 def check(hook_input: dict, folder: Path, env: Optional[Dict[str, str]] = None, runner: Callable[..., Any] = subprocess.run,
-          clock: Callable[[], float] = time.time) -> Tuple[Optional[str], Optional[str]]:
-    """(the reason that blocks the stop, a one-line notice for the person), either None. Never raises."""
+          clock: Callable[[], float] = time.time, background: bool = False) -> Tuple[Optional[str], Optional[str]]:
+    """(the reason that blocks the stop, or the finding of a background look; a one-line notice for the person), either None.
+    Never raises."""
     env = os.environ if env is None else env
     prompt, started = "", clock()
+    reply = hook_input.get("last_assistant_message")
     try:
-        if str(env.get(SWITCH) or "").strip().lower() in ("off", "0", "false", "no"):
-            record(folder, "skipped", "%s is off" % SWITCH)
-            return None, None
-        reply = hook_input.get("last_assistant_message")
         if not isinstance(reply, str) or not reply.strip():
             return None, None
-        tools, key = turn_tools(hook_input.get("transcript_path"))
+        path, continued = hook_input.get("transcript_path"), bool(hook_input.get("stop_hook_active"))
+        try:
+            end = os.path.getsize(os.path.expanduser(str(path or "")))  # the session as it stands at this stop
+        except OSError:
+            end = None
+        tools, key = turn_tools(path, end)
         why = gate(tools)
         if not why:
-            record(folder, "skipped", "the transcript cannot be read" if tools is None else "no Notion tool in the turn")
+            if not continued:
+                record(folder, "skipped", "the transcript cannot be read" if tools is None else "no Notion tool in the turn")
             return None, None
-        if key and _last_blocked(folder) == key:
+        flagged = _flagged(folder)
+        if continued or (key and key in flagged):
             # Once per turn, even when a repair that called tools ends with a stop the hook input does not mark as continued.
-            record(folder, "skipped", "this turn was flagged already")
-            return None, None
+            key = asked_since_feedback(path, end)
+            if not key or key in flagged:
+                if not continued:
+                    record(folder, "skipped", "this turn was flagged already")
+                return None, None
         count, at = _failures(folder)
         if count >= FAILURES and 0 <= started - at < PAUSE:
             record(folder, "skipped", "failing")
             return None, None
-        prompt = prompt_for(session_events(read_transcript(hook_input.get("transcript_path"))), reply)
+        if background:
+            record(folder, "started", why)
+        events = session_events(read_transcript(path, end))
+        prompt = prompt_for(events, reply)
         verdict = run_verifier(prompt, env, runner)
         if count:
             _keep_failures(folder, 0, 0.0)
         found = flags(verdict)
         record(folder, "blocked" if found else "passed", why, {"flags": [f[:300] for f in found]})
         if found and key:
-            _write_blocked(folder, key)
+            _keep_flagged(folder, key)
+        if found and background:
+            asked = [e["text"] for e in events if e["kind"] == "prompt"]
+            return FINDING % (opening(reply), opening(asked[-1] if asked else ""), " | ".join(found)), None
         return block_reason(found), None
     except Exception as error:  # noqa: BLE001  (a check that breaks never stops the turn)
         ended, known = clock(), isinstance(error, VerifierFailed)
@@ -496,6 +603,7 @@ def check(hook_input: dict, folder: Path, env: Optional[Dict[str, str]] = None, 
         _keep_failures(folder, count, ended)
         record(folder, "failed", str(error) if known else "%s: %s" % (type(error).__name__, error), {
             "prompt_chars": len(prompt), "seconds": round(ended - started), "claude": _claude_version(env, runner), "stderr": getattr(error, "stderr", "")})
-        return None, "abrain: the reply's second look did not run (%s); the reply is not verified.%s" % (
-            error if known else type(error).__name__,
+        return None, "abrain: the %ssecond look did not run (%s); %s is not verified.%s" % (
+            "" if background else "reply's ", error if known else type(error).__name__,
+            "the reply that begins « %s »" % opening(reply) if background else "the reply",
             " It failed %d times in a row: it is not tried again for %d minutes in this session." % (count, PAUSE // 60) if count >= FAILURES else "")

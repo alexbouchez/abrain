@@ -49,7 +49,8 @@ What it holds
   notion-fetch the model saw as Claude Code's "saved to a file" stub, in either wording, or whose
   whole result was longer than 50,000 characters (``notionread.stubbed``). Kept apart from the rows,
   one file per page, and lifted by a later fetch the model saw whole. What the hook reads back from
-  the saved file still feeds the rows' cache; it never counts as the page read.
+  the saved file still feeds the rows' cache; it never counts as the page read. A result /abrain:doctor gave back short
+  (``mark_shortened``) counts the same way, until another fetch of the page.
 
 One file per page and per marker, each replaced atomically: hooks of one event run in parallel,
 and a shared file rewritten by two of them loses entries.
@@ -148,6 +149,20 @@ def _write_json(path: Path, data: Any) -> None:
         raise
 
 
+def hold_records(session_id: str, env: Optional[Dict[str, str]] = None) -> Any:
+    """The session's records, held until the value returned is dropped. A record is read, changed and written back, so of two
+    results that arrive together (writes sent in one round) the second would undo the first."""
+    folder = session_dir(session_id, env)
+    folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+    handle = open(str(folder / "records.lock"), "a", encoding="utf-8")
+    try:
+        import fcntl
+        fcntl.flock(handle, fcntl.LOCK_EX)
+    except (ImportError, OSError):  # Windows, or a file system with no locks
+        pass
+    return handle
+
+
 def _read_json(path: Path) -> Optional[Any]:
     try:
         with open(str(path), "r", encoding="utf-8") as handle:
@@ -191,6 +206,7 @@ def load_bindings(folder: Optional[Path] = None) -> Tuple[Dict[str, dict], Dict[
 _AGENT_LINE = re.compile(r"Agent id (abr-[0-9a-f]{8})\b")
 _CONNECTION_LINE = re.compile(r"\(connection ([^)\s]+)\)")  # the lines' older form: read, never written again
 _SIDE_LINE = re.compile(r"belongs to the (company|personal) workspace")
+_RIGHTS_LINE = re.compile(r"^<!-- abrain rights (\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ) -->\s*$", re.MULTILINE)  # when a person last chose them (``lib/rights.py``)
 BLOCK_START = "<!-- abrain setup v1 -->"  # the abrain lines' start marker (``workspace.MARK_START``), unchanged since format 1
 # The instruction files Claude Code reads at a repository's root (https://code.claude.com/docs/en/memory#when-claude-code-reads-agents-md),
 # in the order the hooks read them; ``workspace.instruction_file`` chooses among the same four.
@@ -324,7 +340,7 @@ def _connection_for(agent_id: Optional[str], side: Optional[str], older: Optiona
 
 
 def agent_of(project_dir: Optional[str], bindings: Optional[Dict[str, dict]] = None) -> Dict[str, Any]:
-    """{"agent_id", "connection", "source", "mismatch", "origin_id", "side", "lines"} for the repository of project_dir.
+    """{"agent_id", "connection", "source", "mismatch", "origin_id", "side", "lines", "rights"} for the repository of project_dir.
 
     A folder is an agent only when its abrain lines name the id computed from its origin address: a folder
     whose lines name no agent id, or that has no lines (setup never ran there), has no agent, and what it writes is its person's.
@@ -332,9 +348,10 @@ def agent_of(project_dir: Optional[str], bindings: Optional[Dict[str, dict]] = N
     and ``mismatch`` names the lines' id; with no origin, the id is the lines' one prefixed ``copied-``, which no registry row
     holds, so the agent is unregistered and writes at the private level only. ``origin_id`` is the id the origin gives, set up or not. ``side`` is the workspace the lines name (company or
     personal), ``lines`` the file that holds them. ``connection`` is this machine's connection to that workspace, found from
-    ``bindings`` (``_connection_for``), never committed. The four instruction files Claude Code reads are read."""
+    ``bindings`` (``_connection_for``), never committed. ``rights`` is when a person last chose its rights, as the lines are stamped:
+    it tells a machine that its copy is old, and gives no right. The four instruction files Claude Code reads are read."""
     result: Dict[str, Any] = {"agent_id": None, "connection": None, "source": None, "mismatch": None,
-                              "origin_id": None, "side": None, "lines": None}
+                              "origin_id": None, "side": None, "lines": None, "rights": None}
     if not project_dir:
         return result
     try:
@@ -359,7 +376,8 @@ def agent_of(project_dir: Optional[str], bindings: Optional[Dict[str, dict]] = N
     name, text = chosen
     side = _SIDE_LINE.search(text)
     older = _CONNECTION_LINE.search(text)
-    result.update(side=side.group(1) if side else None, lines=name)
+    stamp = _RIGHTS_LINE.search(text)
+    result.update(side=side.group(1) if side else None, lines=name, rights=stamp.group(1) if stamp else None)
     if own:
         result.update(agent_id=computed, source="abrain lines in %s" % name)
     elif named:
@@ -931,14 +949,18 @@ def _compiled_after_edit(session_id: str, connection: str, tool_input: dict, pac
 
 
 def compiled_truth_room(session_id: str, connection: str, page_id: Any, bindings: Dict[str, dict], packs: Optional[Dict[str, dict]],
-                        env: Optional[Dict[str, str]] = None) -> str:
+                        env: Optional[Dict[str, str]] = None, aim: bool = False) -> str:
     """« compiled truth: 1,900 of 2,048 bytes » for an entity page whose section the cache holds, measured as the guard measures
-    it; "" for any other page. A session cannot count it: the cap is in UTF-8 bytes, and a partial edit does not show the rest."""
+    it; "" for any other page. A session cannot count it: the cap is in UTF-8 bytes, and a partial edit does not show the rest.
+    ``aim``, after a read: a text over ``checks.compiled_truth_aim`` also has what a rewrite aims at."""
     text = (known_row(session_id, connection, page_id, env) or {}).get("compiled_truth")
     spec = (_resolved_of(packs, bindings.get(connection)) or {}).get("compiled_truth")
     if not isinstance(text, str) or not spec:
         return ""
-    return "compiled truth: {:,} of {:,} bytes".format(checks.compiled_truth_bytes(text), int(spec["max_bytes"]))
+    size, cap = checks.compiled_truth_bytes(text), int(spec["max_bytes"])
+    target = checks.compiled_truth_aim(cap)
+    return "compiled truth: {:,} of {:,} bytes".format(size, cap) + (
+        "; a rewrite aims at {:,} and keeps every exception and condition".format(target) if aim and size > target else "")
 
 
 def created_rows(session_id: str, connection: str, env: Optional[Dict[str, str]] = None) -> List[dict]:
@@ -965,6 +987,17 @@ def chat_sources(session_id: str, connection: str, env: Optional[Dict[str, str]]
                 and checks._first((entry.get("properties") or {}).get(spec["property"])) == spec["value"]):
             found.append(path.stem)
     return found
+
+
+def read_a_drop(session_id: str, connection: str, env: Optional[Dict[str, str]] = None) -> bool:
+    """Whether this session read a row of the Inbox through that connection: the text of an unknown hand is then in its context,
+    whichever skill read it (``checks._digest_findings``)."""
+    folder = session_dir(session_id, env) / "pages"
+    for path in folder.glob("*.json") if folder.is_dir() else []:
+        entry = _read_json(path)
+        if isinstance(entry, dict) and entry.get("connection") == connection and entry.get("database") == checks.INBOX:
+            return True
+    return False
 
 
 def superseding_rows(session_id: str, connection: str, page_id: Any, database: Optional[str],
@@ -1026,8 +1059,28 @@ def _fetched_ids(tool_input: Any, read: Any) -> List[str]:
     return ids
 
 
+def _short_file(session_id: str, ident: str, env: Optional[Dict[str, str]] = None) -> Path:
+    return session_dir(session_id, env) / "shortened" / (ident + ".json")
+
+
+def mark_shortened(session_id: str, connection: str, tool_input: dict, tool_response: Any, size: int, call: str,
+                   env: Optional[Dict[str, str]] = None) -> None:
+    """A fetch whose result the model is given short (``runs.shortened``): its page is a stub for the guard and its database is not
+    read whole, as with a result saved to a file. ``hooks/observe.py`` records the same call at the same time, from the whole
+    result: the mark carries the call's id, and another fetch alone lifts it (``remember_fetch_seen``)."""
+    database = notionread.parse_database(tool_response) or {}
+    for ident in _fetched_ids(tool_input, tool_response) + [database.get("database_id")] + list(database.get("data_source_ids") or []):
+        if ident:
+            _write_json(_short_file(session_id, ident, env), {"connection": connection, "size": "{:,} characters".format(size), "call": call})
+
+
+def _shown_short(session_id: str, connection: str, ident: str, env: Optional[Dict[str, str]] = None) -> Optional[dict]:
+    record = _read_json(_short_file(session_id, ident, env))
+    return record if isinstance(record, dict) and record.get("connection") == connection else None
+
+
 def remember_fetch_seen(session_id: str, connection: str, tool_input: dict, tool_response: Any, read: Any = None,
-                        env: Optional[Dict[str, str]] = None) -> Optional[dict]:
+                        env: Optional[Dict[str, str]] = None, call: str = "") -> Optional[dict]:
     """After a notion-fetch: mark its page ``stub`` when the model saw the result as a stub
     (``notionread.stubbed``), else lift the mark: the latest fetch decides. ``read`` is what the hook
     could read of the result (the saved file, read back), which names the page too. A stub's file
@@ -1037,7 +1090,14 @@ def remember_fetch_seen(session_id: str, connection: str, tool_input: dict, tool
     if seen:
         record.update(wording=seen["wording"], size=seen["size"])
     held = {page_id for page_id, _found in parse_fetch(read)} if seen and read is not None else set()
+
+    def lift(ident):
+        short = _short_file(session_id, ident, env)
+        if short.is_file() and (_read_json(short) or {}).get("call") != call:  # given short by another call: this one shows it
+            short.unlink(missing_ok=True)
+
     for page_id in _fetched_ids(tool_input, read):  # ``read``: the hook read that page's whole text, though the model did not
+        lift(page_id)
         _write_json(_stub_file(session_id, page_id, env), dict(record, read=page_id in held))
     # A database fetched whole: the rows' cache keeps pages only, so the
     # guard learns here that the session read it, by its id, its data sources' and the id the fetch named.
@@ -1045,6 +1105,7 @@ def remember_fetch_seen(session_id: str, connection: str, tool_input: dict, tool
     if database:
         named = _fetched_ids(tool_input, None)
         for ident in [database["database_id"]] + list(database.get("data_source_ids") or []) + named:
+            lift(ident)
             _write_json(_database_file(session_id, ident, env), {"connection": connection, "at": record["at"]})
     return seen
 
@@ -1057,7 +1118,7 @@ def database_read(session_id: str, connection: str, ident: Any, env: Optional[Di
     """Whether this session fetched that database whole, through that connection."""
     ident = checks.normalize_id(str(ident or ""))
     record = _read_json(_database_file(session_id, ident, env)) if ident else None
-    return isinstance(record, dict) and record.get("connection") == connection
+    return isinstance(record, dict) and record.get("connection") == connection and not _shown_short(session_id, connection, ident, env)
 
 
 def stub_of(session_id: str, connection: str, page_id: Any, env: Optional[Dict[str, str]] = None) -> Optional[dict]:
@@ -1065,6 +1126,9 @@ def stub_of(session_id: str, connection: str, page_id: Any, env: Optional[Dict[s
     ident = checks.normalize_id(str(page_id or ""))
     if not ident:
         return None
+    short = _shown_short(session_id, connection, ident, env)
+    if short:
+        return {"wording": "shortened", "size": short.get("size"), "read": True}
     record = _read_json(_stub_file(session_id, ident, env))
     if not isinstance(record, dict) or record.get("connection") != connection or record.get("stub") is not True:
         return None

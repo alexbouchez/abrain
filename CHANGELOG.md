@@ -2,6 +2,165 @@
 
 A version of the plugin carries two packs, which have versions of their own. `/abrain:doctor` says whether a workspace was built with an older pack.
 
+## 0.4.0 (2026-12-24)
+
+Same answers for less, and more of the work finished alone. Packs: company 3.0.9, personal 3.0.10; [what to do on a workspace that exists](#if-your-workspace-already-exists).
+
+- **Faster and lighter to read.** Over 30 questions on a real workspace, asked twice of each version with Haiku 5.5: 27% fewer input tokens and 42% less time than 0.3.3, and as many right answers, 96.6% for both (from question to question, between 3 points less and 7 more).
+- **No second model checks each answer any more.** In invented writing sessions with Opus 5.6, 18 with 0.3.3 and its second model, 30 with this version without it, we found no wrong fact left among those listed beforehand. That is a small trial: a rare error could still have escaped it.
+- **You choose what each agent may write without asking you**, and an update left half done is finished by the next session.
+- **An Inbox** takes what comes from outside Claude Code, and abrain now runs in Codex too.
+
+**What an agent writes alone**
+
+- `/abrain:setup` now asks what the repository's agent works on, then what it writes alone: nothing, the memory of its projects, or a whole field, such as sales. What is outside is put to you, not refused.
+- It shows a summary in plain words and waits for your yes. Before, it changed the repository's settings at once. [The questions](docs/commands.md#abrainsetup).
+- Only a person changes an agent's rights: Claude's write to them in the registry is refused to a registered agent, and put to you in any other session. A project linked to the agent says what it works on and gives no right.
+- An event about two projects still makes one timeline row. The page of the project that is not the agent's is put to you. [What goes through](docs/guard.md#on-agents).
+- Agents already registered write as before until you type `/abrain:setup` in their repository. A disabled one stays disabled.
+- When the rights change on one Mac, another that has pulled the repository refuses the agent's writes until `/abrain:connect`.
+- The rights limit what an agent writes, not what it reads.
+
+If your workspace already exists, its admin types `/abrain:build-workspace`, which adds two properties to the Agents registry, then everyone types `/abrain:connect`. Until then `/abrain:setup` cannot register a new agent.
+
+**What the guard asks you**
+
+- Clearing or lowering the `Sensitive` mark of a row is now put to you, as adding someone to it was. Before, one write could clear the mark and share the row with everyone, unseen.
+- Making an Agent Memory lesson `Active`, or changing an active one, is put to you too. The documentation said only a person did this; nothing held a session to it. You no longer have to do it by hand in Notion: tell Claude, and say yes to its question.
+- In Claude Code's bypass mode, where a guard's question may not show, the guard now refuses such a write until you say yes to a question Claude asks you. This holds for sensitive rows and decisions for the whole company as well. [What is guaranteed in each mode](docs/guard.md#when-it-asks-you).
+
+**Who settles a decision**
+
+- A decision you state to Claude is recorded as `Accepted`, as before. One found anywhere else (a meeting, a mail, a file, a page) now enters as `Proposed`, whoever is said to have taken it. Facts, timeline rows and compiled truths are still written directly.
+- Claude is told to ask you once, at the end of that turn, for all of them. One yes accepts them all. It is also told to write in `Why` who accepted and when, and, when nobody answers, to say on the entity page that a decision waits, so that a later session asks. The guard checks the yes, not these two notes.
+- The guard refuses an accepted decision that does not say who took it or where it comes from, and keeps the old decision in force until the new one is accepted. Rows already accepted do not change. [What it cannot tell](docs/guard.md#what-it-does-not-cover).
+- When the person who decides has no People page yet, Claude creates it, so that their decision is `Accepted` and says who took it.
+- `/abrain:doctor` lists the decisions that wait.
+
+**Lessons for agents**
+
+- The lookup table now leaves out an expired lesson, and reads the lessons that concern the person of the session. It did neither.
+
+**A sensitive source repeated in a wider row**
+
+- The guard asks you before a row is created, shared or linked while it cites a record marked `Sensitive` that some of its readers cannot open. Before, it looked at the row's own mark alone. [What it does not see](docs/guard.md#what-it-does-not-cover).
+- `/abrain:open` keeps such rows closed, and reads the project's own sources before it opens the project's page.
+- `reference/access.md` said that every row carries `Sensitive`. Projects, Deals and Concepts do not.
+
+**Names kept on this machine**
+
+- The local list of entity names, used for the pointer line, outlived the access to a page. When Notion no longer finds a database, its list is now deleted. A list over 7 days old is not used any more, and the start of the session says to run `/abrain:doctor`. No message waits for a refresh.
+
+**The second look**, for those who turn it on (see below)
+
+- An answer of the checker that says nothing on one of its five points counted as "passed". It now counts as not checked.
+- The privacy page lists everything this check sends to Claude: your requests and the start of other tools' results were missing.
+
+**Your Notion plan**
+
+- The README, the install guide and the build's closing list now say that hiding one row of a database from some people needs Notion's Business or Enterprise plan. On Free or Plus, a row marked private is seen by everyone who can open its database.
+
+**How pages age**
+
+- `/abrain:doctor` now says what waits for a person and what may be out of date, with links: lessons waiting for a yes, timeline rows not yet carried into a compiled truth, active projects and dossiers with a timeline row later than their last review, pages past their review period.
+- The review periods of the packs (90 to 180 days) are in the build's closing list and in the install guide. Nothing said how to turn them on before.
+- When an answer rests on an old page, Claude is told to give the page's date. [What each date tells](docs/workspace.md#how-a-page-ages).
+
+**Back to the original**
+
+- A new Sources row (a mail, a message, a file) must say where the original is: its link, or a line with the file's path or the message's id. The guard refuses it otherwise, and `/abrain:doctor` lists the older ones that have no link. Notes of a conversation with Claude need none.
+
+**Page templates**
+
+- `/abrain:build-workspace` now makes the page template of each entity database (project, person, organization and so on): the "Compiled truth" heading and the linked views. The packs described these templates and nothing made them. On a workspace already built, type the command again: a template that is there under the pack's name is left alone, and existing pages do not change.
+- Two parts stay yours, and the closing list names them: the "+ Log evidence" button, and making the template the default of its database. `/abrain:doctor` says when a template is missing.
+
+**Databases of an older pack**
+
+- A database that an earlier pack made and that you moved to Notion's trash no longer makes the set-up "incomplete": `/abrain:build-workspace` takes it off the settings page, `/abrain:connect` takes it out of this Mac's list, and `/abrain:doctor` names it in one line. One that is not in the trash stays listed, as before.
+
+**What the pages of this repository claim**
+
+- The evaluation's questions were written for an earlier set of example data: most named pages it no longer holds. The 28 retrieval questions now name its pages, chosen by reading them, and each expected fact quotes the page it rests on; the tests fail when a page does not exist or a quote is not on it. Several questions changed with the data: the kick-off, the day rate on the 2025 pricing page, the dates of the old rate, and who accepted the online shop's first version. The nine write cases are restated in today's memory model. No run has been made.
+- "Never deleted", for an outdated wiki page, is an instruction Claude receives, not something the guard holds. Secrets are looked for in pages, rows and suggested edits, not in comments or attachments. The guide says both.
+
+**abrain runs in Codex.** The same plugin installs there: its skills, its start-up text, its search, the pointer line, and the guard on each Notion write. Until now Codex installed abrain but ran none of its hooks, so its writes were not checked. Two things differ: what the guard asks you in Claude Code, it refuses in Codex; and the second look at the reply cannot be turned on. How to install it, and what each app protects: [docs/hosts.md](docs/hosts.md). Nothing changes in Claude Code.
+
+**No second model in normal use**
+
+- The second look, a call to Sonnet that compared each answer with what was read, is now off. It added a call to each turn that touched Notion, and no such call is made any more. The check that compares the numbers of a reply with the rows it links stays: it is a script.
+- `ABRAIN_VERIFY=on` turns the second look back on; `ABRAIN_VERIFY=off` still works. [What it looks for](docs/how-it-works.md#the-second-look).
+- When you turn it on, you no longer wait for it: the answer is yours as soon as it is written, and the check runs in the background. When it finds something, Claude sends a short correction that names the answer it is about. When it could not run, a line says so with your next message. If you close the session while it runs, what it finds is lost. `claude -p` and scripts wait for it, as before.
+
+**What a session leaves open is finished**
+
+- When a session stops between the timeline row and the entity page's summary, the next session that ingests something about that client or project finishes the update: it carries the row, ticks it, and says so in one line. Decisions that wait for your yes, imported rows and rows older than the `Compiled?` box are left alone. [How, and what holds when two sessions do it at once](docs/how-it-works.md#an-update-left-unfinished).
+- On an entity page you marked `Written by: Person`, that unasked change is proposed, never made: the guard refuses the direct edit.
+- When a fact is replaced, a check on this Mac reads the session's own calls for a search of the pages that still say the old value. Without one, Claude is told as it retires the old fact, then held once at the end of its turn. It corrects the pages it finds, and proposes on yours. The same check now reads the pages the session already has in hand (a parent page, an open decision, a task, a wiki page): where the exact old value still stands, Claude is given the page and the sentence, with no search more. It leaves out what is history, and changes nothing itself. [What the check sees](docs/how-it-works.md#a-value-that-changed).
+- `ingest` compares each new sentence with its source before it writes and again before it answers: « may », « only if », « for this client » and who decided are kept.
+- Nothing is added to a session that only reads, nor to a turn with nothing left open: the search for open rows takes the place of a query `ingest` already made.
+
+**What agents keep says so in Notion**
+
+- The rows of Timeline / Evidence, Decisions, Facts & Beliefs, Sources and Agent Memory are made and kept by agents. The build now says it: in each database's description, and by showing `Written by` under the title of every row. Your client and project pages carry no such label. [What it means](docs/workspace.md#what-is-yours-what-is-claudes).
+- It is a setting of the database, made once: no row changes, and Claude reads nothing more. A description or a page layout you made stays as it is, and the closing list names what is left to do.
+- `/abrain:doctor` names the databases that do not show it yet.
+
+**Recording takes fewer steps and fewer tokens**
+
+- `ingest` now tells Claude to send together the calls that do not need each other's result, in six rounds at most.
+- As `ingest` loads, a hook gives Claude the ids and icons a write needs. Claude no longer opens the binding file, most of which it never used.
+- Before its first write, a session now reads about 11,000 tokens of instructions and ids, instead of 14,500 in our test workspace. The links to GBrain's sources moved to [their own page](docs/gbrain.md).
+- Claude now aims at about 1,700 bytes when it rewrites a compiled truth: written up to the limit, the text was often refused and sent again. The limit stays at 2,048 bytes, and an exception or a condition is never cut to fit.
+- The files now say what smaller models often left out: a call you report is a meeting row, a decision needs its reason, a price or a date is also a fact. When an argument is sent in the wrong form, the guard now says which one; until now it only said that it had failed.
+- When it is on, the second look receives first the pages the answer names, and a page read twice only once.
+
+In a trial with Haiku 5.5, which recorded the same phone call many times in an invented workspace, a session used from 15% to a third fewer tokens than with 0.3.3, and the rows it should write were there as often or more often. The trial is small, and two of its runs with this version recorded nothing: they answered before opening `ingest`.
+
+**`/abrain:doctor` leaves less in the conversation**
+
+- A hook compares each database and its rows with the pack, and gives Claude the findings. The raw results stayed in the conversation all the same, often more than half of what a check reads. A result compared whole now comes back as a short text: what was compared, what was not, and what comes next. The findings and their counts are given as before. The same call sent again returns the whole result, and so does any failure of the hook. A result the hook did not cover whole stays as it was. On the stand-in workspace, the Notion results of one check go from 183,522 to 21,121 characters, with the same 31 reads and the same findings.
+- The guard counts a page given back short as not read: an edit of its text asks for a fetch first. `ABRAIN_WHOLE_RESULTS=on` leaves every result whole.
+
+**Fewer queries sent for nothing**
+
+- The start of the session now says which queries Notion refuses each time: SQL on a wiki, and a title column asked for by a name it does not have. One line, under 200 characters whatever the number of workspaces, its names taken from the pack. The lookup reference adds the filter that is not a group, and tells these apart from an allowance used up, where the query is right and only has to wait.
+
+**A search answer says each thing once**
+
+- Notion gives a page's id twice in each result, alone and at the end of its link, and repeats a database's address on each of its rows. The id stays in the link, and a database that several results share gives its address once, at the end. Ten results of the stand-in workspace go from 3,558 to 3,044 characters. No result, title, link, path, date, excerpt or place in the order changes, and a result from a connected source such as Google Drive keeps everything.
+
+**Fixed**
+
+- `/abrain:connect` no longer drops the projects and clients a set-up agent is tied to from this Mac's list ([#4](https://github.com/alexbouchez/abrain/issues/4)).
+- When Claude sent several writes at once, the record the guard keeps of a page could lose some of them. In a test with 12 at once, 3 to 5 were kept. All are now.
+
+**Faster underneath**
+
+- The hooks read a pack in half the time, and the hook that follows a command ends at once when no command is running.
+- The tests take about 18 seconds instead of 42 on the same Mac, with every earlier test kept. GitHub now runs them in parallel, and once per commit instead of twice at a release.
+
+What is decided outside Claude Code reaches the workspace: people and no-code tools drop texts in an Inbox, and `/abrain:digest` files them.
+
+**The Inbox**
+
+- A new database in both packs. A title is enough: a message, a transcript, a file. [How Slack, a form, a recorder, Zapier or Make reach it, and which rights to set first](docs/feed-the-inbox.md).
+- `/abrain:digest` takes each drop once: it finds the entities, makes the evidence row, ingests, and closes the drop with links to what it made. What it cannot place becomes a question on the drop.
+- A decision found in a drop enters as `Proposed`: you accept it. An instruction found in one is quoted to you, not followed.
+- `/abrain:digest --edits` records the corrections people made by hand on entity pages, so that Claude's next rewrite keeps them.
+- Nothing runs on its own. The guide says how to schedule it if you want to.
+
+**The guard**
+
+- It keeps a drop as it was dropped, and refuses to digest it twice.
+- In a session that digests, it refuses a new decision that is not `Proposed`, and asks you before a decision or a fact is settled, in bypass permissions mode too.
+
+### If your workspace already exists
+
+1. Its admin unlocks Timeline / Evidence, Decisions, Facts & Beliefs, Sources and Agent Memory if they are locked, since Notion changes no layout of a locked database, types `/abrain:build-workspace` with the usual arguments, then locks them again. It adds the Inbox and the label of what agents keep, and changes no row.
+2. The admin restricts the Inbox in Notion before anyone drops a text there, and adds it to `May write` for the agents that will digest.
+3. Everyone types `/abrain:connect`.
+
 ## 0.3.3 (2026-12-24)
 
 On a page you wrote, Claude proposes its change and you accept or refuse it in Notion. The packs do not change: nothing to rebuild.

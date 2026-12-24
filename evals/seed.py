@@ -129,11 +129,6 @@ def readable(text: str, by_key: Dict[str, dict]) -> str:
     return pattern.sub(lambda m: by_key[m.group(1)]["title"], text or "") if pattern else (text or "")
 
 
-def history_pages(entity: str, pages) -> List[dict]:
-    """Memory model v3 has no history page (the timeline is Timeline / Evidence): none, whatever the fixture (run.py asks)."""
-    return []
-
-
 def resolved_of(binding: dict) -> dict:
     checks, workspace = _lib()
     return workspace.resolved_pack(str(binding.get("pack") or "company"), binding.get("modules"), checks.load_packs())
@@ -198,6 +193,9 @@ def outside_the_plugin(page: dict) -> Optional[str]:
     if page["kind"] == "Decisions" and props.get("Written by") == "Import" and not str(props.get("Why") or "").strip():
         return ("an imported decision carries no Why (the earlier system kept none), and the guard refuses a session's decision without its "
                 "Scope and its Why (abrain 0.2.3): make it in a session without the plugin, or with Notion's REST API, then record its id")
+    if page["kind"] == "Decisions" and props.get("Status") == "Accepted" and not props.get("Decided by"):
+        return ("an Accepted decision names who took it, and one found in a meeting enters Proposed from a session (the guard): make it in a "
+                "session without the plugin, or with Notion's REST API, then record its id")
     if page["kind"] == "Agents":
         return ("an Agents registry row of a Repository agent names its Repository, which /abrain:setup writes from the repository's "
                 "origin; the evaluation's agents have none: make it in a session without the plugin, then record its id")

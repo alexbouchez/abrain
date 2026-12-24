@@ -552,12 +552,19 @@ def _source_block(ds_id, entry, in_database=False):
         state["icon"] = _icon_text(entry["icon"])
     if entry.get("templates"):
         state.update(default_page_template=_url(template), page_templates=[{"name": "Example template", "url": _url(template)}])
-    text = ('<data-source url="{{collection://%s}}">\nThe title of this data source (stand-in prose).\n\n'
-            '<data-source-state>\n%s\n</data-source-state>\n\nIts SQLite table (stand-in prose).\n<sqlite-table>\n%s\n</sqlite-table>\n'
-            % (_dashed(ds_id), json.dumps(state, sort_keys=True, separators=(",", ":")), _sqlite_table(ds_id, schema)))
+    # The description's line as a fetch gave it on 24-12-2026; the layout's tag as notion://docs/database-page-layouts words it: "A customized
+    # layout appears in a <page-layout> tag as JSON. No tag means the data source uses Notion's default layout" (not seen live).
+    said = "The description of this Data Source is: %s\n" % entry["description"] if entry.get("description") else ""
+    layout = "<page-layout>\n%s\n</page-layout>\n" % json.dumps(entry["page_layout"]) if entry.get("page_layout") else ""
+    text = ('<data-source url="{{collection://%s}}">\nThe title of this data source (stand-in prose).\n%s\n'
+            '<data-source-state>\n%s\n</data-source-state>\n\nIts SQLite table (stand-in prose).\n<sqlite-table>\n%s\n</sqlite-table>\n%s'
+            % (_dashed(ds_id), said, json.dumps(state, sort_keys=True, separators=(",", ":")), _sqlite_table(ds_id, schema), layout))
     if entry.get("templates") and in_database:  # a data source's own fetch lists no <templates> (02-12-2026)
         text += ('<templates>\n<template id="%s" name="Example template" default="true"/>\n<template id="%s" name="Other template"/>\n</templates>\n'
                  % (_dashed("0" * 31 + "7"), _dashed("0" * 31 + "8")))
+    elif entry.get("made_templates") and in_database:  # made with as_template in this stand-in, none the default
+        text += "<templates>\n%s\n</templates>\n" % "\n".join(
+            '<template id="%s" name="%s"/>' % (_dashed(i), n) for i, n in entry["made_templates"])
     return text + "</data-source>"
 
 
@@ -897,7 +904,7 @@ class Notion:
     def __init__(self, state=None):
         state = state if state is not None else {}
         self.state = state
-        for key, default in (("schemas", {}), ("rows", {}), ("tasks", {}), ("groups", [])):
+        for key, default in (("schemas", {}), ("rows", {}), ("templates", {}), ("tasks", {}), ("groups", [])):
             state.setdefault(key, default)
 
     # -- lookups
@@ -925,7 +932,7 @@ class Notion:
 
     def page(self, ident):
         wanted = _norm(ident)
-        for page_id, row in self.rows.items():
+        for page_id, row in list(self.rows.items()) + list(self.state["templates"].items()):
             if _norm(page_id) == wanted:
                 return page_id, row
         return None, None
@@ -953,12 +960,13 @@ class Notion:
         ds_id, entry = self.source(ident)
         if entry is not None:
             return data_source_text(ds_id, entry.get("name", ""), entry.get("schema") or {}, entry.get("database_id"),
-                                    templates=entry.get("templates"), icon=entry.get("icon"))
+                                    templates=entry.get("templates"), icon=entry.get("icon"), description=entry.get("description"), page_layout=entry.get("page_layout"))
         ds_id, entry = self.database(ident)
         if entry is not None:
             return database_text(entry["database_id"], ds_id, entry.get("name", ""), entry.get("schema") or {}, entry.get("views") or [],
                                  bool(entry.get("deleted")), parent_page_id=entry.get("parent_page_id"),
-                                 parent_title=entry.get("parent_title", ""), templates=entry.get("templates"), icon=entry.get("icon"))
+                                 parent_title=entry.get("parent_title", ""), templates=entry.get("templates"), icon=entry.get("icon"),
+                                 made_templates=entry.get("made_templates"), description=entry.get("description"), page_layout=entry.get("page_layout"))
         page_id, row = self.page(ident)
         if row is not None:
             schema, database = self.schema_of(row)
@@ -1034,7 +1042,7 @@ class Notion:
     def _holds(self, node, row):
         """Whether a row meets a rows-mode filter. Read: groups, a formula's ``resultFilter`` on a
         checkbox result (the value the test set in ``row["formulas"]``), and
-        ``checkbox_is``, ``enum_is``, ``status_is`` (an option), ``is_empty``, ``is_not_empty`` on a
+        ``checkbox_is``, ``enum_is``, ``enum_is_not``, ``relation_contains``, ``status_is`` (an option), ``date_is_on_or_after`` (a day), ``is_empty``, ``is_not_empty`` on a
         stored value. A rollup filter is refused, as observed; any other is refused too, so that a
         test never passes on a filter the stand-in does not read."""
         if node.get("type") == "group":
@@ -1053,6 +1061,8 @@ class Notion:
         value = (row.get("properties") or {}).get(name)
         operator = node.get("operator")
         wanted = (node.get("value") or {}).get("value")
+        if kind == "date" and value is None:
+            value = (row.get("properties") or {}).get("date:%s:start" % name)
         if operator == "is_empty":
             return value in (None, "", [], "__NO__")
         if operator == "is_not_empty":
@@ -1061,6 +1071,12 @@ class Notion:
             return (value in ("__YES__", True, "true", 1)) == bool(wanted)
         if operator in ("enum_is", "status_is"):
             return value == wanted
+        if operator == "enum_is_not":
+            return value != wanted
+        if operator == "relation_contains":
+            return _norm(wanted) in [_norm(v) for v in _as_list(value)]
+        if operator == "date_is_on_or_after":
+            return bool(value) and str(value)[:10] >= str(wanted)
         raise ValueError("the stand-in does not read the rows-mode filter operator %s" % operator)
 
     def _row_result(self, page_id, row, mode):
@@ -1177,6 +1193,16 @@ class Notion:
             else:
                 row.update(title=str(props.get("title") or ""), parent_page_id=parent_page,
                            parent_title=(self.page(parent_page)[1] or {}).get("title", "") if parent_page else "")
+            if page.get("as_template"):  # "Create this page as a template in the parent data source": listed there, no row
+                if entry is None:
+                    raise _invalid("as_template requires a data source parent")
+                if page.get("template_id"):
+                    raise _invalid("as_template cannot be combined with template_id")
+                entry.setdefault("made_templates", []).append((ident, row["title"]))
+                row = dict(row, template=True)
+                self.state["templates"][ident] = row
+                made.append({"id": ident, "url": _url(ident) + "?pvs=204", "properties": props})
+                continue
             self.rows[ident] = row
             made.append({"id": ident, "url": _url(ident) + "?pvs=204", "properties": props})
         result = {"pages": made}
@@ -1208,7 +1234,7 @@ class Notion:
         elif command == "replace_content":
             row["content"] = args.get("new_str", "")
         elif command in ("insert_content", "insert_content_after", "update_content"):
-            row["content"] = (row.get("content") or "") + "\n" + str(args.get("new_str") or "")
+            row["content"] = (row.get("content") or "") + "\n" + str(args.get("content") or args.get("new_str") or "")
         if args.get("icon") is not None:
             if args["icon"] == "none":
                 row.pop("icon", None)
@@ -1335,6 +1361,8 @@ class Notion:
         entry = {"name": str(args.get("title") or "Untitled"), "database_id": database_id, "schema": {}, "deleted": False,
                  "parent_page_id": _hex(parent_page) if parent_page else None,
                  "parent_title": (self.page(parent_page)[1] or {}).get("title", "") if parent_page else "", "views": []}
+        if args.get("description"):
+            entry["description"] = str(args["description"])
         before = copy.deepcopy(self.schemas)
         self.schemas[ds_id] = entry
         try:
@@ -1359,6 +1387,17 @@ class Notion:
             statements = parse_statements(args.get("statements") or "")
         except DDLError as error:
             raise ValueError("validation_error: %s" % error)
+        if args.get("page_layout") is not None:
+            # "Change properties and the page layout in separate calls. A call that does both returns a validation_error"
+            # (https://developers.notion.com/guides/mcp/tools-databases-reference); "locked databases can't change their layout" and what a
+            # layout must hold: notion://docs/database-page-layouts.
+            modules = [m.get("type") for m in args["page_layout"].get("main") or []]
+            pinned = [p for m in args["page_layout"].get("main") or [] for p in m.get("pinnedProperties") or []]
+            if statements or entry.get("locked") or not {"title", "editor", "discussions"} <= set(modules) or set(pinned) - set(entry["schema"]):
+                raise _invalid("the page layout cannot be changed", "validation_error")
+            entry["page_layout"] = args["page_layout"]
+        if args.get("description") is not None:
+            entry["description"] = str(args["description"])
         before = copy.deepcopy(self.schemas)
         if args.get("title"):  # the tool's schema of 09-12-2026: "title: The new title of the data source" (not recorded: the stand-in's guess)
             entry["name"] = str(args["title"])
@@ -1400,10 +1439,14 @@ class Notion:
             if holder is None:
                 raise ValueError("object_not_found: database %s" % args["database_id"])
         else:
-            holder = entry
+            page_id, holder = self.page(args["parent_page_id"])
+            if holder is None:
+                raise ValueError("object_not_found: page %s" % args["parent_page_id"])
         view = {"id": _new_id(), "name": str(args.get("name") or "View"), "type": args["type"], "data_source_id": _dashed(ds_id)}
         apply_view_dsl(view, entry.get("schema") or {}, str(args.get("configure") or ""), creating=True)
         holder.setdefault("views", []).append(view)
+        if args.get("parent_page_id"):  # "appends an inline linked database view ... at the end of the page"
+            holder["content"] = (holder.get("content") or "") + "\n[view %s of %s]" % (view["name"], entry.get("name"))
         body = _view_body(view, entry, ds_id, compact_order=True)
         return json.dumps({"result": 'Created view "%s" (%s) \u2014 view://%s\n\n<view url="view://%s">\n%s\n</view>' % (
             view["name"], view["type"], _dashed(view["id"]), _dashed(view["id"]), body)})
@@ -1769,9 +1812,11 @@ TOOLS = [
                                                                          "view_url": {"type": "string"}, "page_size": {"type": "integer"},
                                                                          "start_cursor": {"type": "string"}, "limit": {"type": "integer"}}}})},
     {"name": "notion-create-pages", "description": "Create pages under a parent (test stand-in).",
-     "inputSchema": _schema({"parent": {}, "pages": {"type": "array", "items": {"type": "object"}}, "allow_async": {"type": "boolean"}}, ["pages"])},
+     "inputSchema": _schema({"parent": {"type": ["object", "string"]}, "pages": {"type": "array", "items": {"type": "object"}}, "allow_async": {"type": "boolean"}}, ["pages"])},
     {"name": "notion-update-page", "description": "Update a page's properties or content (test stand-in).",
      "inputSchema": _schema({"page_id": {"type": "string"}, "command": {"type": "string"}, "properties": {"type": "object"},
+                             "content_updates": {"type": "array", "items": {"type": "object", "properties": {"old_str": {"type": "string"}, "new_str": {"type": "string"}}}},
+                            
                              "new_str": {"type": "string"}, "allow_async": {"type": "boolean"}}, ["page_id", "command"])},
     {"name": "notion-get-self", "description": "The connection's workspace and user (test stand-in).", "inputSchema": _schema({})},
     {"name": "notion-get-groups", "description": "Permission groups (test stand-in).", "inputSchema": _schema({"query": {"type": "string"}})},

@@ -2,6 +2,8 @@
 
 The README gives the short version. This page has the whole of it: one person, a team, a second workspace, updating and removing.
 
+This page is for Claude Code. For Codex, Cowork or the Claude app, read [hosts.md](hosts.md) first.
+
 - [Before you start](#before-you-start)
 - [1. Connect Notion to Claude Code](#1-connect-notion-to-claude-code)
 - [2. Install the plugin](#2-install-the-plugin)
@@ -22,11 +24,12 @@ The README gives the short version. This page has the whole of it: one person, a
 - **Claude Code 2.1.328 or later.** Check with `claude --version`.
 - **A Notion workspace** where you can create pages. Teamspaces, groups and page-level rules may need more rights, so for a company the builder should be a workspace owner.
 
-Notion's MCP server [works on every plan](https://developers.notion.com/guides/mcp/get-started-with-mcp#faqs). Three things depend on yours:
+Notion's MCP server [works on every plan](https://developers.notion.com/guides/mcp/get-started-with-mcp#faqs). Four things depend on yours:
 
 - Below Business with Notion AI, [database queries share an hourly allowance](https://developers.notion.com/guides/mcp/tools-databases-reference#query-across-data-sources) across the workspace. A build, a `/abrain:connect` and a `/abrain:doctor` each make many.
 - Search by meaning needs [Notion AI](https://developers.notion.com/guides/mcp/tools-search-reference). Without it, the search server falls back to search by words and says so.
 - [Private teamspaces](https://www.notion.com/help/intro-to-teamspaces) need Business or Enterprise.
+- **Rows that only some people may see need Business or Enterprise**, for a company. Only those plans have [page-level access rules on a database](https://www.notion.com/help/sharing-and-permissions). On Free or Plus, everyone who can open a database sees all its rows, so store nothing private in a shared one.
 
 ## 1. Connect Notion to Claude Code
 
@@ -69,7 +72,7 @@ One person does this, once. Everyone else goes to [step 4](#4-connect-each-machi
 
 The **perimeter** is one sentence that says what the workspace is for. Every session reads it to decide what belongs there.
 
-**e. Build.** Type the same line without `--dry-run`. Claude makes the Notion calls one by one, each with the values the plugin gives it. It takes a while: with its default modules, the company pack makes 14 databases and more than 70 views.
+**e. Build.** Type the same line without `--dry-run`. Claude makes the Notion calls one by one, each with the values the plugin gives it. It takes a while: with its default modules, the company pack makes 15 databases and more than 70 views.
 
 If the build stops halfway, type the command again. It continues from what exists. Run on a finished workspace, it adds what is missing and removes nothing. Repeat `--modules` if you chose your own: without it, the pack's default modules come back on.
 
@@ -81,13 +84,17 @@ Some things cannot be done through Notion's MCP tools, or are a person's decisio
 
 | You do, in the Notion app | Why |
 |---|---|
-| Place the databases in a teamspace, and set its members, the base access and the page-level rules on `Access` | Who sees what is your decision, and Notion enforces it. Until the rules are set, `Access` is only a label |
-| Set some properties: the `Level` formula, a few rollups, "limit to 1 page" on some relations | Not settable through the tools |
+| Place the databases in a teamspace, and set its members, the base access and the page-level rules on `Access` | Who sees what is your decision, and Notion enforces it. Until the rules are set, `Access` is only a label. The page-level rules [need Business or Enterprise](https://www.notion.com/help/sharing-and-permissions) |
+| Restrict the Inbox before anyone drops a text there | A raw transcript can hold anything. [Which rights to set](feed-the-inbox.md#set-the-rights-first) |
+| Set some properties: `Dropped by` in the Inbox, the `Level` formula, a few rollups, "limit to 1 page" on some relations | Not settable through the tools |
 | Finish some view filters, such as "this week" or a filter on a formula | The view language of the tools cannot say them |
 | Turn the wiki page into a wiki, then type `/abrain:module wiki on` | ["Turn into wiki"](https://www.notion.com/help/wikis-and-verified-pages) is a person's act |
 | Make the other wikis, add their properties, and record each one (below) | The same |
 | Make "Hubs" and "Agents" and move their databases in, if you skipped them | The build then put everything under "Data foundation" |
+| Add Notion's Verification property to the databases the list names, and verify the wiki pages for the days it gives (90 to 180) | Notion then tells a page's owner when it is due for review. On a database this [needs Business or Enterprise](https://www.notion.com/help/wikis-and-verified-pages). Without it, [`/abrain:doctor`](workspace.md#how-a-page-ages) goes by dates |
+| In each page template the list names, add the "+ Log evidence" button, then make that template the default of its database | The build makes the templates of the entity databases with their text and linked views. No tool makes a button or chooses the default. Until a template is the default, a page you add by hand starts empty |
 | Give the databases their icons | The tools do not keep a database's icon |
+| Pin `Written by` under the title of the rows of a database the list names | The build does it where the page layout is Notion's own. [It leaves a layout you made](workspace.md#what-is-yours-what-is-claudes), and Notion refuses to change the layout of a locked database |
 | Lock the container pages and the databases, last | Locking is not exposed. `Lock database` also blocks later layout changes |
 
 **Record the wikis.** Once you have made a wiki in the app, tell abrain which page it is. The settings page keeps the address, and nothing is ever found by its title:
@@ -101,7 +108,7 @@ Some things cannot be done through Notion's MCP tools, or are a person's decisio
 **Two databases wait for a place.** "Confidential register" belongs in a private teamspace and "Brand Kit" under the main wiki. Neither is built until you say where: `--place "Confidential register=<page link>"`.
 
 > [!IMPORTANT]
-> The guard checks what goes into `Access`. It does not hide anything. A row is private only once you have set Notion's own page-level rules. Test them with a second account before you store anything sensitive.
+> The guard checks what goes into `Access`. It does not hide anything. A row is private only once you have set Notion's own page-level rules, which [need the Business or Enterprise plan](https://www.notion.com/help/sharing-and-permissions). Test them with a second account before you store anything sensitive.
 
 ## 4. Connect each machine
 
@@ -142,7 +149,9 @@ Optional. Do it for a repository that works for a client or a project. In that r
 /abrain:setup --entity "Tidewater booking site"
 ```
 
-It writes a few lines in the instruction file Claude Code reads (`CLAUDE.md`, or `AGENTS.md`), with links to the entity pages. It registers the repository as an **agent** in the Agents registry, where a person decides what it may write. In `.claude/settings.json` it turns off [Claude Code's auto memory](https://code.claude.com/docs/en/memory#enable-or-disable-auto-memory), so that lasting knowledge has one home.
+It asks what the agent may write without asking you, shows you a summary, and writes only after your yes ([the questions](commands.md#abrainsetup)).
+
+It writes a few lines in the instruction file Claude Code reads (`CLAUDE.md`, or `AGENTS.md`), with links to the entity pages. It registers the repository as an **agent** in the Agents registry, which holds what you chose. In `.claude/settings.json` it turns off [Claude Code's auto memory](https://code.claude.com/docs/en/memory#enable-or-disable-auto-memory), so that lasting knowledge has one home.
 
 Commit both files: whoever clones the repository gets them. A folder where setup never ran works too. abrain treats it as yours, not as an agent's.
 
@@ -172,7 +181,7 @@ If one workspace holds two abrain structures, `/abrain:connect` stops and asks f
 
 1. Update the plugin: **Update now** on the **Installed** tab of `/plugin`, or in a terminal `claude plugin update abrain@alexbouchez`. [How plugin updates work](https://code.claude.com/docs/en/plugins/install#update-plugins-now).
 2. In a new session, type `/abrain:doctor`. It says whether your workspace was built with an older pack, and what differs.
-3. If it did, the admin types `/abrain:build-workspace` again. It adds and renames what the new pack changed. What a pack no longer declares stays in Notion until you remove it. If a pack places a database under another container, the doctor names it: move it in the app, and its rows, links and views stay.
+3. If it did, or if it says that rows do not show `Written by`, the admin types `/abrain:build-workspace` again. It adds and renames what the new pack changed. The label under the title of [what Claude keeps](workspace.md#what-is-yours-what-is-claudes) needs those databases unlocked first; lock them again after. What a pack no longer declares stays in Notion until you remove it. If a pack places a database under another container, the doctor names it: move it in the app, and its rows, links and views stay.
 4. Everyone types `/abrain:connect`.
 
 The search sign-in survives an update.

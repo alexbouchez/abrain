@@ -6,12 +6,15 @@ Reads the hook's JSON on stdin, the binding files of this machine, the packs and
 has read (``lib/session.py``), never Notion, and judges the call with ``lib/checks.py``.
 
 - allow: prints nothing and exits 0, so Claude Code's own permission settings still apply;
-- deny or ask: prints ``hookSpecificOutput.permissionDecision`` with its reason and exits 0;
+- deny or ask: prints ``hookSpecificOutput.permissionDecision`` with its reason and exits 0; in a permission mode
+  where an ask may not reach the person, a write to confirm is refused until they say yes (``lib/confirm.py``);
 - a machine with no binding folder is not bound: every call is left alone;
 - a write to a bound workspace from a session that has loaded none of the plugin's write skills,
   and typed none of its commands that write, is refused (``hooks/observe.py`` records the loads);
   a tool ruled on its target alone (``checks.TARGET_TOOLS``) needs no write skill: it is judged on the page
   or database it names, from what the session read of it (``context["targets"]``);
+- an agent whose rights a person chose writes outside them only on a person's yes (``lib/rights.py``); the tools of
+  ``checks.RIGHTS_TOOLS`` (comments, folders, calendar, other agents' sessions) are judged for it alone;
 - an error inside the guard denies the call with its reason; a guard that cannot start or
   times out blocks it through ``onFailure: "block"`` in ``hooks.json``.
 """
@@ -23,6 +26,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
 
 import checks  # noqa: E402
+import confirm  # noqa: E402
+import rights  # noqa: E402
 import session  # noqa: E402
 
 
@@ -32,6 +37,18 @@ def decide(outcome: str, reason: str) -> int:
     return 0
 
 
+def misshapen(tool_input: dict) -> str:
+    """What to send again when an argument of a write is not of its type; "" when each is. Small models quote a list or an object as text."""
+    for name, kind, words in (("pages", list, "a list of objects"), ("content_updates", list, "a list of objects, each with old_str and new_str"),
+                              ("properties", dict, "an object"), ("parent", dict, "an object")):
+        value = tool_input.get(name)
+        if value is None or (name == "parent" and isinstance(value, str) and not value.lstrip().startswith("{")):
+            continue  # a parent may be one word, "memory"
+        if not isinstance(value, kind) or (kind is list and not all(isinstance(one, dict) for one in value)):
+            return "%s must be %s, not text: send the same call again with %s as JSON, no quotes around it" % (name, words, name)
+    return ""
+
+
 def main() -> int:
     hook_input = json.loads(sys.stdin.read() or "{}")
     bindings, errors = session.load_bindings()
@@ -39,7 +56,7 @@ def main() -> int:
         return 0
     try:
         connection, tool = session.connection_of(hook_input, bindings)
-        if tool not in checks.GUARDED_TOOLS:
+        if tool not in checks.GUARDED_TOOLS and (tool not in checks.RIGHTS_TOOLS or connection not in bindings):
             return 0
         if connection in errors:
             return decide(checks.DENY, "abrain guard refused this write: the binding file of %s cannot be read (%s): run /abrain:connect" % (
@@ -52,6 +69,9 @@ def main() -> int:
                               "reinstall the plugin (/plugin), then run /abrain:doctor" % error)
             packs = {}
         tool_input = hook_input.get("tool_input") or {}
+        quoted = misshapen(tool_input) if connection in bindings else None
+        if quoted:
+            return decide(checks.DENY, "abrain guard refused this write: " + quoted)
         session_id = str(hook_input.get("session_id") or "")
         context = {"markers": session.markers(session_id)}
         if connection in bindings and tool in checks.WRITE_TOOLS:
@@ -64,7 +84,12 @@ def main() -> int:
             # The rows this session wrote: a second timeline row for one source and entity is refused.
             context["created_rows"] = session.created_rows(session_id, connection)
             context["chat_sources"] = session.chat_sources(session_id, connection)  # the conversation's own rows: not held
+        if connection in bindings and tool in checks.WRITE_TOOLS:
+            # A session that digests the Inbox settles nothing alone (``checks.DIGEST_SETTLES``).
+            context["digesting"] = checks.DIGEST_MARKER in context["markers"] or session.read_a_drop(session_id, connection)
         if connection in bindings:
+            # A row as this session read or wrote it: where a decision's evidence comes from, whether its successor waits.
+            context["row"] = lambda ident: session.read_row(session_id, connection, ident)
             # The pages a tool ruled on its target names, as the session read them; None for one it never read.
             context["targets"] = {}
             for ident in checks.target_ids(tool, tool_input):
@@ -72,6 +97,8 @@ def main() -> int:
                 if entry is None and session.database_read(session_id, connection, ident):
                     entry = {"pack_row": False, "database_read": True}  # a database fetched whole, not one of the brain's
                 context["targets"][ident] = entry
+            context["place"] = lambda ident: rights.place(session_id, connection, ident)
+            context["confirmed"] = rights.confirmed(session_id, connection, tool, tool_input, bindings[connection])
         agent = session.agent_of(session.project_dir(hook_input), bindings)
         if agent.get("agent_id"):
             context["agent_id"] = agent["agent_id"]
@@ -101,7 +128,23 @@ def main() -> int:
             stub = session.stub_of(session_id, connection, ident)
             if stub is not None:  # its latest fetch was seen as a stub: its text takes no edit
                 context["stubs"] = {ident: stub}
+        if tool == "notion-update-page" and connection in bindings and tool_input.get("command") == "update_content":
+            import settle  # loaded for the text edits alone
+
+            unasked = settle.unasked_finish(session_id, connection, tool_input, bindings[connection], packs)
+            if unasked:  # an earlier session's update, finished alone: only proposed on a person's page
+                return decide(checks.DENY, unasked)
         verdict = checks.check_tool_call("mcp__%s__%s" % (connection, tool), tool_input, bindings, packs, context)
+        if connection in bindings:
+            added = rights.findings(tool, tool_input, bindings, connection, packs, agent, context)
+            if added:
+                verdict = checks._verdict(list(verdict.findings) + added)
+        if verdict.outcome == checks.ASK and "decision-accepted" in verdict.checks and set(verdict.checks) <= {"decision-accepted", "agent-rights"} and confirm.accepted(
+                session_id, session.read_row(session_id, connection, tool_input.get("page_id"), tool_input), tool_input):
+            return 0  # one of the decisions the person accepted together
+        if verdict.outcome == checks.ASK and hook_input.get("permission_mode") in confirm.MODES:
+            refusal = confirm.request(session_id, connection, tool, tool_input, verdict.reason)
+            return decide(checks.DENY, refusal) if refusal else 0
     except Exception as error:  # noqa: BLE001  (the guard fails closed)
         return decide(checks.DENY, "abrain guard refused this write: the guard failed (%s: %s); run /abrain:doctor" % (
             type(error).__name__, error))

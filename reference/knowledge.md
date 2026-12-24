@@ -1,6 +1,6 @@
 # Knowledge: the wikis
 
-GBrain keeps what is known on pages whose compiled truth is rewritten when the evidence changes and whose timeline is appended (https://github.com/garrytan/gbrain/blob/555ccfb/docs/guides/compiled-truth.md?plain=1#L100-L110). In this Notion brain, an entity page holds where the entity stands, its compiled truth under 2,048 bytes; what lasts and needs more room (how a thing is done, what is signed, who does what) is a page of a wiki. A wiki page is knowledge in GBrain's sense: it says what is true today, cites the evidence for what can change, carries how firmly it is held, and links the entities it documents.
+An entity page holds where the entity stands, its compiled truth under 2,048 bytes; what lasts and needs more room (how a thing is done, what is signed, who does what) is a page of a wiki. A wiki page says what is true today, cites the evidence for what can change, carries how firmly it is held, and links the entities it documents.
 
 ## The wikis
 
@@ -11,7 +11,7 @@ GBrain keeps what is known on pages whose compiled truth is rewritten when the e
 | Direction, HR & Legal (company pack) | legal, HR, board and finance pages, and the knowledge of Sensitive matters | its private teamspace only |
 | the Brain manual | how the brain works: « Where to file what », the bootstrap page (each base, its id, its role), the verification charter, the access rules | everyone; written by its admins only, never by a session |
 
-The binding file gives each wiki under `wikis`: its page (`page_id`) and, once it is a Notion wiki, its data source (`data_source_id`), as `/abrain:connect` recorded them from the settings page; `pages.bootstrap` is the Brain manual's bootstrap page. A wiki the binding does not record is not written in this session: the reply says so and names `/abrain:doctor`, which lists what the binding lacks.
+The start-up text gives each wiki's data source and the Brain manual's bootstrap page; the note that opened `ingest` gives the wikis' pages. A wiki neither names is not written in this session: the reply says so and names `/abrain:doctor`, which lists what the binding lacks.
 
 ## Certain only
 
@@ -27,8 +27,8 @@ A page in a shared wiki is read by everyone who reads that wiki, whatever the Ac
 
 One topic has one page.
 
-1. A client's or a project's page: its root is the row of the wiki's data source (the binding's `wikis`) whose Organization or Project relation (Dossier in a personal workspace) holds the entity page, found by a rows query of the wiki's data source filtered on that relation, `relation_contains` with the entity page's address as its fetch gave it (the relation's name as a fetch of the data source gives it); then fetch the root, which lists the pages below it. The relation is one-way, so the entity page's fetch does not list its wiki pages, and its « Wiki pages » view shows them in the app only. Any other topic: `notion-search` with `page_url` set to the wiki's page. A search that returns nothing is no proof that a page is missing: the rows query decides. The page that covers the topic is fetched.
-2. No page covers it: create one. A root, a row of the wiki itself, is created by the wiki's data source (the binding's `wikis`), then given its title and its properties: a wiki's property names, its title's among them, follow the workspace's language, so they are read by type from a fetch of the data source. A page below a root is created under the page it details (`page_id`), a page of that wiki this session has fetched; it comes with every wiki property empty, so its Status and Confidence are set by one `update_properties` right after.
+1. A client's or a project's page: its root is the row of the wiki's data source (its id is in the start-up text) whose Organization or Project relation (Dossier in a personal workspace) holds the entity page, found by a rows query of the wiki's data source filtered on that relation, `relation_contains` with the entity page's address as its fetch gave it (the relation's name as a fetch of the data source gives it); then fetch the root, which lists the pages below it. The relation is one-way, so the entity page's fetch does not list its wiki pages, and its « Wiki pages » view shows them in the app only. Any other topic: `notion-search` with `page_url` set to the wiki's page. A search that returns nothing is no proof that a page is missing: the rows query decides. The page that covers the topic is fetched.
+2. No page covers it: create one. A root, a row of the wiki itself, is created by the wiki's data source (its id is in the start-up text), then given its title and its properties: a wiki's property names, its title's among them, follow the workspace's language, so they are read by type from a fetch of the data source. A page below a root is created under the page it details (`page_id`), a page of that wiki this session has fetched; it comes with every wiki property empty, so its Status and Confidence are set by one `update_properties` right after.
 
 ## The properties
 
@@ -44,7 +44,7 @@ Properties do not inherit inside a wiki: each page carries its own.
 A page states how things are today: how a thing is done, what is signed, who does what, in prose, numbered steps, or a table where one helps. It holds no dated entries: what happened is the entity's timeline (Timeline / Evidence), and when a fact changes the sentence is rewritten to say what is true now, as a compiled truth is. A value that can change (a price, a date, a window) is a row of Facts & Beliefs or Decisions: the page cites that row rather than restating its figure, or restates it with that row in its `Sources`.
 
 - Change the smallest part that makes the page right (`update_content`): the sentence the change concerns, rewritten, or one sentence added where its topic sits. Every other sentence stays word for word.
-- On a page marked `Written by: Person`, that change is proposed as a suggested edit, never made (`writes.md`, "Who wrote it").
+- On a page marked `Written by: Person`, that change is proposed as a suggested edit, never made (`person-pages.md`).
 - Mention people, entities and other pages where they are named.
 
 ## Sources

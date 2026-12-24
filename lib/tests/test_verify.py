@@ -8,9 +8,11 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+import transcript  # noqa: E402
 import verify  # noqa: E402
 
 
@@ -56,7 +58,7 @@ class TestTheMaterialKeepsToItsLimit(unittest.TestCase):
         self.assertLess(kept, 60)
         self.assertEqual(self.left_out(text, "WHAT IT WROTE"), 60 - kept)
         self.assertEqual(self.left_out(text, "WHAT IT READ IN NOTION"), 0)
-        self.assertEqual(self.left_out(text, "THE PERSON'S REQUESTS"), 1)       # the earlier one: the limit was reached before it
+        self.assertEqual(self.left_out(text, "THE PERSON'S REQUESTS"), 0)       # what the person asked before enters first
         self.assertNotIn("is not an error", text)
 
     def test_a_read_of_this_turn_left_out_is_said(self):
@@ -73,6 +75,32 @@ class TestTheMaterialKeepsToItsLimit(unittest.TestCase):
         self.assertNotIn("left out", text)
         for words in ("- First.", "- (this turn) Second.", "a.", "b.", "[this turn, Read]"):
             self.assertIn(words, text)
+
+    def test_earlier_turns_take_a_small_share_unless_the_reply_names_their_page(self):
+        """What a reply says is checked against what bears on it: a page it links, or that this turn wrote, wherever it was read."""
+        linked, written = "0" * 28 + "aaaa", "0" * 28 + "bbbb"
+        events = [prompt(1, "Look at everything."), read(1, linked, 6900), read(1, written, 6900)]
+        events += [read(1, "other-%02d." % i, 6900) for i in range(40)]
+        events += [prompt(2, "Update the order page."), write(2, written)]
+        text = self.shown(events, "Updated: [the order page](https://app.notion.com/p/Order-page-%s)." % linked)
+        self.assertEqual(text.count('"page_id": "%s"' % linked), 1)
+        self.assertEqual(text.count('"page_id": "%s"' % written), 2)      # the read, and the write
+        kept = len(re.findall(r"other-\d\d\.", text))
+        self.assertLessEqual(kept * 6900, verify.EARLIER_LIMIT)
+        self.assertGreater(kept, 0)
+        self.assertEqual(self.left_out(text, "WHAT IT READ IN NOTION"), 40 - kept)
+
+    def test_an_earlier_read_of_a_page_read_again_is_not_shown_twice(self):
+        again = [prompt(1, "Read it."), call("read", 1, "notion-fetch", "a-page", "Amount: 400"), prompt(2, "Again."),
+                 call("read", 2, "notion-fetch", "a-page", "Amount: 450")]
+        text = self.shown(again)
+        self.assertNotIn("Amount: 400", text)
+        self.assertIn("Amount: 450", text)
+        self.assertNotIn("left out", text)
+        failed = again[:1] + [call("read", 1, "notion-fetch", "a-page", "Amount: 400 " * 20), prompt(2, "Again."), call("read", 2, "notion-fetch", "a-page", "error")]
+        self.assertIn("Amount: 400", self.shown(failed))                         # a read that failed replaces nothing
+        in_turn = [prompt(1, "Read it, change it, read it."), again[1], write(1, "a-page", 5), dict(again[3], turn=1)]
+        self.assertIn("Amount: 400", self.shown(in_turn))                        # this turn's own reads all stay
 
     def test_the_limit_holds_whatever_fills_it(self):
         many = [prompt(1, "p" * 5000) for _ in range(80)]
@@ -155,6 +183,64 @@ class TestWhatElseItIsShown(unittest.TestCase):
         self.assertIn("A suggested edit leaves the page as it was until a person accepts it", verify.INSTRUCTIONS)
 
 
+class TestTheTranscriptIsReadFromItsEnd(unittest.TestCase):
+    """A long session's log is hundreds of megabytes and its last turn is at the end."""
+
+    def write(self, *entries):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        path = Path(folder.name) / "t.jsonl"
+        path.write_text("".join(json.dumps(e, ensure_ascii=False) + "\n" for e in entries), encoding="utf-8")
+        return path
+
+    def turn(self, uuid, text, tool="notion-fetch"):
+        return [{"type": "user", "uuid": uuid, "message": {"role": "user", "content": text}},
+                {"type": "assistant", "message": {"role": "assistant", "content": [
+                    {"type": "tool_use", "id": "t" + uuid, "name": "mcp__c__" + tool, "input": {"id": "a-page"}}]}}]
+
+    def test_the_lines_come_whole_whatever_the_block(self):
+        path = self.write({"a": "é" * 40}, {"b": "« 2 »"}, {"c": 1})
+        lines = path.read_text(encoding="utf-8").split("\n")[::-1]
+        for block in (1, 7, 50, 1 << 20):
+            self.assertEqual(list(transcript.lines_from_the_end(path, None, block)), lines)
+
+    def test_only_the_end_of_a_long_log_is_read(self):
+        path = self.write(*(self.turn("u1", "x" * 4000000) + self.turn("u2", "And now?", "notion-create-pages")))
+        read, real = [], open
+
+        class Counted:
+            def __init__(self, *args, **kwargs):
+                self.handle = real(*args, **kwargs)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_):
+                self.handle.close()
+
+            def seek(self, *args):
+                return self.handle.seek(*args)
+
+            def read(self, size=-1):
+                read.append(size)
+                return self.handle.read(size)
+        with mock.patch.object(transcript, "open", Counted, create=True):
+            self.assertEqual(verify.turn_tools(path), (["notion-create-pages"], "u2"))
+        self.assertEqual(read, [1 << 20])
+
+    def test_a_request_that_arrives_after_the_stop_is_left_out(self):
+        path = self.write(*self.turn("u1", "When is the review?"))
+        end = path.stat().st_size
+        with open(str(path), "a", encoding="utf-8") as out:
+            out.write("".join(json.dumps(e) + "\n" for e in self.turn("u2", "And the budget?", "notion-search")))
+        self.assertEqual(verify.turn_tools(path, end), (["notion-fetch"], "u1"))
+        self.assertEqual([e["text"] for e in verify.session_events(verify.read_transcript(path, end)) if e["kind"] == "prompt"], ["When is the review?"])
+
+    def test_the_words_that_name_a_reply(self):
+        self.assertEqual(verify.opening("\n## **Done**: [the row](https://example.org/x) is\nset."), "Done : the row is set.")
+        self.assertEqual(verify.opening("word " * 40), ("word " * 16).strip() + "…")
+
+
 class TestALookThatKeepsFailing(unittest.TestCase):
     """After two failures in a row the look is skipped for 30 minutes in that session, and each failure's log line says enough to
     find its cause."""
@@ -232,6 +318,21 @@ class TestALookThatKeepsFailing(unittest.TestCase):
         self.assertIsNone(block)
         self.assertIn("could not start", notice)
         self.assertEqual((self.log()[0]["claude"], self.log()[0]["stderr"]), ("", ""))
+
+
+class TestThePrivacyPageNamesWhatIsSent(unittest.TestCase):
+    """docs/privacy.md lists each kind of the session's events the second look sends: a new kind fails here until it is told."""
+
+    TOLD = {"prompt": "your requests", "read": "fetched from notion", "write": "what was written to", "launch": "each agent launched",
+            "other": "what the other tools received and returned"}
+
+    def test_each_kind_sent_is_told(self):
+        page = (Path(verify.__file__).resolve().parent.parent / "docs" / "privacy.md").read_text(encoding="utf-8")
+        row = next(line.lower() for line in page.splitlines() if "the second look, after a turn" in line)
+        for kind, _, _ in verify._SECTIONS:
+            self.assertIn(self.TOLD[kind], row, kind)
+        self.assertIn("messages from other sessions", row)
+        self.assertIn("only with `abrain_verify=on`", row)
 
 
 if __name__ == "__main__":

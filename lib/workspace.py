@@ -57,11 +57,12 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 try:
-    from . import checks  # type: ignore
+    from . import checks, rights  # type: ignore
     from . import session  # type: ignore
     from . import viewdsl  # type: ignore
 except ImportError:  # loaded as a top-level module, lib/ on sys.path
     import checks  # type: ignore
+    import rights  # type: ignore
     import session  # type: ignore
     import viewdsl  # type: ignore
 
@@ -78,7 +79,8 @@ def owner_only_projects(binding: Optional[dict]) -> List[str]:
 
 _AUTO_TYPES = {"formula", "rollup", "created_time", "created_by", "last_edited_time", "last_edited_by"}
 _SIMPLE_DDL = {"title": "TITLE", "rich_text": "RICH_TEXT", "date": "DATE", "people": "PEOPLE", "checkbox": "CHECKBOX",
-               "url": "URL", "email": "EMAIL", "phone_number": "PHONE_NUMBER", "files": "FILES", "number": "NUMBER"}
+               "url": "URL", "email": "EMAIL", "phone_number": "PHONE_NUMBER", "files": "FILES", "number": "NUMBER",
+               "created_time": "CREATED_TIME"}  # Created by has no DDL: made in the app
 _PREFIX = re.compile(r"^[A-Za-z][A-Za-z0-9-]{1,9}$")
 
 
@@ -133,7 +135,7 @@ def resolved_pack(pack_name: str, modules: Optional[Iterable[str]], packs: Dict[
 #   rows, renamed by the contract), ``since`` ("3.0.0": added to a database that exists) and ``ai_autofill``;
 # - on the pack: ``zones``, ``teamspaces``, ``wikis`` (with ``wiki_properties``), ``hub_template``, ``cockpits``,
 #   ``link_types`` and ``own_verbs`` (GBrain's edges), ``gbrain`` (its frontmatter keys left out),
-#   ``emptied`` (Products and Tools, emptied into Concepts), ``contract`` (the « Imported <name> » renames),
+#   ``kept_by_agents`` (the label of what agents alone keep, ``lib/labels.py``), ``emptied`` (Products and Tools, emptied into Concepts), ``contract`` (the « Imported <name> » renames),
 #   and the container's ``title``, ``formerly`` and ``fate`` on ``parent_page``.
 # ``v3_problems`` validates them; ``template_steps`` makes a hub's template; ``carry_sets`` and ``contract_renames``
 # give the mover's and the contract's maps; ``structure_plan`` and ``structure_render`` give the dry render of a
@@ -142,7 +144,7 @@ def resolved_pack(pack_name: str, modules: Optional[Iterable[str]], packs: Dict[
 V3_DATABASE_KEYS = ("zone", "fate", "verification", "carry", "in_place", "gbrain", "placed", "teamspace", "note", "unlinked",
                     "container")
 V3_PACK_KEYS = ("zones", "teamspaces", "wikis", "wiki_properties", "hub_template", "cockpits", "link_types", "own_verbs", "gbrain",
-                "emptied", "contract", "containers")
+                "emptied", "contract", "containers", "kept_by_agents")
 FATES = ("new", "renamed", "kept")
 COMPILED_TRUTH_BYTES = 2048  # of the compiled-truth section's text
 
@@ -585,6 +587,11 @@ def v3_problems(resolved: dict) -> List[str]:
         for prop, spec in db["properties"].items():
             if spec.get("carried") and not spec.get("hidden"):
                 problems.append("%s.%s is carried but not hidden from the layout" % (where, prop))
+    kept = resolved.get("kept_by_agents") or {}
+    for db_name in kept.get("databases") or []:
+        prop = ((resolved["databases"].get(db_name) or {}).get("properties") or {}).get(kept.get("pinned"))
+        if prop is None or prop.get("hidden"):
+            problems.append("pack %s: kept_by_agents pins %s on %s, which has no such property, or hides it" % (name_, kept.get("pinned"), db_name))
     parent = resolved.get("parent_page") or {}
     for key in ("fate",) + (("title", "formerly") if parent.get("fate") == "renamed" else ()):
         if not parent.get(key):
@@ -961,7 +968,7 @@ def relation_statements(db: dict, ids: Dict[str, dict], pages: Dict[str, dict], 
 
 
 def computed_ddl(spec: dict) -> Optional[str]:
-    """The DDL of a formula or a rollup the pack gives in full, or None. Notion's DDL takes
+    """The DDL of a created time, or of a formula or a rollup the pack gives in full, or None. Notion's DDL takes
     ``FORMULA('<expression>')`` and ``ROLLUP('<relation>', '<target>', '<function>')``
     (notion-update-data-source's description, read 03-12-2026; both forms accepted on 03-12-2026). A formula needs its ``expression``, a rollup its ``relation``,
     ``target`` and ``rollup_function`` token."""
@@ -969,6 +976,8 @@ def computed_ddl(spec: dict) -> Optional[str]:
         return "FORMULA(%s)" % _o(spec["expression"])
     if spec.get("type") == "rollup" and spec.get("rollup_function") and spec.get("relation") and spec.get("target"):
         return "ROLLUP(%s, %s, %s)" % (_o(spec["relation"]), _o(spec["target"]), _o(spec["rollup_function"]))
+    if spec.get("type") == "created_time":
+        return _SIMPLE_DDL["created_time"]
     return None
 
 
@@ -1003,12 +1012,12 @@ def hand_steps(db: dict) -> List[str]:
                                  "show a rollup's function back)" % (db["name"], spec["name"], spec.get("function") or spec["rollup_function"]))
                 continue
             what = spec.get("note") or spec.get("function") or ""
-            steps.append("%s.%s: the %s%s, made in the app (the pack gives it no DDL)" % (db["name"], spec["name"], spec["type"], (" (%s)" % what) if what else ""))
+            steps.append("%s.%s: the %s%s, made in the app (no DDL)" % (db["name"], spec["name"], spec["type"], (" (%s)" % what) if what else ""))
         elif spec["type"] == "relation" and spec.get("limit") == 1:
             steps.append("%s.%s: limited to 1 page" % (db["name"], spec["name"]))
     for hidden in db.get("hidden_on_pages") or []:
-        steps.append("%s.%s: hidden on the page layout and in every view, if the workspace has it (the old relation to the Memory archive; "
-                     "agents read the page's current state and history instead). No tool reaches a page layout: the app's setting" % (db["name"], hidden))
+        steps.append("%s.%s: hidden on the page layout and in every view, if the workspace has it (the old relation to the Memory archive); "
+                     "no tool reaches a page layout" % (db["name"], hidden))
     return steps
 
 
@@ -1152,7 +1161,7 @@ def diff_database(db: dict, live: dict, ids: Dict[str, dict], pages: Optional[Di
                 found.append({"kind": "one-way", "property": name, "statement": None,
                               "detail": "%s is one-way; the pack makes it two-way (%s on %s)" % (name, spec["inverse"], spec["to"])})
     for name, have in live_props.items():
-        if name not in db["properties"]:
+        if name not in db["properties"] and not (have.get("type") == "verification" and db.get("verification")):  # Notion's own, asked by the pack
             found.append({"kind": "undeclared", "property": name, "statement": None,
                           "detail": "%s (%s) is not in the pack: the guard refuses a write that names it" % (name, have.get("type"))})
     return found
@@ -1171,14 +1180,14 @@ def _row_value(props: dict, name: str) -> Any:
 
 
 def audit_rows(resolved: dict, db_name: str, rows: List[Tuple[str, dict]], binding: dict) -> Dict[str, List[str]]:
-    """{"required": [...], "sensitive_open": [...], "catch_all": [...]} for rows of one database,
+    """{"required": [...], "sensitive_open": [...], "catch_all": [...], "no_original": [...]} for rows of one database,
     each line naming the row. Required means the pack's required fields and, on a record, at
     least one linked entity; open means a Sensitive row whose Access holds a group, except a mark
     the pack's ``levels.sensitive.project_people`` lists (Client confidence: its Access is
     the project's people, a project's group among them), open only when its Access holds the
     company group."""
     db = resolved["databases"][db_name]
-    out: Dict[str, List[str]] = {"required": [], "sensitive_open": [], "catch_all": []}
+    out: Dict[str, List[str]] = {"required": [], "sensitive_open": [], "catch_all": [], "no_original": []}
     title = db.get("title")
     levels = resolved.get("levels") or {}
     access = levels.get("access_property")
@@ -1200,6 +1209,8 @@ def audit_rows(resolved: dict, db_name: str, rows: List[Tuple[str, dict]], bindi
                 missing.append("a linked entity")
         if missing:
             out["required"].append("%s misses %s" % (label, ", ".join(missing)))
+        if checks._first(props.get("Written by")) != "Import" and not checks.has_original(db, props):
+            out["no_original"].append(label)
         if access and sensitive and sensitive in db["properties"]:
             mark = checks._first(props.get(sensitive))
             if mark and mark != none_value:
@@ -1318,6 +1329,14 @@ def current_names(databases: Optional[dict], resolved: dict) -> Tuple[dict, List
     return out, renamed
 
 
+def beyond_pack(databases: Optional[dict], resolved: dict) -> Dict[str, str]:
+    """name -> database id of what a settings page or a binding lists and the pack no longer declares: an earlier pack's databases, or
+    a workspace's own. Notion says whether one is in the trash only in its fetch, so each is fetched to be told apart."""
+    named = current_names(databases, resolved)[0]
+    return {n: checks.normalize_id(str(e.get("database_id") or "")) for n, e in named.items()
+            if n not in resolved["databases"] and isinstance(e, dict) and checks.normalize_id(str(e.get("database_id") or ""))}
+
+
 def _emptied_note(name: str, entry: dict, resolved: dict) -> str:
     """What a settings page or a binding that still names an emptied database is told (packs 3.0.0)."""
     return ("%s is emptied into %s by the %s pack %s: its rows are moved there, then it is archived natively once they read back, "
@@ -1369,7 +1388,7 @@ def registry_relations(resolved: dict) -> List[str]:
 
 def agents_from_rows(rows: List[Tuple[str, dict]], relations: Iterable[str] = ()) -> Dict[str, dict]:
     """The Agents registry's rows as the binding keeps them: agent id -> ``enabled``, ``may_write``, ``highest_level``, ``kind``,
-    ``page_id``, and the scope a re-run of setup keeps: ``person`` (``user://`` forms), ``workspaces`` and ``entities``, the
+    ``page_id``, ``rights`` when a person chose what it writes alone (``lib/rights.py``), and the scope a re-run of setup keeps: ``person`` (``user://`` forms), ``workspaces`` and ``entities``, the
     page ids each of the given ``relations`` holds."""
     agents: Dict[str, dict] = {}
     for page_id, props in rows:
@@ -1384,11 +1403,12 @@ def agents_from_rows(rows: List[Tuple[str, dict]], relations: Iterable[str] = ()
             ids = [i for i in (checks.normalize_id(r) for r in checks._refs(props.get(name))) if i]
             if ids:
                 entities[name] = ids
+        chosen = rights.parse(props)
         agents[ident] = {"enabled": bool(enabled), "may_write": [str(v) for v in checks._as_list(props.get("May write"))],
                          "highest_level": checks._first(props.get("Highest level")),
                          "kind": checks._first(props.get("Kind")), "page_id": page_id,
                          "person": people, "workspaces": [str(v) for v in checks._as_list(props.get("Workspaces"))],
-                         "entities": entities}
+                         "entities": entities, **({"rights": chosen} if chosen else {})}
     return agents
 
 
@@ -1563,6 +1583,9 @@ def binding_problems(binding: dict, packs: Dict[str, dict], me: Optional[dict] =
         unknown = [d for d in (row or {}).get("may_write") or [] if checks._database_by_name(resolved, d) is None]
         if unknown:
             problems.append("agent %s may write %s, which the pack does not declare" % (ident, ", ".join(unknown)))
+        fields = [f for f in ((row or {}).get("rights") or {}).get("fields") or [] if f not in resolved["fields"]]
+        if fields:
+            problems.append("agent %s writes alone the field %s, which the pack does not have here: it is asked for each write there" % (ident, ", ".join(fields)))
         level = (row or {}).get("highest_level")
         if level and level not in (resolved["levels"].get("order") or []):
             problems.append("agent %s has the Highest level %r" % (ident, level))
@@ -1825,7 +1848,7 @@ def block_state(text: str) -> Tuple[str, str]:
         return "whole", "both markers"
     if len(starts) == 1 and not ends:
         end = starts[0] + 1
-        while end < len(lines) and (lines[end].startswith("- ") or lines[end].strip() == "## Knowledge" or lines[end] == FORMAT_COMMENT):
+        while end < len(lines) and (lines[end].startswith("- ") or lines[end].strip() == "## Knowledge" or _head_line(lines[end])):
             end += 1
         if any(session._AGENT_LINE.search(l) for l in lines[starts[0] + 1:end]):
             return "older", "a start marker without its end, above abrain's lines"
@@ -1837,40 +1860,46 @@ def block_state(text: str) -> Tuple[str, str]:
     return "damaged", "the end marker above the start marker"
 
 
-def place_block(text: str, bullets: List[str]) -> Tuple[str, str]:
+def _head_line(line: str) -> bool:
+    return line == FORMAT_COMMENT or bool(session._RIGHTS_LINE.match(line))
+
+
+def place_block(text: str, bullets: List[str], chosen: Optional[str] = None) -> Tuple[str, str]:
     """(new text, how): the abrain lines placed in an instruction file, the format comment inside the markers. Lines between the
     two markers are replaced; an older block with the start marker only is replaced up to its last bullet when its lines are
     abrain's; else the lines go under an existing ``## Knowledge`` heading, or in a new one at the end. Every other line of the
-    file is kept. Damaged markers (``block_state``) leave the file as it is, ``how`` starting with ``DAMAGED``."""
+    file is kept. ``chosen``, when a person last chose the agent's rights, is stamped under the format comment, so that another
+    machine knows its copy is old. Damaged markers (``block_state``) leave the file as it is, ``how`` starting with ``DAMAGED``."""
     state, what = block_state(text)
     if state == "damaged":
         return text, "%s (%s): the abrain lines are not written; mend or remove the markers, then run /abrain:setup again" % (DAMAGED, what)
     lines = text.splitlines()
+    head = [MARK_START, FORMAT_COMMENT] + (["<!-- abrain rights %s -->" % chosen] if chosen else [])
     if state == "whole":
         start = lines.index(MARK_START)
         end = lines.index(MARK_END, start)
         heading = [l for l in lines[start + 1:end] if l.strip() == "## Knowledge"][:1]
-        new = lines[:start] + [MARK_START, FORMAT_COMMENT] + heading + bullets + [MARK_END] + lines[end + 1:]
+        new = lines[:start] + head + heading + bullets + [MARK_END] + lines[end + 1:]
         how = "replaced the abrain lines"
     elif state == "older":
         start = lines.index(MARK_START)
         end = start + 1
         heading = []
-        while end < len(lines) and lines[end] == FORMAT_COMMENT:
+        while end < len(lines) and _head_line(lines[end]):
             end += 1
         if end < len(lines) and lines[end].strip() == "## Knowledge":
             heading = [lines[end]]
             end += 1
         while end < len(lines) and lines[end].startswith("- "):
             end += 1
-        new = lines[:start] + [MARK_START, FORMAT_COMMENT] + heading + bullets + [MARK_END] + lines[end:]
+        new = lines[:start] + head + heading + bullets + [MARK_END] + lines[end:]
         how = "replaced the abrain lines (older block without its end marker)"
     elif any(l.strip() == "## Knowledge" for l in lines):
         at = next(i for i, l in enumerate(lines) if l.strip() == "## Knowledge")
-        new = lines[:at + 1] + [MARK_START, FORMAT_COMMENT] + bullets + [MARK_END] + lines[at + 1:]
+        new = lines[:at + 1] + head + bullets + [MARK_END] + lines[at + 1:]
         how = "added the abrain lines under the existing Knowledge heading; its other lines are kept"
     else:
-        new = lines + ([""] if lines and lines[-1].strip() else []) + [MARK_START, FORMAT_COMMENT, "## Knowledge"] + bullets + [MARK_END]
+        new = lines + ([""] if lines and lines[-1].strip() else []) + head + ["## Knowledge"] + bullets + [MARK_END]
         how = "added a Knowledge section with the abrain lines"
     return "\n".join(new) + "\n", how
 
@@ -1973,15 +2002,31 @@ def _level_rank(level: Optional[str], resolved: dict) -> int:
     return order.index(level) if level in order else -1
 
 
+def sensitive_records(resolved: dict, rows: Dict[str, List[Tuple[str, dict]]]) -> Dict[str, str]:
+    """page id -> title of the record rows marked Sensitive among ``rows``."""
+    levels = (resolved.get("levels") or {}).get("sensitive") or {}
+    out: Dict[str, str] = {}
+    for name, found in rows.items():
+        db = resolved["databases"].get(name) or {}
+        if db.get("kind") != "record" or levels.get("property") not in db["properties"]:
+            continue
+        for page_id, raw in found:
+            props = checks._normalize_properties(raw, db.get("title"))
+            if checks._first(props.get(levels["property"])) not in (None, "", levels.get("none", "None")):
+                out[checks.normalize_id(str(page_id)) or str(page_id)] = str(checks._first(props.get(db.get("title"))) or "untitled")
+    return out
+
+
 def open_selection(resolved: dict, binding: dict, rows: Dict[str, List[Tuple[str, dict]]], target: List[str],
                    project_id: Optional[str] = None, estimates: Optional[Dict[str, dict]] = None,
-                   excepted: Iterable[str] = ()) -> Tuple[List[dict], List[dict]]:
+                   excepted: Iterable[str] = (), sensitive: Optional[Dict[str, str]] = None) -> Tuple[List[dict], List[dict]]:
     """(rows to widen, rows kept with their reason) for ``/abrain:open``. ``rows`` maps a
     database name to the rows the session read of it; ``target`` is the Access they take.
 
     A row is widened when it is private to the workspace owner (Access holds the owner alone),
     its Sensitive mark is None, it is linked to the project being opened (records), the import's
-    estimate is not narrower than the target, and the person did not except it. A Sources row is
+    estimate is not narrower than the target, the person did not except it, and none of its relations names a record marked
+    Sensitive (``sensitive``, page id -> title, those the command read, with those of ``rows``). A Sources row is
     never widened here: the records that cite it are not on its row (a derived
     record is never wider than its sources)."""
     estimates = {checks.normalize_id(k) or k: v for k, v in (estimates or {}).items()}
@@ -2010,6 +2055,7 @@ def open_selection(resolved: dict, binding: dict, rows: Dict[str, List[Tuple[str
             private = bool(owner) and access == [owner]
             (private_ids if private else open_ids).add(page_id)
             candidates.append((db, props, entry, private))
+    marked = dict(sensitive or {}, **sensitive_records(resolved, rows))
     for db, props, entry, private in candidates:
         page_id = entry["page_id"]
 
@@ -2037,6 +2083,10 @@ def open_selection(resolved: dict, binding: dict, rows: Dict[str, List[Tuple[str
             continue
         if db["name"] == "Sources":
             kept("a source takes the narrowest Access of the records that cite it, which its row does not name")
+            continue
+        closed = [marked[i] for i in dict.fromkeys(checks.cited_ids(db, props)) if i in marked]
+        if closed:
+            kept("it cites « %s », marked Sensitive" % " », « ".join(closed))
             continue
         widen.append(entry)
     final = list(widen)

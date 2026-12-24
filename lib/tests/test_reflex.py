@@ -14,6 +14,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -632,6 +633,56 @@ class TestConnectBuildsTheTable(CommandCase):
         note = self.tool(COMPANY, "notion-query-data-sources", {"data": next_query(note)}, json.dumps({"results": page, "has_more": False}))
         self.assertIn("paging stops here", note)
         self.assertIn("is complete: 100 entity page(s) from 5 database(s) (People: only the first rows, the server did not page)", note)
+
+
+class TestANameDoesNotOutliveItsAccess(CommandCase):
+    """A database Notion no longer finds, and a list nobody refreshed, name nothing."""
+    REFUSAL = ('{"code":"validation_error","message":"Data source not found: collection://%s. Fetch the database or verify the URL and access '
+               'before retrying.","additional_data":{"tool_error_code":"data_source_not_found","tool_error_class":"not_found"}}')
+
+    def setUp(self):
+        super().setUp()
+        self.write_binding(self.company)
+        self.queries = table_queries(self.typed("doctor"))
+        for name, title in (("Organizations", "Marlow Bakery"), ("People", "Ada Example")):
+            self.tool(COMPANY, "notion-query-data-sources", {"data": self.queries[name]},
+                      json.dumps({"results": [sql_row(new_id("5a01" if name == "People" else "5a02"), title, None)], "has_more": False}))
+
+    def names(self):
+        return sorted(e["name"] for e in reflex.load(self.state_dir))
+
+    def refused(self, error, session_id):
+        return self.hook("command.py", {"hook_event_name": "PostToolUseFailure", "session_id": session_id, "error": error, "cwd": self.tmp.name,
+                          "tool_name": "mcp__%s__notion-query-data-sources" % COMPANY, "tool_input": {"data": self.queries["Organizations"]}})
+
+    def test_a_database_not_found_loses_its_list_alone(self):
+        self.assertEqual(self.names(), ["Ada Example", "Marlow Bakery"])
+        self.refused("rate limited, try again", "a-session-with-no-command")
+        self.assertEqual(self.names(), ["Ada Example", "Marlow Bakery"])
+        note = self.refused(self.REFUSAL % self.company["databases"]["Organizations"]["data_source_id"], "a-session-with-no-command")
+        self.assertEqual(self.names(), ["Ada Example"])
+        self.assertIn("Notion no longer finds Organizations for this account", note)
+
+    def test_the_hook_runs_on_a_refused_query(self):
+        hooks = json.loads((Path(runs.__file__).resolve().parent.parent / "hooks" / "hooks.json").read_text(encoding="utf-8"))["hooks"]
+        self.assertTrue(any(re.search(h["matcher"], "mcp__notion__notion-query-data-sources") for h in hooks["PostToolUseFailure"]))
+
+    def test_an_old_list_names_nothing_and_the_start_says_so(self):
+        import starttext
+        self.assertEqual(reflex.old(self.state_dir, [COMPANY]), [])
+        path = reflex.table_file(self.state_dir, COMPANY, "Organizations")
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data["started"] = time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(time.time() - 8 * 86400))
+        path.write_text(json.dumps(data), encoding="utf-8")
+        self.assertEqual(self.names(), ["Ada Example"])
+        self.assertEqual(reflex.old(self.state_dir, [COMPANY]), [COMPANY])
+        plain = starttext.session_text({COMPANY: self.company}, {})
+        said = starttext.session_text({COMPANY: self.company}, {}, None, None, [COMPANY])
+        self.assertTrue(said.startswith(plain))
+        self.assertIn("/abrain:doctor", said[len(plain):])
+        self.assertLess(len(said) - len(plain), 100)
+        started = self.hook("start.py", {"hook_event_name": "SessionStart"})
+        self.assertIn("Entity names of %s: over a week old, unused; /abrain:doctor refreshes them." % COMPANY, started)
 
 
 class TestCheckRefreshesTheTable(CommandCase):

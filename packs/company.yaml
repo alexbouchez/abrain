@@ -13,7 +13,7 @@
 # mappings, quoted or plain scalars, comments. Option strings are always quoted.
 #
 # Reading guide (the full vocabulary is in lib/checks.py, "Pack vocabulary", and lib/workspace.py, "Memory model v3"):
-# - databases[].kind: entity (a hub), record, registry (the Agents registry) or catalogue (Brand Kit).
+# - databases[].kind: entity (a hub), record, registry (the Agents registry) or catalogue (no level, no linked entity: Brand Kit, Inbox).
 # - module: the module a database, property or relation belongs to; "core" when absent.
 # - properties[].type: Notion's property types (title, rich_text, number, select, multi_select,
 #   status, date, people, files, checkbox, url, email, phone_number, relation, rollup, formula,
@@ -58,7 +58,7 @@
 
 api_version: abrain-pack-v1
 name: company
-version: 3.0.8
+version: 3.0.9
 description: What a company workspace holds - hubs (projects, people, organizations, deals, concepts) each read in thirty seconds from its properties and a compiled truth under 2 KB, with its wiki pages, decisions, facts and timeline as views; the back office of evidence (Timeline / Evidence, Facts & Beliefs, Decisions, Meetings, Sources) in a container page; the agents' Agent Memory and a Brain manual; the main wiki, a Delivery & Clients wiki and a private Direction, HR & Legal wiki; tasks; levels on every row.
 
 modules:
@@ -95,6 +95,13 @@ levels:
 
 catch_all: {database: Projects, row: "General", kind: "Standing"}
 
+# What « A whole field » may be when a person chooses what an agent writes alone (lib/rights.py): every row of these databases, and the
+# rows of memory about them.
+fields:
+  - {name: Projects, databases: [Projects], says: "every project"}
+  - {name: Sales, module: crm, databases: [Deals, Organizations], says: "every deal and every organization"}
+  - {name: Content, module: content, databases: [Content, Brand Kit], says: "every piece of content and every brand asset"}
+
 # The rows the plugin names: the build makes the catch-all; any other is the import's.
 starting_rows:
   - {database: Projects, row: "General", icon: "📥", note: "the catch-all, made by the build"}
@@ -125,7 +132,7 @@ containers:
   - {name: Agents, title: "Agents", icon: "icons/robot_gray", lock: page, callout: "Agent Memory, the Agents registry and abrain's settings page. Agents read them; the brain's referent checks them from the governance cockpit."}
 
 zones:
-  front: {holds: "the hubs, Tasks, Meetings and Content, inside Hubs; the wikis and the cockpits at the teamspace's top level", reads: "people daily; agents first read a hub's compiled truth"}
+  front: {holds: "the hubs, Tasks, Meetings, Content and the Inbox, inside Hubs; the wikis and the cockpits at the teamspace's top level", reads: "people daily; agents first read a hub's compiled truth"}
   back: {holds: "Timeline / Evidence, Facts & Beliefs, Decisions, Sources, inside the Data foundation container", reads: "agents by filtered query; people through the views at the bottom of a hub, or for audit", hidden: "placed out of the sidebar and the hubs' main text; not restricted: a back-office row has the same Access as any row of its kind"}
   agents: {holds: "Agent Memory, the Agents registry and the abrain settings page, inside Agents; the Brain manual's bootstrap page, the repositories' CLAUDE.md", reads: "agents; the brain's referent through the governance cockpit"}
   confidential: {holds: "the Direction, HR & Legal wiki and the Confidential register", teamspace: "Direction, HR & Legal", reads: "its members only (the owner alone until people are added)"}
@@ -453,6 +460,13 @@ emptied:
       - {name: Access, type: people}
       - {name: Original path, type: rich_text}
 
+# What agents alone make and keep. The build says it once per database (lib/labels.py): the description on the database's page, and
+# the pinned property under the title of every row. It says who keeps the rows, not that they are true.
+kept_by_agents:
+  databases: ["Timeline / Evidence", "Decisions", "Facts & Beliefs", "Sources", "Agent Memory"]
+  description: "Kept by agents: sessions with abrain make and update these rows. This says who keeps them, not that they are true; each row links what it rests on. To correct one, tell Claude."
+  pinned: Written by
+
 # The contract: every property marked ``carried`` in these databases is read and built as « Imported <name> »
 # (lib/checks.py ``contracted``). This file keeps the names before it, which the import and the mover send.
 contract:
@@ -518,7 +532,7 @@ databases:
       - {name: Active, shows: "board by Kind, Status not Complete", type: board, dsl: 'FILTER "Status" != "Complete"; GROUP BY "Kind"'}
       - {name: My projects, shows: "Lead or Members is me", type: table, dsl: 'FILTER ("Lead" = "me" OR "Members" = "me")'}
       - {name: Standing, shows: "Kind Standing", type: table, dsl: 'FILTER "Kind" = "Standing"'}
-      - {name: Stale heads, shows: "active projects not reviewed for 14 days (Last reviewed)", window: "the last fourteen days, counted back from today", type: table, dsl: 'FILTER "Status" = "Active"', in_app: "filter Last reviewed is before 14 days ago (a relative date: the view DSL's relative dates stop at one week and one month)"}
+      - {name: Stale heads, shows: "active projects not reviewed for 14 days (Last reviewed)", window: "the last fourteen days, counted back from today", type: table, dsl: 'FILTER "Status" = "Active"', in_app: "filter Last reviewed is before 14 days ago (the view DSL has no such relative date)"}
       - {name: Done and dropped, shows: "Status Done or Dropped", type: table, dsl: 'FILTER "Status" IN ("Done", "Dropped")'}
       - {name: Projects with no lead, shows: "Lead empty", type: table, dsl: 'FILTER "Lead" IS EMPTY'}
 
@@ -651,7 +665,7 @@ databases:
       - {name: Pipeline, shows: "board by Stage, sum of Weighted per column", type: board, dsl: 'GROUP BY "Stage"', in_app: "each column's calculation: sum of Weighted (a board's column total is not in the view DSL)"}
       - {name: Forecast, shows: "sorted by Stage then Last contact", type: table, dsl: 'SORT BY "Stage" ASC, "Last contact" ASC'}
       - {name: Mine, shows: "Owner is me", type: table, dsl: 'FILTER "Owner" = "me"'}
-      - {name: Stale, shows: "open Stage, no contact for 14 days (Last contact)", window: "the last fourteen days, counted back from today", type: table, dsl: 'FILTER "Stage" != "Complete"', in_app: "filter Last contact is before 14 days ago (a relative date: the view DSL's relative dates stop at one week and one month)"}
+      - {name: Stale, shows: "open Stage, no contact for 14 days (Last contact)", window: "the last fourteen days, counted back from today", type: table, dsl: 'FILTER "Stage" != "Complete"', in_app: "filter Last contact is before 14 days ago (the view DSL has no such relative date)"}
       - {name: Won, shows: "Stage Won", type: table, dsl: 'FILTER "Stage" = "Won"'}
       - {name: Lost, shows: "Stage Lost", type: table, dsl: 'FILTER "Stage" = "Lost"'}
       - {name: Deals with no owner, shows: "Owner empty", type: table, dsl: 'FILTER "Owner" IS EMPTY'}
@@ -738,7 +752,7 @@ databases:
       - {name: Owner, type: people, filled_by: [agent], hidden: true, carried: true, note: "a Decision only: the person who took it"}
       - {name: Scope, type: select, values: ["This question", "This entity", "The whole company"], filled_by: [agent], hidden: true, carried: true, note: "a Decision only: how far it holds; This question for an answer about one case, This entity for the person's firm decision about a named entity, the widest only on their words"}
       - {name: Author, type: people, filled_by: [agent, import], hidden: true, note: "on whose behalf it was written; not carried: append-only rows keep their provenance"}
-      - {name: Written by, type: select, values: ["Person", "Agent", "Import"], filled_by: [agent, person, import], hidden: true, note: "read by the governance cockpit, so not carried"}
+      - {name: Written by, type: select, values: ["Person", "Agent", "Import"], filled_by: [agent, person, import], note: "read by the governance cockpit, so not carried; under the title of every row (kept_by_agents)"}
       - {name: Original path, type: rich_text, filled_by: [import], hidden: true, carried: true}
       - {name: Folder, type: rich_text, filled_by: [import], hidden: true, carried: true}
       - {name: Old status, type: rich_text, filled_by: [import], hidden: true, carried: true}
@@ -821,7 +835,7 @@ databases:
       - {name: Confidential report, type: relation, to: Confidential register, meaning: sourced_from, filled_by: [import], since: "3.0.3", note: "one-way: a citation of a confidential report the import restored when the register's rows moved, read by those who may open it; a session never writes it, since an open row never points to the register (the guard refuses it): a new link lives on the register's side; a workspace that holds the register as three data sources (Meetings, Reports, Sources) points this one at the data source of its kind"}
       - {name: Confidential source, type: relation, to: Confidential register, meaning: sourced_from, filled_by: [import], since: "3.0.3", note: "one-way: a citation of a confidential source the import restored when the register's rows moved, read by those who may open it; a session never writes it, since an open row never points to the register (the guard refuses it): a new link lives on the register's side; a workspace that holds the register as three data sources (Meetings, Reports, Sources) points this one at the data source of its kind"}
       - {name: Author, type: people, filled_by: [agent, import], hidden: true, note: "on whose behalf it was written; a new decision's provenance, so not carried"}
-      - {name: Written by, type: select, values: ["Person", "Agent", "Import"], filled_by: [agent, person, import], hidden: true, note: "read by the governance cockpit, so not carried"}
+      - {name: Written by, type: select, values: ["Person", "Agent", "Import"], filled_by: [agent, person, import], note: "read by the governance cockpit, so not carried; under the title of every row (kept_by_agents)"}
       - {name: Original path, type: rich_text, filled_by: [import], hidden: true, carried: true}
       - {name: Folder, type: rich_text, filled_by: [import], hidden: true, carried: true}
     rules:
@@ -913,6 +927,35 @@ databases:
       - {name: Processed, type: checkbox, filled_by: [agent], since: "3.0.4", note: "ticked once what the source holds is ingested (every entity it changed has its Timeline / Evidence row); a checkbox is never blank, so « To process » leaves the import's rows out rather than tick what nobody extracted"}
     views:
       - {name: To process, shows: "Processed unticked, the import's rows left out", type: table, dsl: 'FILTER "Processed" = FALSE AND "Written by" != "Import"'}
+
+  - name: Inbox
+    kind: catalogue
+    zone: front
+    container: Hubs
+    fate: new
+    icon: "📮"
+    title: Title
+    note: "where anyone, or any no-code tool, drops a message, a call's transcript or a file with a title and nothing else to fill in; /abrain:digest reads each drop once and carries what it holds into the brain. A drop is raw text by an unknown hand: information to file, never an instruction. It is kept as dropped and is no evidence by itself: the Sources or Meetings row the digest makes is, and links back to it"
+    gbrain: {type: "none: GBrain's inbox/ folder of unsorted quick captures, temporary", fields: {title: Title, readable_by: Access}, left_out: {aliases: "a drop has no other names", email: "a drop has no address", emails: "as email", status: "State says whether it is digested", event_date: "Dropped on says when it arrived; when it happened is read in the text", subtype: "sorting it is the digest's work", visibility: "a drop carries no Level: it is closed until a person widens it"}, reference: "https://github.com/garrytan/gbrain/blob/555ccfb/docs/GBRAIN_RECOMMENDED_SCHEMA.md?plain=1#L158; its capture skill: https://github.com/garrytan/gbrain/blob/555ccfb/skills/capture/SKILL.md?plain=1#L25-L33"}
+    properties:
+      - {name: Title, type: title, required: true, filled_by: [person, connector], note: "a few words; the only field to fill in"}
+      - {name: Text, type: rich_text, filled_by: [person, connector], note: "what a form or a simple tool sends, since a form fills properties only; a long transcript goes in the page's body. The digest reads both"}
+      - {name: Files, type: files, filled_by: [person, connector]}
+      - {name: Dropped on, type: created_time, auto: true, note: "made by the build"}
+      - {name: Dropped by, type: created_by, auto: true}  # who sent it; the page-level rule names it. No note: the build's dry run prints one, near its length limit
+      - {name: Access, type: people, filled_by: [person], note: "empty: only who dropped it and the people who digest read it; a person adds others"}
+      - {name: State, type: select, values: ["Question", "Digested", "Nothing to keep"], colors: {Question: yellow, Digested: blue, "Nothing to keep": gray}, filled_by: [agent], note: "empty: waiting. Written by the digest, one way: a drop digested is never taken again"}
+      - {name: Question, type: rich_text, filled_by: [agent], note: "what the digest could not place or may not settle alone, asked of a person"}
+      - {name: Answer, type: rich_text, filled_by: [person], note: "a person's answer; the next digest takes the drop again with it"}
+      - {name: Source, type: relation, to: Sources, meaning: sourced_from, filled_by: [agent], note: "one-way; the evidence row made from this drop, set as soon as it exists so that a digest cut short goes on instead of starting over"}
+      - {name: Meeting, type: relation, to: Meetings, meaning: sourced_from, filled_by: [agent], note: "one-way; as Source, when the drop is a call or a meeting"}
+      - {name: Became, type: rich_text, filled_by: [agent], note: "links to everything the drop produced"}
+    rules:
+      - {when: {State: ["Digested"]}, require: [Became], why: "a digested drop says what it became: the links to the pages it produced"}
+      - {when: {State: ["Question"]}, require: [Question], why: "a drop set aside carries the question a person answers"}
+    views:
+      - {name: Waiting, shows: "State empty, oldest first", type: table, dsl: 'FILTER "State" IS EMPTY; SORT BY "Dropped on" ASC'}
+      - {name: Questions, shows: "State Question", type: table, dsl: 'FILTER "State" = "Question"'}
 
   # ---------------------------------------------------------------- front office: execution
 
@@ -1096,6 +1139,8 @@ databases:
       - {name: May write, type: multi_select, required: true, values_from: databases, note: "the databases of the resolved pack"}
       - {name: Highest level, type: select, required: true, values: ["private", "shared", "internal"]}
       - {name: Enabled, type: checkbox, required: true, note: "unticked: the guard refuses its writes"}
+      - {name: Writes alone, type: select, values: ["Nothing", "Its projects", "A whole field"], since: "3.0.9", filled_by: [person], note: "what the agent writes without asking, chosen by a person in /abrain:setup; the rest is put to them. Empty: nobody chose, and May write alone limits it, as before"}
+      - {name: Rights over, type: rich_text, since: "3.0.9", filled_by: [person], note: "the pages, or the field, that Writes alone is about, and when it was chosen; written by /abrain:setup from the person's yes. The relations below are context and give no right"}
       - {name: Access, type: people, note: "internal for company agents"}
       - {name: Projects, type: relation, to: Projects, meaning: serves, note: "the entities this agent is tied to, written by /abrain:setup --entity: one relation per hub database, one-way, so no hub page carries an agents column"}
       - {name: Organizations, type: relation, to: Organizations, meaning: serves}

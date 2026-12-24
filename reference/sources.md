@@ -4,7 +4,7 @@
 
 A Sources row is an original capture (a mail, a message, a transcript) that a Timeline / Evidence row, a wiki page or another record cites as its evidence, written once. Write one only when something cites it: Sources hold evidence, not a log.
 
-Title (channel, date and topic), Channel, Date, Direction, From and To when known, Original link; the capture's text verbatim on the page, with phone numbers removed. In a company workspace, Access follows what cites it (`access.md`): the company group by default, narrower for a Sensitive, personal or client-restricted matter.
+Title (channel, date and topic), Channel, Date, Direction, From and To when known; Original link, always when it has an address, else a line in its text, `Original: <the file's path, the message id, or who gave it and how>`; the capture's text verbatim on the page, with phone numbers removed. In a company workspace, Access follows what cites it (`access.md`): the company group by default, narrower for a Sensitive, personal or client-restricted matter.
 
 The row of a Claude conversation is the `ingest` skill's, step 2: Channel `Chat`, the person writing alone, a summary and the decisions instead of a verbatim text.
 

@@ -25,6 +25,9 @@ brain holds an entity page and where; it orders nothing, and a session may ignor
 - **A Concepts name that is one plain word** (``_common_word``: no digit, no capital after its first letter) matches only where its
   capital is its own: « open it in Figma », not « Hosting is down », where the word opens the sentence, a line, a list item or a
   quotation (``_opens``). In lower case it never matches. No list of words, and each other alias of the row follows its own form.
+- **A name is not kept past the access to it.** Notion's refusal « not found » of an entity database's query deletes its file (``lost``),
+  and a file whose reading began more than ``MAX_DAYS`` ago gives no pointer (``load``): the start-up text then names the command that
+  reads it again (``old``). A row whose access is taken away alone goes at the next refresh, or with the file's age.
 - **The pointer** (``pointers``, called by ``hooks/prompt.py`` on ``UserPromptSubmit``). The prompt
   is matched against the table with GBrain's rules: a multi-word name or alias whatever its case, a
   single word only as written; whole words; the longest name first where two overlap. One line of
@@ -49,6 +52,7 @@ import re
 import tempfile
 import time
 import unicodedata
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
@@ -62,6 +66,7 @@ ALIASES_SHOWN = 4
 CONNECTION_ROOM = 30  # characters of a connection's name, named when two connections have a table
 PAGES_SHOWN = 3      # pages named in the line of a name several pages hold
 CONCEPTS = "Concepts"  # offers, tools, terms: the database whose names may be common words
+MAX_DAYS = 7         # a table older than this names nothing until it is read again
 MIN_TERM = 2         # a one-character alias names nothing
 MAX_WORDS = 8        # the longest name matched, in words
 PROMPT_ROOM = 100000  # characters of a prompt read
@@ -306,17 +311,60 @@ def first_calls(specs: Sequence[dict]) -> str:
 
 
 # ---------------------------------------------------------------------------------------------
+# A table that no longer says what the person may read
+
+_LOST = re.compile(r"(?:data[_ ]source|database|object)[_ ]not[_ ]found|could not find (?:data[_ ]source|database)", re.IGNORECASE)
+
+
+def _stale(data: dict, now: Optional[float] = None) -> bool:
+    """Whether a table's reading began more than ``MAX_DAYS`` ago, or does not say when."""
+    try:
+        began = datetime.strptime(str(data.get("started") or data.get("at")), "%Y-%m-%dT%H:%M:%S%z").timestamp()
+    except ValueError:
+        return True
+    return (time.time() if now is None else now) - began > MAX_DAYS * 86400
+
+
+def old(root: Path, connections: Iterable[str]) -> List[str]:
+    """Those of these connections that hold a table too old to be used."""
+    out = []
+    for connection in connections:
+        folder = table_folder(root, connection)
+        tables = [_read(p) for p in sorted(folder.glob("*.json"))] if folder.is_dir() else []
+        if any(t and t.get("pages") and _stale(t) for t in tables):
+            out.append(connection)
+    return out
+
+
+def lost(root: Path, connection: str, tool_input: Any, error: str) -> List[str]:
+    """Delete the table of each database that a refused query names and Notion no longer finds; their names. The refusal's own text
+    says which one when the query reads several."""
+    if not _LOST.search(str(error or "")):
+        return []
+    asked = {i.replace("-", "").lower() for i in _HEX.findall(json.dumps(tool_input))}
+    named = {i.replace("-", "").lower() for i in _HEX.findall(str(error))} & asked
+    gone = named or (asked if len(asked) == 1 else set())
+    folder, out = table_folder(root, connection), []
+    for path in sorted(folder.glob("*.json")) if gone and folder.is_dir() else ():
+        data = _read(path) or {}
+        if data.get("data_source_id") in gone:
+            path.unlink()
+            out.append(str(data.get("database") or path.stem))
+    return out
+
+
+# ---------------------------------------------------------------------------------------------
 # The pointer: read by the prompt hook, from the table only
 
 def load(root: Path) -> List[dict]:
-    """Every entity page of every connection's table: id, name, aliases, database, connection."""
+    """Every entity page of every connection's table that is not too old: id, name, aliases, database, connection."""
     entries: List[dict] = []
     folder = table_folder(root)
     if not folder.is_dir():
         return entries
     for path in sorted(folder.glob("*/*.json")):
         data = _read(path)
-        if not data or not isinstance(data.get("pages"), dict):
+        if not data or not isinstance(data.get("pages"), dict) or _stale(data):
             continue
         for page_id, page in data["pages"].items():
             if not isinstance(page, dict) or not _PAGE_ID.match(str(page_id)) or not page.get("name"):
@@ -328,10 +376,10 @@ def load(root: Path) -> List[dict]:
 
 
 def table_pages(root: Path, connection: str) -> Optional[Dict[str, dict]]:
-    """One connection's table by page id: page id -> {"name", "database"}; None when no table of that connection was built. Read by
+    """One connection's table by page id: page id -> {"name", "database"}; None when no table of that connection was built, or one is too old. Read by
     /abrain:setup for an entity's title and by /abrain:doctor to compare the abrain lines' entity lines."""
     folder = table_folder(root, connection)
-    if not folder.is_dir() or not any(folder.glob("*.json")):
+    if not folder.is_dir() or not any(folder.glob("*.json")) or old(root, [connection]):
         return None
     return {e["id"]: {"name": e["name"], "database": e["database"]} for e in load(root) if e["connection"] == connection}
 

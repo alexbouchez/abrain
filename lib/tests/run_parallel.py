@@ -3,8 +3,8 @@
 
     python3 lib/tests/run_parallel.py [-j JOBS]
 
-Each test module is one process; the modules that hold many slow tests (SPLIT) are cut by class,
-so no process has to carry the whole of one. A unit is run as ``python3 -m unittest <name>`` from
+Each test module is one process; the modules that hold many slow tests (SPLIT) are cut by class, or test by
+test, so no process has to carry the whole of one. A unit is run as ``python3 -m unittest <name>`` from
 this folder, exactly as the plain ``python3 -m unittest discover -s lib/tests`` would run it.
 The runner fails (exit 1) if any unit fails, or if a unit's output has no "Ran N tests" line, and
 prints the totals so they can be compared with the plain command (tests run, expected failures).
@@ -21,25 +21,29 @@ import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-SPLIT = {"test_build_replay"}  # run class by class
+SPLIT = {"test_build_replay": "test", "test_hooks": "class", "test_commands": "class", "test_evals": "class",
+         "test_codex": "class"}
 
 
 def discover():
-    """Every test module of this folder, as (unit name, class names) with the classes of SPLIT modules."""
-    units = []
+    """The units, the longest first, so that the last process to start is a short one: a whole build replayed in each test of
+    test_build_replay, then the modules cut by class, then the other modules, the largest file first."""
+    units, whole = [], []
+    sys.path.insert(0, str(HERE))
     for path in sorted(HERE.glob("test_*.py")):
         module = path.stem
         if module not in SPLIT:
-            units.append(module)
+            whole.append((-path.stat().st_size, module))
             continue
-        sys.path.insert(0, str(HERE))
         loaded = __import__(module)
         for name in sorted(vars(loaded)):
             cls = getattr(loaded, name)
-            if (isinstance(cls, type) and issubclass(cls, unittest.TestCase) and cls.__module__ == module
-                    and unittest.defaultTestLoader.getTestCaseNames(cls)):
-                units.append("%s.%s" % (module, name))
-    return units
+            if isinstance(cls, type) and issubclass(cls, unittest.TestCase) and cls.__module__ == module:
+                tests = unittest.defaultTestLoader.getTestCaseNames(cls)
+                if tests and SPLIT[module] == "class":
+                    units.append((1, -len(tests), "%s.%s" % (module, name)))
+                units += [(0, 0, "%s.%s.%s" % (module, name, test)) for test in tests if SPLIT[module] == "test"]
+    return [unit[-1] for unit in sorted(units)] + [module for _size, module in sorted(whole)]
 
 
 def run(unit):
@@ -54,8 +58,6 @@ def main():
     jobs = parser.parse_args().jobs
     started = time.time()
     units = discover()
-    # the longest first, so the last process to start is a short one: a class of a SPLIT module counts as long
-    units.sort(key=lambda u: "." not in u)
     ran = expected = 0
     failed = []
     with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:

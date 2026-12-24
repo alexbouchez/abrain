@@ -7,7 +7,7 @@ A task is a unit of work to do, one row per action, its Status changed in place.
 Search the open tasks of the project or dossier for the same work first.
 
 - Name; Status `Backlog`, or `Ready` when it can start; Priority `P0` to `P3`; Kind: `Work`, `Follow-up`, `Message to send`, `Deadline` or `Reminder`.
-- Projects or Dossiers: exactly one page, the narrowest that carries the work; with none, the standing project or dossier that carries that kind of work, else the workspace's catch-all, which the binding names.
+- Projects or Dossiers: exactly one page, the narrowest that carries the work; with none, the standing project or dossier that carries that kind of work, else the workspace's catch-all, which the note that opened `ingest` names.
 - Due for a deadline or a renewal; Waiting on and Owed to (People); Blocked by (Tasks); Raised in (the meeting it came from).
 - Company workspace: Access is a copy of the project's.
 

@@ -44,7 +44,7 @@ refuses is tried again and, if it still fails, said in the search answer. Outsid
 
 The evidence contract (GBrain's name), information and never a restraint:
 each answer adds ``search``, the search that ran (words, meaning, or words after Notion refused the meaning
-search), beside Notion's own ``type``, which is kept; each hit gains ``kind``, read from its ``parent_data_source_url`` against
+search), beside Notion's own ``type``, which is kept, and says once what Notion says twice (``said_once``); each hit gains ``kind``, read from its ``parent_data_source_url`` against
 the binding (an entity page of a database, a back-office row of one, a row, a wiki page, another page); and both tools say what
 a highlight drops. Notion's hits carry no id of the page a page sits under, only its ``path`` of titles, so a page that is not a
 database row is "page". ``ABRAIN_EVIDENCE_CONTRACT=off`` in the server's environment (its MCP entry in ``.mcp.json`` passes
@@ -114,7 +114,7 @@ _SCOPE = {
 _RESULT = " A highlight is an excerpt; a page's whole text and a row's properties come from a fetch (the connection's notion-fetch)."
 # The evidence contract's form of it: a highlight is cut short and drops the page mentions.
 _RESULT_CONTRACT = (" A highlight is an excerpt, cut short and without its page mentions; a page's whole text and a row's properties come from "
-                    "a fetch (the connection's notion-fetch).")
+                    "a fetch (mcp__<connection>__notion-fetch; this server has none).")
 # The evidence contract (GBrain's name: https://github.com/garrytan/gbrain/blob/555ccfb/docs/architecture/RETRIEVAL.md?plain=1#L150-L159),
 # on unless the server's environment sets it off: the benchmark's ablation arm and its ai arm set it in the server's MCP entry (.mcp.json:
 # "${ABRAIN_EVIDENCE_CONTRACT:-on}"). Off, the answers are Notion's own.
@@ -217,13 +217,40 @@ def hit_kind(hit, known):
     return None
 
 
+# A page's address in Notion, its id its last 32 digits: https://app.notion.com/p/<title>-<id>?pvs=204. With a fragment it is a block's.
+_NOTION_ADDRESS = re.compile(r"https://(?:(?:app|www)\.notion\.com|(?:www\.)?notion\.so|[\w-]+\.notion\.site)/[^?#\s]*?([0-9a-f]{32})(?:\?[^#\s]*)?", re.I)
+
+
+def said_once(data, known):
+    """The answer without what it says twice, nothing else touched: a hit's ``id`` when its Notion address ends with it, and the address
+    of a database the hits' ``kind`` names, when several share it: ``data_sources`` gives it once, by that name. Every hit
+    keeps its place, title, address, path, date and excerpt; a hit from a connected source keeps everything."""
+    shared = {}
+    for hit in data["results"]:
+        source = checks.normalize_id(str(hit.get("parent_data_source_url") or "")) if isinstance(hit, dict) else ""
+        if source in known[0] and source != known[2]:  # a wiki's page says only « wiki page »
+            shared.setdefault(known[0][source].split(" of ", 1)[1], []).append(hit["parent_data_source_url"])
+    once = {name: addresses[0] for name, addresses in shared.items() if len(addresses) > 1 and len(set(addresses)) == 1}
+
+    def trimmed(hit):
+        if not isinstance(hit, dict):
+            return hit
+        address = _NOTION_ADDRESS.fullmatch(str(hit.get("url") or ""))
+        drop = {"id"} if address and isinstance(hit.get("id"), str) and checks.normalize_id(hit["id"]) == address.group(1).lower() else set()
+        if hit.get("parent_data_source_url") in once.values():
+            drop.add("parent_data_source_url")
+        return {key: value for key, value in hit.items() if key not in drop}
+
+    data = dict(data, results=[trimmed(hit) for hit in data["results"]])
+    return dict(data, data_sources=once) if once else data
+
+
 def with_contract(result, binding, ran):
     """The search's answer with the contract added: ``search`` (which search ran) beside Notion's own
-    ``type``, and ``kind`` on each hit, in the text and in ``structuredContent``, the copy of it
-    Notion's hosted server also sends (observed on 07-12-2026), which a client
-    may give the model in place of the text (https://code.claude.com/docs/en/agent-sdk/custom-tools#return-structured-data).
-    Notion's keys are left as they are; a text that is not Notion's search JSON passes unchanged, and
-    nothing here ever fails a search."""
+    ``type``, and ``kind`` on each hit, less what it says twice (``said_once``), in the text and in ``structuredContent``, the copy of it
+    Notion's hosted server also sends (observed on 07-12-2026). Claude Code gives the model the structured copy in place of the
+    text (seen with 2.1.358 on a server whose two copies differed), another client may give the text: both are written alike.
+    A text that is not Notion's search JSON passes unchanged, and nothing here ever fails a search."""
     try:
         if not isinstance(result, dict) or result.get("isError") or not isinstance(result.get("content"), list):
             return result
@@ -236,6 +263,7 @@ def with_contract(result, binding, ran):
                 known.append(kinds(binding))
             data = dict(data, results=[dict(hit, kind=hit_kind(hit, known[0])) if isinstance(hit, dict) and hit_kind(hit, known[0]) else hit
                                        for hit in data["results"]])
+            data = said_once(data, known[0])
             data["search"] = ran
             return data
 

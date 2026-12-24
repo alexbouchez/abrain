@@ -429,6 +429,19 @@ class TestPhoneShape(Base):
         personal_source = personal_record(Title="Mail", Channel="Mail", **{"date:Date:start": "2026-11-30"})
         self.assertDenied(create(PERSONAL, "Sources", personal_source, content="from 33612345678@s.whatsapp.net"), "phone-shape")
 
+    def test_a_source_says_where_its_original_is(self):
+        """Its link, or a line of its text (a file's path, a message id); a conversation with Claude is its own original."""
+        dated = {"date:Date:start": "2026-11-30"}
+        for connection, record in ((COMPANY, company_record), (PERSONAL, personal_record)):
+            mail = record(Title="Mail, 2026-11-30, quote", Channel="Mail", **dated)
+            for props, content, wanted in ((mail, "The text.", False), (mail, "Original: ", False), (mail, "Original: none", False),
+                                           (dict(mail, **{"Original link": "https://mail.example.com/m/1"}), "", True),
+                                           (mail, "The text.\n\nOriginal: message id <abc@example.com>", True), (mail, "**Original:** Quotes/2026/shop.pdf", True),
+                                           (dict(mail, Channel="Chat"), "", True)):
+                with self.subTest((connection, props.get("Channel"), content)):
+                    verdict = create(connection, "Sources", props, content=content)
+                    self.assertAllowed(verdict) if wanted else self.assertDenied(verdict, "original-missing")
+
     def test_personal_records_have_no_level(self):
         self.assertAllowed(create(PERSONAL, "Memory", memory(personal_record), content=self.BODY))
 
@@ -486,7 +499,8 @@ class TestSensitiveCompanyGroup(Base):
 
 class TestSensitiveWidening(Base):
     """An update that adds people or a group to the Access of a Sensitive record: ask, with a warning
-    naming the row, its mark and who would gain access. The only ask."""
+    naming the row, its mark and who would gain access. Clearing or lowering the mark asks too: the
+    row is judged as it was, not only as it will be."""
 
     def test_adding_a_person_asks(self):
         state = memory(Sensitive="Money and legal", Access=[OWNER])
@@ -507,6 +521,34 @@ class TestSensitiveWidening(Base):
         state = memory(Sensitive="Health", Access=[OWNER, COLLEAGUE])
         self.assertAllowed(update(COMPANY, {"Access": [OWNER]}, database="Memory", state=state))
         self.assertAllowed(update(COMPANY, {"Access": [OWNER, COLLEAGUE]}, database="Memory", state=memory(Access=[OWNER])))
+
+    def test_clearing_or_lowering_the_mark_asks(self):
+        for was, now in (("Health", "None"), ("Money and legal", "Client confidence"), ("Client confidence", "None"), ("HR and pay", "Health")):
+            with self.subTest(was=was, now=now):
+                verdict = update(COMPANY, {"Sensitive": now}, database="Memory", state=memory(Sensitive=was, Access=[OWNER], Title="Pay talk"))
+                self.assertEqual(verdict.outcome, ASK, verdict.reason)
+                self.assertEqual(verdict.checks, {"sensitive-lowering"})
+                for word in ("Pay talk", was, now):
+                    self.assertIn(word, verdict.reason)
+
+    def test_clearing_the_mark_and_widening_in_one_write_asks_for_both(self):
+        for access in ([OWNER, COLLEAGUE], [COMPANY_GROUP]):
+            with self.subTest(access):
+                verdict = update(COMPANY, {"Sensitive": "None", "Access": access}, database="Memory", state=memory(Sensitive="Health", Access=[OWNER]))
+                self.assertEqual(verdict.outcome, ASK, verdict.reason)
+                self.assertEqual(verdict.checks, {"sensitive-lowering", "sensitive-widening"})
+
+    def test_marking_a_row_or_keeping_its_level_asks_nothing(self):
+        for was, now in (("None", "Health"), ("Client confidence", "Health"), ("Health", "Personal data"), ("Health", "Health")):
+            with self.subTest(was=was, now=now):
+                self.assertAllowed(update(COMPANY, {"Sensitive": now}, database="Memory", state=memory(Sensitive=was, Access=[OWNER])))
+
+    def test_the_mark_of_a_row_never_read_is_not_changed(self):
+        unmarked = {"pages": {ROW: {"database": "Tasks", "complete": False, "properties": {"Name": "Call back"}}}}
+        for verdict in (update(COMPANY, {"Sensitive": "None"}),
+                        call(COMPANY, "notion-update-page", _props(Sensitive="None"), unmarked)):
+            self.assertDenied(verdict, "unseen-row")
+            self.assertIn("Sensitive", verdict.reason)
 
     def test_never_asks_on_unknown_state(self):
         """With the row's state unknown the guard does not
@@ -562,7 +604,7 @@ class TestUnseenRow(Base):
     def test_partial_state_is_not_read_as_complete(self):
         """A query that read some columns gives complete False: a missing field is unknown, not empty."""
         partial = {"pages": {ROW: {"database": "Decisions", "complete": False, "properties": {"Status": "Proposed"}}}}
-        tool_input = {"page_id": ROW, "command": "update_properties", "properties": {"Status": "Accepted"}}
+        tool_input = {"page_id": ROW, "command": "update_properties", "properties": {"Status": "Rejected"}}
         self.assertAllowed(checks.check_tool_call("mcp__%s__notion-update-page" % COMPANY, tool_input, bindings(), PACKS, partial))
 
     def test_a_row_read_and_outside_the_pack(self):
@@ -1852,7 +1894,7 @@ class TestHostedTools(Base):
             "update-sidebar-tabs", "get-sidebar-tabs", "update-skill-settings", "complete-mcp-setup", "get-setup-guide", "get-context"}
         self.assertEqual((len(docs), len(live), len(docs | live)), (68, 75, 78))
         self.assertEqual(set(checks.HOSTED_TOOLS), {"notion-" + n for n in docs | live})
-        self.assertEqual({s for s, _r in checks.HOSTED_TOOLS.values()}, {"checked", "target", "unguarded", "read"})
+        self.assertEqual({s for s, _r in checks.HOSTED_TOOLS.values()}, {"checked", "target", "rights", "unguarded", "read"})
         for tool, (status, rule) in checks.HOSTED_TOOLS.items():
             self.assertTrue(rule or status == "read", tool)
         self.assertEqual(checks.WRITE_TOOLS, {"notion-create-pages", "notion-update-page", "notion-move-pages", "notion-duplicate-page",
@@ -1862,9 +1904,9 @@ class TestHostedTools(Base):
         # The tools that rewrite a page out of the guard's sight, and none that leaves ① and ④ alone.
         for tool in ("notion-restore-version", "notion-resolve-suggested-edit", "notion-convert-page-to-skill", "notion-convert-to-meetings-database"):
             self.assertIn(tool, checks.GUARDED_TOOLS)
-        for tool in ("notion-create-comment", "notion-update-comment", "notion-delete-comment", "notion-create-attachment",
-                     "notion-create-file-upload", "notion-update-page-favorites"):
-            self.assertEqual(checks.HOSTED_TOOLS[tool][0], "unguarded", tool)
+        for tool, status in (("notion-create-comment", "rights"), ("notion-update-comment", "rights"), ("notion-delete-comment", "rights"),
+                             ("notion-create-attachment", "unguarded"), ("notion-create-file-upload", "unguarded"), ("notion-update-page-favorites", "unguarded")):
+            self.assertEqual(checks.HOSTED_TOOLS[tool][0], status, tool)
             self.assertAllowed(call(COMPANY, tool, {"page_id": ROW, "page_urls": [self.url(ROW)]}))
 
     def test_restore_version(self):
@@ -1943,7 +1985,7 @@ class TestHostedTools(Base):
                                  ("notion-send-message-to-session", {"session_url": "session://x", "message": "go on"}),
                                  ("notion-stop-session", {"session_url": "session://x"})):
             with self.subTest(tool):
-                self.assertEqual(checks.HOSTED_TOOLS[tool][0], "unguarded")
+                self.assertEqual(checks.HOSTED_TOOLS[tool][0], "unguarded" if tool == "notion-stop-session" else "rights")
                 self.assertNotIn(tool, checks.GUARDED_TOOLS)
                 self.assertAllowed(self.judge(tool, tool_input))
         self.assertNotIn("custom-agent", checks.CHECKS)
@@ -2014,7 +2056,8 @@ def _fact_row(**over):
 
 def _decision_row(**over):
     return _v3_record(**dict({"Title": "Invoices go out on the first working day.", "date:Date:start": "2026-12-14", "Status": "Accepted",
-                              "Scope": "This entity", "Why": "Asked by the client on 14-12-2026; it holds for this client alone."}, **over))
+                              "Scope": "This entity", "Why": "Asked by the client on 14-12-2026; it holds for this client alone.",
+                              "Decided by": [new_id("de01")], "Evidence": [new_id("de02")]}, **over))
 
 
 def _known(database, properties, complete=True, **extra):
@@ -2129,9 +2172,13 @@ class TestV3DecisionsRegister(Base):
         self.assertAllowed(_create_row(COMPANY, "Decisions", _decision_row(Supersedes=[ROW])))
 
     def test_proposed_and_imported_decisions_move_on(self):
-        self.assertAllowed(call(COMPANY, "notion-update-page", _props(Status="Accepted"), _known("Decisions", _decision_row(Status="Proposed"))))
+        verdict = call(COMPANY, "notion-update-page", _props(Status="Accepted"), _known("Decisions", _decision_row(Status="Proposed")))
+        self.assertEqual((verdict.outcome, verdict.checks), (ASK, {"decision-accepted"}), verdict.reason)
+        self.assertIn("goes to Accepted (Scope This entity)", verdict.reason)
+        for status in ("Rejected", "Proposed"):
+            self.assertAllowed(call(COMPANY, "notion-update-page", _props(Status=status), _known("Decisions", _decision_row(Status="Proposed"))))
         self.assertAllowed(call(COMPANY, "notion-update-page", _props(Title="Reworded"), _known("Decisions", _decision_row(Status="Proposed"))))
-        imported = _decision_row(Status=None, **{"Imported status": "Active"})
+        imported = _decision_row(Status=None, **{"Imported status": "Active", "Decided by": None, "Evidence": None})  # a person's review of what was held
         self.assertAllowed(call(COMPANY, "notion-update-page", _props(Status="Accepted"), _known("Decisions", imported)))
         self.assertDenied(call(COMPANY, "notion-update-page", _props(Title="x"), _known("Decisions", {"Title": "y"}, complete=False)), "unseen-row")
 
@@ -2149,8 +2196,12 @@ class TestV3DecisionsRegister(Base):
         personal["Dossiers"] = [PROJECT]
         verdict = _create_row(PERSONAL, "Decisions", personal)
         self.assertEqual(verdict.outcome, ASK, verdict.reason)
-        verdict = call(COMPANY, "notion-update-page", _props(Scope="The whole company"), _known("Decisions", _decision_row(Status="Proposed")))
+        # A Proposed one waits for the person anyway: its reach is asked with it, once, when it is accepted.
+        self.assertAllowed(_create_row(COMPANY, "Decisions", _decision_row(Scope="The whole company", Status="Proposed")))
+        self.assertAllowed(call(COMPANY, "notion-update-page", _props(Scope="The whole company"), _known("Decisions", _decision_row(Status="Proposed"))))
+        verdict = call(COMPANY, "notion-update-page", _props(Status="Accepted"), _known("Decisions", _decision_row(Status="Proposed", Scope="The whole company")))
         self.assertEqual(verdict.outcome, ASK, verdict.reason)
+        self.assertIn("(Scope The whole company)", verdict.reason)
         self.assertAllowed(call(COMPANY, "notion-update-page", _props(Title="Reworded"),
                                 _known("Decisions", _decision_row(Status="Proposed", Scope="The whole company"))))
         self.assertDenied(call(COMPANY, "notion-update-page", _props(Scope="The whole company"), _known("Decisions", _decision_row())), "write-rule")
@@ -2160,6 +2211,46 @@ class TestV3DecisionsRegister(Base):
             return {"markers": ["write"], "targets": {checks.normalize_id(ROW): {"database": "Decisions", "properties": _decision_row(Status=status), "complete": True}}}
         self.assertDenied(call(COMPANY, "notion-restore-version", {"page": ROW, "version": "v"}, target("Accepted")), "entity-target")
         self.assertAllowed(call(COMPANY, "notion-restore-version", {"page": ROW, "version": "v"}, target("Proposed")))
+
+
+class TestDecisionAccountable(Base):
+    """A decision becomes Accepted with who took it and its evidence, whatever the row held before; a Proposed one waits for
+    them. A workspace whose pack had no such property yet is not held to it."""
+
+    def test_no_accepted_decision_without_who_took_it_or_its_evidence(self):
+        for database, connection, row in (("Decisions", COMPANY, _decision_row()), ("Decisions", PERSONAL, dict(
+                {k: v for k, v in _decision_row().items() if k not in ("Access", "Sensitive", "Projects")}, Dossiers=[PROJECT]))):
+            self.assertAllowed(_create_row(connection, database, row))
+            for missing in ("Decided by", "Evidence"):
+                with self.subTest(connection=connection, missing=missing):
+                    short = {k: v for k, v in row.items() if k != missing}
+                    verdict = _create_row(connection, database, short)
+                    self.assertDenied(verdict, "decision-record")
+                    self.assertIn("without its %s" % missing, verdict.reason)
+                    self.assertIn("write it Proposed", verdict.reason)
+                    self.assertAllowed(_create_row(connection, database, dict(short, Status="Proposed")))
+                    waiting = dict(short, Status="Proposed")
+                    self.assertDenied(call(connection, "notion-update-page", _props(Status="Accepted"), _known("Decisions", waiting)), "decision-record")
+                    filled = call(connection, "notion-update-page", _props(**{"Status": "Accepted", missing: [new_id("de09")]}), _known("Decisions", waiting))
+                    self.assertEqual(filled.checks, {"decision-accepted"}, filled.reason)
+
+    def test_the_refusals_say_how_the_person_gets_their_page(self):
+        """Without it, a session stopped there and left Proposed a decision the person had just stated: 6 runs of 6."""
+        verdict = _create_row(PERSONAL, "Decisions", dict({k: v for k, v in _decision_row().items() if k not in ("Access", "Sensitive", "Projects", "Decided by")}, Dossiers=[PROJECT]))
+        self.assertIn("gets one first", verdict.reason)
+        verdict = _create_row(PERSONAL, "People", {"Name": "Ada Example", "Status": "Active", "Written by": "Agent"})
+        self.assertDenied(verdict, "required")
+        self.assertIn("needs Relationship: one of « Family », « Friend »", verdict.reason)
+
+    def test_what_the_session_did_not_read_of_the_row_is_not_called_missing(self):
+        verdict = call(COMPANY, "notion-update-page", _props(Status="Accepted"), _known("Decisions", {"Status": "Proposed", "Evidence": [new_id("de02")]}, complete=False))
+        self.assertDenied(verdict, "unseen-row")
+        self.assertIn("the present Decided by of", verdict.reason)
+
+    def test_an_older_workspace_is_asked_only_what_it_has(self):
+        older = bindings(company=company_binding(pack_version="3.0.5"))
+        self.assertAllowed(_create_row(COMPANY, "Decisions", _decision_row(**{"Decided by": None}), all_bindings=older))
+        self.assertDenied(_create_row(COMPANY, "Decisions", _decision_row(Evidence=None), all_bindings=older), "decision-record")
 
 
 class TestDecisionScopedWithItsWhy(Base):
@@ -2249,8 +2340,36 @@ class TestV3AgentMemory(Base):
                 self.assertIn(words, verdict.reason)
         self.assertDenied(_create_row(COMPANY, "Agent Memory", self.row(Scope=None)), "required")
 
-    def test_a_person_validates_it(self):
-        self.assertAllowed(call(COMPANY, "notion-update-page", _props(Status="Active"), _known("Agent Memory", self.row())))
+    def change(self, status, **write):
+        return call(COMPANY, "notion-update-page", _props(**write), _known("Agent Memory", self.row(Status=status)))
+
+    def test_it_becomes_active_with_the_persons_yes(self):
+        verdict = self.change("To validate", Status="Active")
+        self.assertEqual(verdict.outcome, ASK, verdict.reason)
+        self.assertEqual(verdict.checks, {"lesson-active"})
+        self.assertIn("mail server rejects attachments", verdict.reason)
+        self.assertIn("Scope Global", verdict.reason)
+
+    def test_an_active_lesson_keeps_its_meaning_without_a_yes(self):
+        for write in ({"Observation": "Attachments go through at any size."}, {"Scope": "Person", "Person": [OWNER]}, {"Kind": "Guardrail"}):
+            with self.subTest(write):
+                self.assertEqual(self.change("Active", **write).outcome, ASK)
+                self.assertAllowed(self.change("To validate", **write))
+        text = {"page_id": ROW, "command": "replace_content", "new_str": "Any size."}
+        self.assertEqual(call(COMPANY, "notion-update-page", text, _known("Agent Memory", self.row(Status="Active"))).outcome, ASK)
+
+    def test_a_lesson_is_retired_without_a_question(self):
+        self.assertAllowed(self.change("Active", Status="Superseded"))
+        self.assertAllowed(self.change("Active", Status="Active"))
+
+    def test_a_lesson_never_read_is_not_made_active(self):
+        self.assertDenied(call(COMPANY, "notion-update-page", _props(Status="Active"),
+                               _known("Agent Memory", {"Observation": "x", "Access": [OWNER], "Sensitive": "None"}, complete=False)), "unseen-row")
+        self.assertDenied(update(COMPANY, {"Status": "Active"}), "unseen-row")
+
+    def test_a_suggested_change_is_the_persons_to_accept_in_notion(self):
+        suggestion = {"page_id": ROW, "property_name": "Observation", "old_text": "10 MB", "new_text": "20 MB"}
+        self.assertAllowed(call(COMPANY, "notion-create-suggested-edit", suggestion, _known("Agent Memory", self.row(Status="Active"))))
 
 
 class TestV3CompiledTruth(Base):

@@ -1,6 +1,6 @@
 # Commands
 
-You type these. Claude cannot start them on its own, except `ingest` and `remember`.
+You type these. Claude cannot start them on its own, except `ingest`, `remember` and `digest`. It starts `digest` only when you, or a scheduled task you made, ask for it.
 
 | Command | Who | Writes to Notion |
 |---|---|---|
@@ -13,6 +13,7 @@ You type these. Claude cannot start them on its own, except `ingest` and `rememb
 | [`/abrain:open`](#abrainopen) | the workspace owner | with `--apply` only |
 | [`/abrain:ingest`](#abrainingest) | anyone | yes |
 | [`/abrain:remember`](#abrainremember) | anyone | your own memory only |
+| [`/abrain:digest`](#abraindigest) | whoever may read the Inbox | yes, except with `--dry-run` |
 
 Three arguments mean the same everywhere:
 
@@ -55,24 +56,33 @@ Run again, it adds what is missing and renames what a newer pack renamed. It rem
 
 Links this machine to every workspace the session is connected to, or to one. Writes a binding file per workspace and the list of entity names. Ends with the [sign-in line](install.md#5-sign-in-to-search) for search.
 
-Run it again when the settings, a module, a wiki or an agent's rights change.
+Run it again when the settings, a module, a wiki or an agent's rights change. It changes no agent's rights.
 
 ## /abrain:setup
 
 ```text
 /abrain:setup [--connection <name>] [--entity <page link or name>]... [--untie <page link or name>]...
-    [--highest-level private|shared|internal] [--dry-run]
+    [--writes nothing|projects|keep|<field>] [--highest-level private|shared|internal] [--confirm <code>] [--dry-run]
 ```
 
-Run it in a repository, after `/abrain:connect`.
+Run it in a repository, after `/abrain:connect`. It asks two questions:
+
+1. **What the agent works on:** the pages of its clients and projects. You can pick none, and add some later.
+2. **What it writes alone:** nothing, the memory of its projects (the recommended choice), or a whole field, such as sales. A whole field asks which one. For an agent that is already registered, "As it is today" changes nothing.
+
+Then it shows you a summary in plain words: what the agent works on, what it writes alone, what is put to you first, who can read what it writes, and that it can still read everything your Notion account can read. **Nothing is written before you say yes**, in Notion or in the repository. After your yes come the agent's row in the registry, then the abrain lines and the settings. [What each choice lets through](guard.md#on-agents).
+
+An argument answers a question in advance:
 
 | Argument | What it does |
 |---|---|
 | `--entity` | Ties the repository to an entity of any kind. The entity can be in another connected workspace |
 | `--untie` | Removes one |
-| `--highest-level` | The widest audience this agent may give a row, set when the agent is first registered. Later, a person changes it on the row in Notion |
+| `--writes` | What the agent writes alone: `nothing`, `projects`, a field (`"field Sales"`), or `keep` to leave it as it is |
+| `--highest-level` | The widest audience this agent may give a row |
+| `--confirm` | Your yes to the summary that shows this code, where Claude cannot ask you a question (Codex, for example): type the same line again with it |
 
-A repository without a git origin gets the links and the settings, but no agent id and no registry row. Running it again keeps the entities and the rights already set.
+A repository without a git origin gets the links and the settings, but no agent id and no registry row. Running it again keeps the entities, and changes only what you choose. A disabled agent stays disabled.
 
 For example, one repository for a client's project:
 
@@ -92,6 +102,9 @@ Compares what should be with what is, and gives a fix for each difference:
 - **This machine:** whether the binding still matches the settings page.
 - **The workspace:** each database against the pack, its views, its icons, a database in the Trash, the wikis not recorded.
 - **The rows, on a sample:** a missing required field, a sensitive row open to a group, rows filed under the catch-all.
+- **What waits for you, and age:** lessons to validate, timeline rows not carried into a compiled truth, pages with a newer timeline row than their last review, pages past their review period. [How a page ages](workspace.md#how-a-page-ages).
+
+A result it has compared stays in the conversation as a short text, beside the findings, the counts and what was not covered; Claude can ask for it whole again.
 
 It refreshes the local list of entity names, except in a dry run. (`/doctor` alone is Claude Code's own check.)
 
@@ -144,3 +157,17 @@ Goes through the session and records what changed, for every entity or for one. 
 ```
 
 Saves a note to your own Notion memory. Say what to keep, in the same message or before. [When it is used](how-it-works.md#remember).
+
+## /abrain:digest
+
+```text
+/abrain:digest [--connection <name>] [--since <days>] [--edits] [--dry-run]
+```
+
+Takes each text waiting in the Inbox, files what it holds, and closes it. A decision found in one enters as `Proposed`. [The guide](feed-the-inbox.md) says how texts get there and who may read them.
+
+| Argument | What it does |
+|---|---|
+| `--since` | How many days back to look for unprocessed meetings and sources, and for edits: 1 to 90, 7 by default |
+| `--edits` | Also records the [corrections people made by hand](feed-the-inbox.md#edits-made-by-hand) on entity pages |
+| `--dry-run` | Lists what waits and writes nothing |

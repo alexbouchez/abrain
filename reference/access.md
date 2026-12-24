@@ -13,7 +13,7 @@ Access is the one property that says who sees a row. The level is read from who 
 
 ## Setting Access
 
-Access holds each person as `user://` and the id with its dashes, and a group as `space_permission_group-` and its id: the start-up text gives the person writing in that form, and the binding file gives the groups' ids. Notion refuses any other form, and so does the guard.
+Access holds each person as `user://` and the id with its dashes, and a group as `space_permission_group-` and its id: the start-up text gives the person writing in that form, and the note that opened `ingest` the company group. Notion refuses any other form, and so does the guard.
 
 Share with the company group by default: what the company knows is the company's. Narrow it only when the information is Sensitive or personal, or a client restricts it; then take the smallest audience that matter needs, so that a row is never wider than what it was written from.
 
@@ -27,13 +27,13 @@ Share with the company group by default: what the company knows is the company's
 
 ## Sensitive
 
-Every row carries Sensitive; `None` unless one of these applies.
+Each row of People, Organizations and the record databases carries Sensitive. Projects, Deals and Concepts have no such property: what a Sensitive source says never goes on their pages, but on a narrower record. `None` unless one of these applies.
 
 - HR and pay, Health, Personal data, Money and legal: the author alone (private).
 - Client confidence, only when the client restricts the matter: the project's people, never wider; the author alone when there is no project.
 - A row about an employee's pay or performance is written from the workspace owner's session only.
 
-A Sensitive row never holds the company group. Widening one brings the guard's question, which the person present answers.
+A Sensitive row never holds the company group. Widening one, or clearing or lowering its mark, brings the guard's question, which the person present answers. So does a row that cites a Sensitive record this session read, when the row's readers cannot all open that record.
 
 ## What the owner sees
 

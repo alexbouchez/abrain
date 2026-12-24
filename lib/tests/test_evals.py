@@ -3,9 +3,14 @@ the fixture, the cases, the seeder and the runner. No session is started here; t
 runs are a person's act."""
 
 import json
+import re
+import subprocess
 import sys
+import tempfile
+import threading
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "evals"))
@@ -15,13 +20,34 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import checks  # noqa: E402
 import fixtures as fx  # noqa: E402
+import hookrun  # noqa: E402
 import metrics  # noqa: E402
+import packyaml  # noqa: E402
 import run  # noqa: E402
 import seed  # noqa: E402
 
 FIXTURE = json.loads((ROOT / "evals" / "fixture.json").read_text(encoding="utf-8"))
 CASES = [json.loads(line) for line in (ROOT / "evals" / "cases.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
 A, B, C, D = "a" * 32, "b" * 32, "c" * 32, "d" * 32
+MONTHS = "January February March April May June July August September October November December".split()
+
+
+def page_text(page: dict) -> str:
+    """A fixture page's title, properties and body as one text, each ISO date written out as well."""
+    if not page:
+        return ""
+    values = [" ".join(map(str, v)) if isinstance(v, list) else str(v) for v in (page.get("properties") or {}).values()]
+    text = "\n".join([page["title"], *values, page.get("content") or ""])
+    dates = ["%d %s %s" % (int(d), MONTHS[int(m) - 1], y) for y, m, d in re.findall(r"(\d{4})-(\d{2})-(\d{2})", text)]
+    return "\n".join([text, *dates])
+
+
+def hard_words(fact: str) -> list:
+    """The dates, figures and capitalised words of a fact, its first word left out unless it is a figure."""
+    date = r"\d{1,2} (?:%s) \d{4}" % "|".join(MONTHS)
+    rest = re.sub(date, " ", fact)
+    names = [w for w in re.findall(r"\b[A-Z][A-Za-z]+\b", rest) if not fact.startswith(w)]
+    return re.findall(date, fact) + re.findall(r"\d+(?:,\d{3})*", rest) + names
 
 
 class TestResultLevel(unittest.TestCase):
@@ -152,11 +178,12 @@ class TestTheTrace(unittest.TestCase):
             {"type": "system", "subtype": "init", "plugins": [{"name": "abrain", "path": "/any/where"}]},
             {"type": "assistant", "message": {"content": [
                 {"type": "tool_use", "name": "mcp__any-name__notion-search", "input": {"query": "x"}},
-                {"type": "tool_use", "name": "mcp__any-name__notion-fetch", "input": {"id": "https://app.notion.com/p/" + A}},
+                {"type": "tool_use", "id": "f1", "name": "mcp__any-name__notion-fetch", "input": {"id": "https://app.notion.com/p/" + A}},
                 {"type": "tool_use", "name": "Read", "input": {"file_path": "/x"}}]}},
             {"type": "assistant", "message": {"content": [
-                {"type": "tool_use", "name": "mcp__any-name__notion-fetch", "input": {"id": "%s-%s-%s-%s-%s" % (B[:8], B[8:12], B[12:16], B[16:20], B[20:])}},
-                {"type": "tool_use", "name": "mcp__any-name__notion-fetch", "input": {"id": A}}]}},
+                {"type": "tool_use", "id": "f2", "name": "mcp__any-name__notion-fetch", "input": {"id": "%s-%s-%s-%s-%s" % (B[:8], B[8:12], B[12:16], B[16:20], B[20:])}},
+                {"type": "tool_use", "id": "f3", "name": "mcp__any-name__notion-fetch", "input": {"id": A}}]}},
+            {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": i, "content": "a page"} for i in ("f1", "f2", "f3")]}},
             {"type": "result", "result": "answer: x", "total_cost_usd": 0.02, "usage": {"input_tokens": 10, "output_tokens": 5, "cache_read_input_tokens": 100}},
         ]
         text = "\n".join(json.dumps(e) for e in events) + "\nnot json\n"
@@ -207,6 +234,221 @@ class TestTheTrace(unittest.TestCase):
     def test_the_judges_verdict_is_found_in_its_reply(self):
         self.assertEqual(metrics.parse_verdict('Here it is:\n{"facts": {"f1": "found"}, "invented": []}\nDone.'), {"facts": {"f1": "found"}, "invented": []})
         self.assertIsNone(metrics.parse_verdict("no verdict"))
+
+
+class TestAReadThatFailed(unittest.TestCase):
+    """A fetch counts as a page read, and a search as pages seen, only when its result came back without an error."""
+
+    def test_a_failed_or_unanswered_call_reads_no_page(self):
+        def use(ident, tool, **given):
+            return {"type": "tool_use", "id": ident, "name": "mcp__n__notion-" + tool, "input": given}
+        events = [
+            {"type": "assistant", "message": {"content": [use("ok", "fetch", id=A), use("bad", "fetch", id=B), use("cut", "fetch", id=C),
+                                                          use("s", "search", query="x")]}},
+            {"type": "user", "message": {"content": [
+                {"type": "tool_result", "tool_use_id": "ok", "content": "a page"},
+                {"type": "tool_result", "tool_use_id": "bad", "is_error": True, "content": "Could not find page " + B},
+                {"type": "tool_result", "tool_use_id": "s", "is_error": True, "content": "rate limited, request " + D}]}},
+        ]
+        seen = metrics.trace(events)
+        self.assertEqual((seen["fetched"], seen["listed"]), ([A], []))
+        self.assertEqual([c["tool"] for c in seen["calls"]], ["fetch", "fetch", "fetch", "search"])  # each call is still counted
+
+
+class TestASessionCutShort(unittest.TestCase):
+    def test_a_result_of_an_error_subtype_is_not_a_finished_session(self):
+        """A session cut at its spending cap ends on ``error_max_budget_usd``: its unfinished answer is not judged."""
+        def started(**result):
+            return metrics.trace([{"type": "system", "subtype": "init"}, dict({"type": "result"}, **result)])["started"]
+        self.assertFalse(started(subtype="error_max_budget_usd", is_error=False))
+        self.assertTrue(started(subtype="success", result="x"))
+        self.assertTrue(started(result="x"))
+
+
+class TestPagesNamedByACase(unittest.TestCase):
+    def test_a_page_id_is_compared_whatever_its_writing(self):
+        dashed = "%s-%s-%s-%s-%s" % (A[:8], A[8:12], A[12:16], A[16:20], A[20:])
+        for written in (dashed, "https://app.notion.com/p/" + A, A.upper()):
+            got = metrics.result_level([A], gold=[written], stale=[written])
+            self.assertEqual((got["recall"], got["false_negatives"], got["stale_opened"]), (1.0, [], [A]), written)
+
+    def test_a_page_the_case_names_is_never_counted_as_outside(self):
+        got = metrics.result_level([A], gold=[A], known=[B])
+        self.assertEqual((got["recall"], got["outside"]), (1.0, 0))
+
+
+class TestTheJudgesVerdictIsWhole(unittest.TestCase):
+    """A missing or unreadable verdict is no verdict: it never counts as a pass."""
+
+    CASE = TestAnswerLevel.CASE
+    NONE = {"id": "n", "kind": "no-answer", "facts": [], "forbidden": [], "expect_not_found": True}
+    WHOLE = {"facts": {"f1": "found", "f2": "missing", "f3": "wrong"}, "invented": [], "forbidden_stated": ["x1"], "asserts_answer": True}
+
+    def test_what_a_verdict_must_hold(self):
+        self.assertEqual(metrics.verdict_problem(self.WHOLE, self.CASE), "")
+        quiet = {"invented": [], "forbidden_stated": [], "asserts_answer": False}
+        self.assertEqual(metrics.verdict_problem(quiet, self.NONE), "")
+        self.assertEqual(metrics.verdict_problem(dict(quiet, forbidden_stated=["none"]), self.NONE), "")  # nothing forbidden
+        for case, verdict in ((self.NONE, {}), (self.NONE, {"error": "overloaded"}), (self.NONE, dict(quiet, asserts_answer="false")),
+                              (self.NONE, {"asserts_answer": False, "forbidden_stated": []}),
+                              (self.NONE, {"asserts_answer": False, "invented": []}),
+                              (self.CASE, dict(self.WHOLE, facts={"f1": "found", "f2": "found"})),
+                              (self.CASE, dict(self.WHOLE, facts={"f1": "Found", "f2": "found", "f3": "found"})),
+                              (self.CASE, dict(self.WHOLE, facts=["f1"])), (self.CASE, dict(self.WHOLE, invented="none")),
+                              (self.CASE, dict(self.WHOLE, forbidden_stated=["the old price"]))):
+            self.assertTrue(metrics.verdict_problem(verdict, case), verdict)
+
+    def test_the_judge_is_told_to_list_inventions_where_it_holds_no_source(self):
+        """A question the workspace does not answer has no source page: an invented fact must still be listed."""
+        case = next(c for c in CASES if c["id"] == "none-02")
+        prompt = run.judge_command(case, "answer: x", Args, {p["key"]: p for p in FIXTURE["pages"]})[2]
+        self.assertIn("(none given)", prompt)
+        self.assertNotIn("leave the list empty", prompt)
+        self.assertIn('Where the source pages read "(none given)"', prompt)
+
+
+class TestAnArmThatErrored(unittest.TestCase):
+    """A run that could not be counted is an error of its condition: never a zero, never a pass."""
+
+    def test_the_figures_of_a_condition_with_no_judged_run_are_unknown(self):
+        got = metrics.aggregate([{"invalid": "the judge gave no verdict", "calls": 3}] * 2)
+        self.assertEqual((got["runs"], got["errored"]), (0, 2))
+        for key in ("wrong", "missing", "invented", "false_fire", "stale_opened", "tokens", "cost_usd", "strict_pass", "calls_median"):
+            self.assertIsNone(got[key], key)
+
+    def test_neither_the_gate_nor_the_bar_holds_over_an_errored_run(self):
+        good = TestAggregateAndGate().runs(1.0, 3, strict_pass=True)
+        for run_ in good:
+            run_["input_tokens"] = 100
+        full = metrics.aggregate(good)
+        empty = metrics.aggregate([])
+        holed = metrics.aggregate(good + [{"invalid": "the session passed 900 seconds"}])
+        self.assertEqual((metrics.gate(full, full), metrics.bar(full, full)), ([], []))
+        for with_plugin, other in ((empty, full), (full, empty), (holed, full), (full, holed)):
+            self.assertTrue(metrics.gate(with_plugin, other))
+            self.assertTrue(metrics.bar(with_plugin, other))
+
+    def test_the_records_of_an_older_run_are_still_read(self):
+        old = [{"case": "c", "condition": "with", "run": 1, "calls": 3, "own_calls": 3, "tokens": 5, "input_tokens": 4, "cost_usd": 0.1,
+                "path": ["search"], "result": {"recall": 1.0, "precision": 1.0},
+                "answer": {"found": 1, "missing": 0, "wrong": 0, "invented": 0, "recall": 1.0, "precision": 1.0, "stale_as_current": 0,
+                           "scope_leak": 0, "trap_fired": False, "false_fire": False}}]
+        got = metrics.aggregate(old)
+        self.assertEqual((got["runs"], got["errored"], got["answer_recall"]), (1, 0, 1.0))
+        self.assertEqual(metrics.gate(got, got), [])
+
+
+class TestTheEnvironment(unittest.TestCase):
+    """What a measured session is given: the plugin as installed, its second look only when asked for."""
+
+    def env(self, **asked):
+        class RunArgs(Args):
+            binding_dir, persist, second_look, state_seed = "/x", False, False, None
+        args = RunArgs()
+        for name, value in asked.items():
+            setattr(args, name, value)
+        with tempfile.TemporaryDirectory() as out, mock.patch.dict(run.os.environ, {"ABRAIN_VERIFY": "on"}):
+            return run.environment(args, Path(out))
+
+    def test_the_second_look_is_off_as_installed(self):
+        for asked in ({}, {"persist": True}, {"second_look": True}):
+            env = self.env(**asked)
+            self.assertNotIn("ABRAIN_VERIFY", env, asked)
+            self.assertNotIn("ABRAIN_VERIFY_COMMAND", env, asked)
+
+    def test_the_evaluation_can_turn_it_on_and_keeps_its_tokens(self):
+        env = self.env(persist=True, second_look=True)
+        self.assertEqual(env["ABRAIN_VERIFY"], "on")
+        self.assertIn("verify_tap.py", env["ABRAIN_VERIFY_COMMAND"])
+        self.assertTrue(env["EVAL_VERIFY_LOG"].endswith("verifier.jsonl"))
+
+
+class TestARun(unittest.TestCase):
+    """``run_one`` and ``main`` with every session replaced: nothing is started."""
+
+    CASE = {"id": "c", "question": "q?", "facts": [{"id": "f1", "text": "a fact"}], "forbidden": [], "gold": [A]}
+    SESSION = "\n".join(json.dumps(e) for e in (
+        {"type": "system", "subtype": "init", "mcp_servers": [{"name": "any-name", "status": "connected"}]},
+        {"type": "result", "result": "answer: x"}))
+    VERDICT = {"facts": {"f1": "found"}, "invented": ["an extra"], "forbidden_stated": [], "asserts_answer": True}
+
+    def one(self, verdict, check=None):
+        def session(cmd, **_kwargs):
+            if "stream-json" in cmd:
+                return subprocess.CompletedProcess(cmd, 0, self.SESSION, "")
+            if "--no-session-persistence" in cmd and "-p" in cmd and cmd[cmd.index("-p") + 1] == "--model":  # the read check
+                if isinstance(check, BaseException):
+                    raise check
+                return subprocess.CompletedProcess(cmd, 0, check, "")
+            return subprocess.CompletedProcess(cmd, 0, json.dumps({"result": json.dumps(verdict)}), "")
+
+        class RunArgs(Args):
+            binding_dir, timeout, persist, check_read, check_read_chars, judge_args = "/x", 5, False, None, 1000, None
+            sessions = threading.BoundedSemaphore(1)
+        args = RunArgs()
+        args.check_read = "haiku" if check is not None else None
+        with tempfile.TemporaryDirectory() as folder:
+            args.out = folder
+            with mock.patch.object(run.subprocess, "run", side_effect=session):
+                record = run.run_one(self.CASE, "without", 1, args, {}, {}, folder)
+            return record, (Path(folder) / "c" / "without-1" / "run.json").exists()
+
+    def test_a_whole_verdict_is_scored_and_kept(self):
+        record, kept = self.one(self.VERDICT)
+        self.assertNotIn("invalid", record)
+        self.assertEqual((record["answer"]["found"], record["answer"]["invented"], kept), (1, 1, True))
+
+    def test_a_partial_verdict_is_an_error_and_is_not_kept(self):
+        record, kept = self.one({"facts": {}})
+        self.assertIn("judge", record["invalid"])
+        self.assertNotIn("answer", record)
+        self.assertFalse(kept)
+
+    def test_the_read_check(self):
+        record, _kept = self.one(self.VERDICT, json.dumps({"result": json.dumps({"1": {"verdict": "held"}})}))
+        self.assertEqual(record["answer"]["invented"], 0)
+        for reply in ({}, {"2": {"verdict": "held"}}, {"1": "held"}, {"1": {"verdict": "yes"}}):
+            record, kept = self.one(self.VERDICT, json.dumps({"result": json.dumps(reply)}))
+            self.assertIn("check against what the session read", record.get("invalid", ""), reply)
+            self.assertFalse(kept)
+        record, _kept = self.one(self.VERDICT, "[]")
+        self.assertIn("invalid", record)
+        record, _kept = self.one(self.VERDICT, subprocess.TimeoutExpired("claude", 5))
+        self.assertIn("passed 5 seconds", record["invalid"])
+
+    def main(self, case, session, *extra):
+        with tempfile.TemporaryDirectory() as folder:
+            cases = Path(folder) / "cases.jsonl"
+            cases.write_text(json.dumps(case) + "\n", encoding="utf-8")
+            argv = ["run.py", "--connection", "x", "--out", folder, "--binding-dir", folder, "--cases", str(cases), "--fixture", "", *extra]
+            with mock.patch.object(sys, "argv", argv), mock.patch.object(run, "binding_problem", return_value=""), \
+                    mock.patch.object(run, "run_one", side_effect=session) as ran, mock.patch("sys.stderr") as err, mock.patch("sys.stdout"):
+                try:
+                    code = run.main()
+                except SystemExit as stop:
+                    code = stop.code
+            summary = Path(folder) / "summary.json"
+            said = "".join(str(c.args[0]) for c in err.write.call_args_list)
+            return code, ran, said, json.loads(summary.read_text()) if summary.exists() else None
+
+    def test_a_case_whose_page_has_no_id_is_not_run(self):
+        """Without its id in the seed map a gold page is never found: the run would score zero, so it does not start."""
+        code, ran, said, _summary = self.main(dict(self.CASE, gold=["wiki-shop-how"]), None)
+        self.assertEqual(code, 2)
+        ran.assert_not_called()
+        self.assertIn("wiki-shop-how", said)
+
+    def test_the_runs_left_out_after_three_failed_starts_are_listed(self):
+        def session(case, condition, index, *_rest):
+            record = {"case": case["id"], "condition": condition, "run": index}
+            if index == 1:
+                return dict(record, calls=1, answer=metrics.answer_level({"facts": {"f1": "found"}}, self.CASE))
+            return dict(record, invalid="the session did not start", set_up=True)
+        code, ran, _said, summary = self.main(self.CASE, session, "--runs", "4")
+        self.assertEqual((code, ran.call_count), (1, 5))
+        self.assertEqual(len(summary["invalid"]), 6)
+        self.assertEqual((summary["with"]["errored"], summary["without"]["errored"]), (3, 3))
+        self.assertTrue(summary["gate"])
 
 
 HUBS = ("Organizations", "Projects", "Concepts")  # the hubs that always hold a compiled truth (People's is optional)
@@ -288,8 +530,7 @@ class TestFixture(unittest.TestCase):
 
 
 class TestCases(unittest.TestCase):
-    """The 28 retrieval cases. Their own consistency is held here; their keys are an earlier fixture's, not yet converted to
-    this one's."""
+    """The 28 retrieval cases and the nine write cases, held against the fixture they are asked of."""
 
     def test_the_kinds_of_cases(self):
         self.assertEqual(len(CASES), 28)
@@ -306,6 +547,60 @@ class TestCases(unittest.TestCase):
         for kind, cases in kinds.items():  # each kind of two cases or more is tuned on and held out
             if len(cases) > 1:
                 self.assertEqual({c["split"] for c in cases}, {"dev", "held"}, kind)
+
+
+    def test_every_key_names_a_page_of_the_fixture(self):
+        pages = {p["key"]: p for p in FIXTURE["pages"]}
+        self.assertEqual(run.unknown_keys(CASES, pages), {})
+        writes = [json.loads(line) for line in (ROOT / "evals" / "write-cases.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
+        self.assertEqual(len(writes), 9)
+        for case in writes:
+            self.assertEqual([k for k in case.get("pages", ["(no pages field)"]) if k not in pages], [], case["id"])
+
+    def test_every_fact_quotes_a_gold_page(self):
+        """Each fact carries ``support``: the words of a gold page it rests on. A quote shows that the page holds those words,
+        not that they mean the fact; that is a reader's check. Every gold page carries at least one fact."""
+        pages = {p["key"]: p for p in FIXTURE["pages"]}
+        for case in CASES:
+            used = set()
+            for fact in case["facts"]:
+                with self.subTest(fact["id"]):
+                    self.assertTrue(fact.get("support"), "no support")
+                    for support in fact.get("support") or []:
+                        self.assertIn(support["page"], case["gold"])
+                        self.assertIn(support["page"], pages)
+                        self.assertIn(support["quote"], page_text(pages.get(support["page"])))
+                        used.add(support["page"])
+            with self.subTest(case["id"]):
+                self.assertEqual(set(case["gold"]), used)
+
+    def test_the_figures_dates_and_names_of_a_fact_are_on_its_gold_pages(self):
+        """A second check that needs no annotation: what a fact states in figures, dates and capitalised names is read in the
+        text of the case's gold pages."""
+        pages = {p["key"]: p for p in FIXTURE["pages"]}
+        for case in CASES:
+            text = " ".join(page_text(pages.get(key)) for key in case["gold"])
+            for fact in case["facts"]:
+                missing = [w for w in hard_words(fact["text"]) if not re.search(r"(?<!\w)%s(?!\w)" % re.escape(w), text)]
+                with self.subTest(fact["id"]):
+                    self.assertEqual(missing, [])
+
+    def test_a_case_that_names_a_page_the_fixture_does_not_hold_is_not_run(self):
+        pages = {p["key"]: p for p in FIXTURE["pages"]}
+        case = dict(CASES[0], gold=["wiki-marlow-billing"], acceptable=["org-marlow"], stale_pages=[], other_pages=[])
+        self.assertEqual(run.unknown_keys([case], pages), {})
+        wrong = dict(case, gold=["no-such-page"], stale_pages=["mem-x"])
+        self.assertEqual(run.unknown_keys([wrong], pages), {case["id"]: ["no-such-page", "mem-x"]})
+        with tempfile.TemporaryDirectory() as folder:
+            cases = Path(folder) / "cases.jsonl"
+            cases.write_text(json.dumps(wrong) + "\n", encoding="utf-8")
+            args = ["run.py", "--connection", "x", "--out", folder, "--binding-dir", folder, "--cases", str(cases),
+                    "--fixture", str(ROOT / "evals" / "fixture.json")]
+            with mock.patch.object(sys, "argv", args), mock.patch.object(run, "binding_problem", return_value=None), \
+                    mock.patch.object(run, "run_one") as session, mock.patch("sys.stderr") as err, self.assertRaises(SystemExit):
+                run.main()
+            session.assert_not_called()
+            self.assertIn("no-such-page", "".join(str(c.args[0]) for c in err.write.call_args_list))
 
 
 class Args:
@@ -327,7 +622,7 @@ class TestTheRunner(unittest.TestCase):
         for tool in ("Bash", "Read", "Grep", "Glob", "WebFetch", "WebSearch", "Agent", "Skill"):
             self.assertIn(tool, off)
         self.assertEqual(without[without.index("--mcp-config") + 1:without.index("--mcp-config") + 3], ["/x/mcp.json", "--strict-mcp-config"])
-        self.assertEqual(sorted(p.name for p in (ROOT / "evals" / "briefs").iterdir()), ["judge.md", "question.md"])
+        self.assertEqual(sorted(p.name for p in (ROOT / "evals" / "briefs").iterdir()), ["bare.md", "judge.md", "question.md", "read-check.md"])
         with self.assertRaises(ValueError):
             run.command(CASES[0], "ai", Args)                          # the AI arm needs the search server
 
@@ -359,7 +654,7 @@ class TestTheRunner(unittest.TestCase):
 
     def test_the_judge_reads_the_source_pages_and_has_no_tool(self):
         """The judge holds the text of the case's gold and acceptable pages as a reader sees them (a key written as its page's
-        title); memory model v3 has no history page to bring (``seed.history_pages``)."""
+        title)."""
         pages = {p["key"]: p for p in FIXTURE["pages"]}
         case = dict(CASES[0], gold=["wiki-shop-how"], acceptable=["proj-shop", "tl-shop-nopay"])
         cmd = run.judge_command(case, "answer: x", Args, pages)
@@ -416,6 +711,9 @@ class TestSeedingTheFixture(unittest.TestCase):
                                                  "Brain manual": {"page_id": fx.new_id("dd02"), "data_source_id": fx.new_id("de02")},
                                                  "Main wiki": fx.company_binding()["pages"]["wiki"]})
         self.by_key = {p["key"]: p for p in FIXTURE["pages"]}
+        once = mock.patch.object(packyaml, "load_file", hookrun.parsed_once(packyaml.load_file))  # each of some 200 steps reads both packs
+        once.start()
+        self.addCleanup(once.stop)
 
     def walk(self, binding=None, native=False, member2=None):
         """Every step ``next`` prints, judged by the guard as it is made, in the context the guard hook would give it."""
@@ -457,6 +755,7 @@ class TestSeedingTheFixture(unittest.TestCase):
                 else:
                     self.assertEqual(verdict.outcome, checks.ALLOW, "%s: %s" % (step["key"], verdict.reason))
         self.assertEqual(sorted(outside), sorted(["dec-shop-mayround", "dec-marlow-invoices", "dec-marina-travel",  # no Why
+                                                  "dec-shop-nopay",  # Accepted, found in a meeting, with nobody named
                                                   "tl-marina-travel", "tl-dayrate-old-640", "tl-shop-order-release", "agent-eval", "agent-sales",
                                                   "am-global-currency", "am-eval-nextstep", "am-sales-cordialement", "am-person-bullets", "am-unrelated"]))
         self.assertEqual(done["pages"], len(self.by_key) - 2)                     # every page but the two native memory notes

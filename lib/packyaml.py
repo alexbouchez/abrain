@@ -40,6 +40,12 @@ _AMBIGUOUS = {
     "Null", "NULL", "None",
 }
 _FORBIDDEN_START = set("&*!|>%@`")
+_MARK = re.compile(r"[\"'#]")              # what may open a quote or a comment
+_CLOSING = {'"': re.compile(r'["\\]'), "'": re.compile("'")}  # what may end a quoted text, or escape its end
+_ESCAPES = {'"': '"', "\\": "\\", "n": "\n", "t": "\t", "/": "/"}
+_FLOW_KEY = re.compile(r"[^,\[\]{}:]+")
+_FLOW_VALUE = re.compile(r"[^,\[\]{}]+")
+_BLOCK_KEY = re.compile(r"^([^:]+?):(\s|$)")
 
 
 class _Line:
@@ -52,38 +58,33 @@ class _Line:
 
 
 def _strip_comment(raw: str, number: int) -> str:
-    """Remove a trailing comment, leaving quoted text alone."""
-    out = []
-    quote = None
-    i = 0
-    while i < len(raw):
-        ch = raw[i]
-        if quote:
-            out.append(ch)
-            if quote == '"' and ch == "\\" and i + 1 < len(raw):
-                out.append(raw[i + 1])
-                i += 2
-                continue
-            if ch == quote:
-                if quote == "'" and i + 1 < len(raw) and raw[i + 1] == "'":
-                    out.append("'")
-                    i += 2
-                    continue
-                quote = None
-            i += 1
-            continue
-        if ch in "\"'" and (i == 0 or raw[i - 1] in " \t[{,:-"):
-            quote = ch
-            out.append(ch)
-            i += 1
-            continue
-        if ch == "#" and (i == 0 or raw[i - 1] in " \t"):
-            break
-        out.append(ch)
-        i += 1
-    if quote:
-        raise PackYAMLError("line %d: unclosed quote" % number)
-    return "".join(out).rstrip()
+    """Remove a trailing comment, leaving quoted text alone. It goes from one mark to the next: a pack is read by most hooks."""
+    mark = _MARK.search(raw)
+    while mark:
+        i, ch = mark.start(), mark.group()
+        if ch == "#":
+            if i == 0 or raw[i - 1] in " \t":
+                return raw[:i].rstrip()
+        elif i == 0 or raw[i - 1] in " \t[{,:-":
+            i = _closing(raw, i) - 1
+            if i < 0:
+                raise PackYAMLError("line %d: unclosed quote" % number)
+        mark = _MARK.search(raw, i + 1)
+    return raw.rstrip()
+
+
+def _closing(text: str, pos: int) -> int:
+    """The position after the quote that closes the one at ``pos``; 0 when none does."""
+    quote = text[pos]
+    found = _CLOSING[quote].search(text, pos + 1)
+    while found:
+        i = found.start()
+        if text[i] == "\\" or (quote == "'" and text[i + 1:i + 2] == "'"):
+            i += 1  # an escaped character, or a doubled single quote
+        else:
+            return i + 1
+        found = _CLOSING[quote].search(text, i + 1)
+    return 0
 
 
 def _lines(text: str) -> List[_Line]:
@@ -139,30 +140,25 @@ def _plain(text: str, number: int) -> Any:
 
 
 def _quoted(text: str, pos: int, number: int) -> Tuple[str, int]:
-    quote = text[pos]
-    i = pos + 1
-    out = []
-    while i < len(text):
-        ch = text[i]
-        if quote == '"' and ch == "\\":
-            if i + 1 >= len(text):
+    quote, end = text[pos], _closing(text, pos)
+    inner = text[pos + 1:end - 1] if end else text[pos + 1:]
+    if quote == "'":
+        inner = inner.replace("''", "'")
+    elif "\\" in inner:
+        parts, i = [], 0
+        while i < len(inner):
+            at = inner.find("\\", i)
+            if at < 0 or at + 1 >= len(inner):
+                parts.append(inner[i:])
                 break
-            nxt = text[i + 1]
-            mapping = {'"': '"', "\\": "\\", "n": "\n", "t": "\t", "/": "/"}
-            if nxt not in mapping:
-                raise PackYAMLError("line %d: escape \\%s is not read" % (number, nxt))
-            out.append(mapping[nxt])
-            i += 2
-            continue
-        if ch == quote:
-            if quote == "'" and i + 1 < len(text) and text[i + 1] == "'":
-                out.append("'")
-                i += 2
-                continue
-            return "".join(out), i + 1
-        out.append(ch)
-        i += 1
-    raise PackYAMLError("line %d: unclosed quote" % number)
+            if inner[at + 1] not in _ESCAPES:
+                raise PackYAMLError("line %d: escape \\%s is not read" % (number, inner[at + 1]))
+            parts += [inner[i:at], _ESCAPES[inner[at + 1]]]
+            i = at + 2
+        inner = "".join(parts)
+    if not end:
+        raise PackYAMLError("line %d: unclosed quote" % number)
+    return inner, end
 
 
 def _skip_ws(text: str, pos: int) -> int:
@@ -202,7 +198,7 @@ def _flow(text: str, pos: int, number: int) -> Tuple[Any, int]:
             if text[pos] in "\"'":
                 key, pos = _quoted(text, pos, number)
             else:
-                match = re.compile(r"[^,\[\]{}:]+").match(text, pos)
+                match = _FLOW_KEY.match(text, pos)
                 if not match:
                     raise PackYAMLError("line %d: expected a key in a flow mapping" % number)
                 key = _plain(match.group(0).strip(), number)
@@ -230,7 +226,7 @@ def _flow(text: str, pos: int, number: int) -> Tuple[Any, int]:
             raise PackYAMLError("line %d: expected ',' or '}' in a flow mapping" % number)
     if ch in "\"'":
         return _quoted(text, pos, number)
-    match = re.compile(r"[^,\[\]{}]+").match(text, pos)
+    match = _FLOW_VALUE.match(text, pos)
     if not match:
         raise PackYAMLError("line %d: empty value in a flow collection" % number)
     return _plain(match.group(0).strip(), number), match.end()
@@ -245,7 +241,7 @@ def _split_key(text: str, number: int) -> Tuple[Any, str]:
             raise PackYAMLError("line %d: expected ':' after a quoted key" % number)
         rest = rest[1:]
     else:
-        match = re.compile(r"^([^:]+?):(\s|$)").match(text)
+        match = _BLOCK_KEY.match(text)
         if not match:
             raise PackYAMLError("line %d: expected 'key: value', got %r" % (number, text))
         key = _plain(match.group(1).strip(), number)

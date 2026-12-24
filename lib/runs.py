@@ -24,7 +24,9 @@ A run lasts until the next command typed in the session. Its state is one folder
 
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 import re
 import shlex
 import time
@@ -32,16 +34,22 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 try:
-    from . import checks, notionread, session, starttext, viewdsl, workspace  # type: ignore
+    from . import checks, confirm, inbox, labels, notionread, pagetemplates, review, rights, session, starttext, viewdsl, workspace  # type: ignore
 except ImportError:  # loaded as a top-level module, lib/ on sys.path
     import checks  # type: ignore
+    import confirm  # type: ignore
+    import inbox  # type: ignore
     import notionread  # type: ignore
+    import labels  # type: ignore
+    import pagetemplates  # type: ignore
+    import review  # type: ignore
+    import rights  # type: ignore
     import session  # type: ignore
     import starttext  # type: ignore
     import viewdsl  # type: ignore
     import workspace  # type: ignore
 
-COMMANDS = ("build-workspace", "connect", "setup", "doctor", "add-entity-type", "module", "open")
+COMMANDS = ("build-workspace", "connect", "setup", "doctor", "add-entity-type", "module", "open", "digest")
 # A hook's additionalContext above 10,000 characters reaches Claude as a file and a preview
 # (https://code.claude.com/docs/en/hooks, "capped at 10,000 characters"); the notes keep 600 short
 # of it, an emoji counting two there (the company pack's dry run, with its icons).
@@ -57,22 +65,24 @@ USAGE = {
                        "[--container \"<container>=<page URL or id>\"]... [--dry-run]",
     "connect": "/abrain:connect [--connection <name>] [--parent <page URL or id>] [--dry-run]",
     "setup": "/abrain:setup [--connection <name>] [--entity <entity page URL or name>]... [--untie <entity page URL or name>]... "
-             "[--highest-level private|shared|internal] [--dry-run]",
+             "[--writes nothing|projects|keep|<field>] [--highest-level private|shared|internal] [--confirm <code>] [--dry-run]",
     "doctor": "/abrain:doctor [--connection <name>] [--dry-run]",
     "add-entity-type": "/abrain:add-entity-type <Name> [--connection <name>] [--parent <page>] [--apply]",
     "module": "/abrain:module <name> on|off [--connection <name>] [--parent <page>] [--dry-run]",
     "open": "/abrain:open <project name or URL> | --entities <database> [--to internal|<group name>] "
             "[--estimates <file>] [--except <id>,<id>] [--connection <name>] [--apply]",
+    "digest": "/abrain:digest [--connection <name>] [--since <days, 1 to 90>] [--edits] [--dry-run]",
 }
 
 _VALUED = {
     "build-workspace": {"pack", "connection", "parent", "perimeter", "modules", "company-group", "company", "place", "wiki", "container"},
     "connect": {"connection", "parent"},
-    "setup": {"connection", "entity", "untie", "highest-level"},
+    "setup": {"connection", "entity", "untie", "highest-level", "writes", "confirm"},
     "doctor": {"connection"},
     "add-entity-type": {"connection", "parent"},
     "module": {"connection", "parent"},
     "open": {"connection", "entities", "to", "estimates", "except"},
+    "digest": {"connection", "since"},
 }
 _POSITIONALS = {"add-entity-type": (1, 1), "module": (2, 2), "open": (0, 1)}
 # A flag given once per value, kept as a list (--entity and --untie, one entity each; --place, one database
@@ -100,6 +110,8 @@ def parse_args(command: str, text: Optional[str]) -> Tuple[dict, List[str]]:
             opts["dry_run"] = True
         elif word in ("--apply", "apply") and command in ("open", "add-entity-type"):
             opts["apply"] = True
+        elif word == "--edits" and command == "digest":
+            opts["edits"] = True
         elif word.startswith("--"):
             key, _, value = word[2:].partition("=")
             if key not in valued:
@@ -132,6 +144,8 @@ def parse_args(command: str, text: Optional[str]) -> Tuple[dict, List[str]]:
             errors.append("--highest-level is private, shared or internal")
     if command == "module" and count == 2 and opts["positionals"][1] not in ("on", "off"):
         errors.append("the second word is on or off")
+    if command == "digest" and inbox.days(opts.get("since")) is None:
+        errors.append("--since is a whole number of days, from 1 to 90")
     if command == "open" and bool(count) == bool(opts.get("entities")):
         errors.append("name a project, or --entities <database>, not both")
     return opts, errors
@@ -225,7 +239,7 @@ def on_expand(command: str, args_text: Optional[str], session_id: str, project_d
     store = Store(run_dir(session_id, env))
     store.clear()
     opts, errors = parse_args(command, args_text)
-    run = {"command": command, "args": args_text or "", "opts": opts, "errors": errors,
+    run = {"command": command, "args": args_text or "", "session_id": session_id, "opts": opts, "errors": errors,
            "apply": not errors and applies(command, args_text), "project_dir": project_dir,
            "at": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
     if errors:
@@ -241,7 +255,54 @@ def on_expand(command: str, args_text: Optional[str], session_id: str, project_d
     return text
 
 
-def on_tool(hook_input: dict, env: Optional[dict] = None) -> str:
+def _names_lost(hook_input: dict, env: Optional[dict]) -> str:
+    """A query Notion refused because it no longer finds the database, with a command or without one: its list of names goes."""
+    bindings, _errors = session.load_bindings(session.binding_folder(env))
+    connection, _tool = session.connection_of(hook_input, bindings)
+    if connection not in bindings:
+        return ""
+    gone = _reflex().lost(session.state_root(env), connection, hook_input.get("tool_input") or {}, str(hook_input.get("error") or ""))
+    return ("abrain, %s: Notion no longer finds %s for this account, so its list of names was deleted from this machine: no pointer line "
+            "names its pages. /abrain:doctor builds the list again once the access is back." % (connection, " and ".join(gone))) if gone else ""
+
+
+# A result the doctor has compared whole comes back short: what the hook read of it is in its note, and the result itself, up to
+# 100 rows or a database's whole description, would stay in the conversation for nothing. Only where a branch of
+# ``_tool_doctor`` says what it compared (``_compared``) and what it left; anything else, and any failure, leaves the result as it is.
+WHOLE_SWITCH = "ABRAIN_WHOLE_RESULTS"  # on: nothing is shortened; hooks/codex.py sets it, as Codex keeps a hook's note alone
+SHORT_FROM = 1500  # characters: under it a result stays
+SHORT = ("abrain doctor: the hook read this result whole (%s characters) and gives it back short. Its note holds the findings, with their counts. "
+         "Compared: %s. Not covered: %s. Next: the next read the notes name. The same call sent again returns the whole result.")
+
+
+def _compared(run: dict, what: str, left: str) -> None:
+    run["compared"] = (what, left)
+
+
+def shortened(run: dict, store: Store, hook_input: dict, note: str, response: Any, connection: str, env: Optional[dict]) -> Optional[str]:
+    """The short text that takes a compared result's place, or None when it stays: nothing said it was compared whole, its note was cut,
+    the model was given a file for it, the saving is small, or the same call was already answered short."""
+    compared, ident = run.get("compared"), str(hook_input.get("tool_use_id") or "")
+    size = notionread.result_characters(response)
+    if (not compared or not note or not ident or "not shown." in note or size < SHORT_FROM or notionread.stubbed(response)
+            or str((env if env is not None else os.environ).get(WHOLE_SWITCH) or "").strip().lower() in ("on", "1", "true", "yes")):
+        return None
+    call = "short-" + hashlib.sha256(json.dumps([hook_input.get("tool_name"), hook_input.get("tool_input")], sort_keys=True).encode("utf-8")).hexdigest()[:24]
+    if store.get(call):
+        return None
+    text = SHORT % ("{:,}".format(size), compared[0], compared[1])
+    if 2 * len(text) > size:
+        return None
+    store.put(call, {"at": time.strftime("%Y-%m-%dT%H:%M:%S%z")})
+    session.mark_shortened(str(hook_input.get("session_id") or ""), connection, hook_input.get("tool_input") or {}, response, size, ident, env)
+    return text
+
+
+def on_tool(hook_input: dict, env: Optional[dict] = None, short: Optional[list] = None) -> str:
+    """The note that answers a Notion call of an open command. ``short``: a list that receives the text to give in the result's
+    place, when a compared result needs no second copy in the conversation (``shortened``)."""
+    if hook_input.get("hook_event_name") == "PostToolUseFailure" and str(hook_input.get("tool_name") or "").endswith("notion-query-data-sources"):
+        return _names_lost(hook_input, env)
     session_id = str(hook_input.get("session_id") or "")
     store = Store(run_dir(session_id, env))
     run = store.get("run")
@@ -271,6 +332,9 @@ def on_tool(hook_input: dict, env: Optional[dict] = None) -> str:
                 "(a query with data.limit 25 in rows mode or page_size 25 in view mode, or a narrower filter; a fetch of one "
                 "database or page at a time)." % (run["command"], connection, tool, big["size"], problem))
     note = handler(run, store, env, connection, tool, tool_input, response, bindings) or ""
+    text = shortened(run, store, hook_input, note, response, connection, env) if short is not None and not big else None
+    if text:
+        short.append(text)
     if big and note:
         note = "(Read from the file Claude Code saved: %s.) %s" % (big["size"], note)
     return note
@@ -361,7 +425,7 @@ def _tool_connect(run, store, env, connection, tool, tool_input, response, bindi
     if tool == "notion-fetch":
         settings = notionread.parse_settings(response)
         if not settings:
-            return ""
+            return _connect_trashed(run, store, env, connection, notionread.parse_database(response))
         page_id = notionread.fetched_page_id(response)
         theirs = checks.normalize_id(str(settings.get("parent_page_id") or ""))
         if wanted and theirs != wanted:
@@ -401,7 +465,11 @@ def _tool_connect(run, store, env, connection, tool, tool_input, response, bindi
         if not registry or source != registry:
             return ""
         rows, has_more = notionread.parse_rows(response)
-        agents = workspace.agents_from_rows(rows)
+        try:  # the entities each agent is tied to are read back from its row's relations, or the next binding would lose them
+            relations = workspace.registry_relations(workspace.resolved_pack(str(held["settings"].get("pack")), held["settings"].get("modules"), _packs()))
+        except checks.PackError:  # named by the settings page's own problems
+            relations = []
+        agents = workspace.agents_from_rows(rows, relations)
         store.put("registry-" + connection, {"agents": agents, "has_more": bool(has_more)})
         text = "abrain connect, %s: %d agent row(s) read from the Agents registry." % (connection, len(agents))
         if has_more:
@@ -436,10 +504,38 @@ def _connect_finish(run, store, env, connection, bindings) -> str:
             connection, summary, "; ".join(changes) or "none", (" Problems: %s." % "; ".join(problems)) if problems else "", role_note, room)
     path = workspace.write_binding(folder, binding)
     store.put("done-" + connection, {"path": str(path)})
-    return " The binding of %s is written to %s: %s; changes: %s.%s%s%s%s" % (
+    return " The binding of %s is written to %s: %s; changes: %s.%s%s%s%s%s" % (
         connection, path, summary, "; ".join(changes) or "none",
         (" Problems the guard will act on: %s." % "; ".join(problems)) if problems else "", role_note, room,
-        _reflex_calls(env, connection, binding, " Next, "))
+        _beyond_note(binding), _reflex_calls(env, connection, binding, " Next, "))
+
+
+def _beyond_note(binding: dict) -> str:
+    """The fetches that tell whether a database the pack no longer declares is in Notion's trash."""
+    try:
+        resolved = workspace.resolved_pack(str(binding.get("pack")), binding.get("modules"), _packs())
+    except checks.PackError:
+        return ""
+    beyond = workspace.beyond_pack(binding.get("databases"), resolved)
+    return " Next, notion-fetch %s: beyond the pack; one in Notion's trash leaves the binding." % ", ".join(
+        "%s (%s)" % (workspace.dashed(i), n) for n, i in beyond.items()) if beyond else ""
+
+
+def _connect_trashed(run, store, env, connection, database) -> str:
+    """A database beyond the pack, fetched after the binding was written: in the trash, it leaves the binding."""
+    folder = session.binding_folder(env)
+    binding = session.load_bindings(folder)[0].get(connection) if store.get("done-" + connection) else None
+    if not binding or not database or not database.get("deleted"):
+        return ""
+    try:
+        resolved = workspace.resolved_pack(str(binding.get("pack")), binding.get("modules"), _packs())
+    except checks.PackError:
+        return ""
+    name = next((n for n, i in workspace.beyond_pack(binding.get("databases"), resolved).items() if i == database["database_id"]), None)
+    if name is None:
+        return ""
+    workspace.write_binding(folder, dict(binding, databases={n: e for n, e in binding["databases"].items() if n != name}))
+    return "abrain connect, %s: %s is in Notion's trash: taken out of the binding." % (connection, name)
 
 
 def _wiki_note(binding: dict) -> str:
@@ -548,6 +644,49 @@ def _perimeter_note(connection: str, binding: dict, old_bindings: Dict[str, dict
 
 
 # ---------------------------------------------------------------------------------------------
+# /abrain:digest (lib/inbox.py): typed, or loaded by the Skill tool when a scheduled task asks for it (hooks/observe.py)
+
+def _expand_digest(run: dict, store: Store, env: Optional[dict]) -> str:
+    bindings, errors = session.load_bindings(session.binding_folder(env))
+    targets = _check_targets(run, bindings, errors)
+    run["targets"] = targets
+    count = inbox.days(run["opts"].get("since")) or inbox.SINCE
+    agent = session.agent_of(run.get("project_dir"), bindings)
+    lines = ["abrain digest: what waits to be ingested.%s Each read below is answered by the hook." % (
+        " Dry run: list what waits, write nothing." if run["opts"].get("dry_run") else "")]
+    if not targets:
+        lines.append("No workspace is bound on this machine%s: /abrain:connect binds it. Nothing was read or written." % (
+            " under that name" if run["opts"].get("connection") else ""))
+    for name in targets:
+        if name in errors:
+            lines.append("%s: its binding file cannot be read (%s): /abrain:connect rewrites it. Leave this workspace." % (name, errors[name]))
+            continue
+        resolved = workspace.resolved_pack(str(bindings[name].get("pack")), bindings[name].get("modules"), _packs())
+        rights = (bindings[name].get("agents") or {}).get(agent.get("agent_id"))
+        if rights is not None and not (rights.get("enabled") and inbox.INBOX in (rights.get("may_write") or [])):
+            # Said before the first write: the guard would refuse the drop after its evidence row was made, and the next digest make a second one.
+            lines.append("%s: this repository's agent may not write the Inbox, so it could not close a drop: digest nothing here, and write no row "
+                         "from a drop. A person ticks Enabled and adds Inbox to May write on its Agents registry row, then /abrain:connect reads it." % name)
+            continue
+        lines += inbox.reads(name, _present(bindings[name], resolved), resolved, count, bool(run["opts"].get("edits")))
+    return _cap(lines)
+
+
+def _tool_digest(run, store, env, connection, tool, tool_input, response, bindings) -> str:
+    ds = checks.normalize_id(str((((bindings.get(connection) or {}).get("databases") or {}).get(inbox.INBOX) or {}).get("data_source_id") or ""))
+    if connection not in (run.get("targets") or []) or not ds:
+        return ""
+    if tool == "notion-query-data-sources" and session._query_source(tool_input)[0] == ds:
+        rows, has_more = notionread.parse_rows(response)
+        return _cap(inbox.drops_note(connection, rows, has_more, bool(run["opts"].get("dry_run"))).split("\n"))
+    if tool == "notion-fetch":
+        row = notionread.fetched_row(response)
+        if row and checks.normalize_id(str(row.get("data_source_id") or "")) == ds:
+            return inbox.drop_note(connection, checks._normalize_properties(row.get("properties"), "Title"))
+    return ""
+
+
+# ---------------------------------------------------------------------------------------------
 # /abrain:doctor
 
 def _present(binding: dict, resolved: dict) -> dict:
@@ -604,10 +743,13 @@ def _expand_doctor(run: dict, store: Store, env: Optional[dict]) -> str:
                 reads.append("notion-fetch collection://%s (%s: its schema; no database id in the binding, so its views are not compared)" % (ds, db_name))
             else:
                 reads.append("%s: no id in the binding" % db_name)
+        for db_name, db_id in workspace.beyond_pack(binding.get("databases"), resolved).items():
+            reads.append("notion-fetch %s (%s, beyond the pack: whether it is in the trash)" % (workspace.dashed(db_id), db_name))
         for target in _check_icon_pages(binding, resolved):
             reads.append("notion-fetch %s (%s: its icon)" % (target["id"], target["label"]))
         records = [n for n in workspace.build_order(resolved) if resolved["databases"][n]["kind"] == "record"]
-        rows = ["%s (collection://%s)" % (n, ((binding.get("databases") or {}).get(n) or {}).get("data_source_id")) for n in records]
+        rows = ["%s (collection://%s%s)" % (n, ((binding.get("databases") or {}).get(n) or {}).get("data_source_id"),
+                                            ", sorted by Date, newest first" if n == review.TIMELINE else "") for n in records]
         lines.append("Reads through %s, each answered by the hook: %s. Then the rows of each record database, with notion-query-data-sources "
                      "and data {mode rows, data_source_url, limit 100}: %s." % (name, "; ".join(reads), "; ".join(rows)))
         if not run["opts"].get("dry_run"):
@@ -653,7 +795,11 @@ def _doctor_repository(run: dict, bindings: Dict[str, dict], env: Optional[dict]
         elif not row.get("enabled"):
             line += "its registry row in %s is not Enabled: the guard refuses its writes (a person ticks Enabled on the row in Notion)." % connection
         else:
-            line += "registered in %s (row %s), Enabled." % (connection, workspace.dashed(row.get("page_id")) or "?")
+            held = rights.of(bindings, connection, agent)
+            line += "registered in %s (row %s), Enabled; it writes alone: %s." % (
+                connection, workspace.dashed(row.get("page_id")) or "?",
+                "what its May write allows (nobody chose its rights)" if held is None else held.get("stale") or rights.scope(
+                    held, workspace.resolved_pack(str((bindings.get(connection) or {}).get("pack")), (bindings.get(connection) or {}).get("modules"), _packs())))
         lines.append(line)
     elif agent.get("mismatch"):
         lines.append("- The abrain lines name %s, another repository's id%s, so its writes are an unregistered agent's: private only, until "
@@ -748,24 +894,45 @@ def _tool_doctor(run, store, env, connection, tool, tool_input, response, bindin
             problems.append("the binding names the Notion user %s, the connection signs in as %s" % (binding.get("bound_user_id"), me["user_id"]))
         if binding.get("workspace_id") and checks.normalize_id(str(binding["workspace_id"])) != me.get("workspace_id"):
             problems.append("the binding is for workspace %s, the connection reaches %s" % (binding["workspace_id"], me.get("workspace_id")))
-        return "abrain doctor, %s: %s." % (connection, "; ".join(problems) if problems else "the connection reaches the bound workspace as the bound user")
+        told = "abrain doctor, %s: %s." % (connection, "; ".join(problems) if problems else "the connection reaches the bound workspace as the bound user")
+        return told + "\n" + review.reads(connection, binding, resolved)  # here, not in the first note: that one is near its limit
     if tool == "notion-fetch":
         settings = notionread.parse_settings(response)
         if settings:
-            return "\n".join(p for p in (_check_settings(connection, binding, settings), _check_version(connection, resolved, settings),
+            return "\n".join(p for p in (_check_settings(connection, binding, settings, resolved), _check_version(connection, resolved, settings),
                                           _check_containers(connection, resolved, settings),
                                           _check_page_icon(connection, binding, resolved, response, settings)) if p)
         database = notionread.parse_database(response)
         schema = notionread.parse_schema(response)
         parts = []
+        gone = next((n for n, i in workspace.beyond_pack(binding.get("databases"), resolved).items()
+                     if database and database.get("deleted") and i == database["database_id"]), None)
+        if gone:
+            return "abrain doctor, %s: %s is in Notion's trash and still listed: the admin's /abrain:build-workspace, then /abrain:connect, take it off." % (connection, gone)
         if database:
             parts.append(_check_views(connection, binding, database))
             parts.append(_check_database_icon(connection, binding, resolved, database))
             parts.append(_check_database_container(connection, binding, resolved, database))
+            name, kind = checks._target_in_binding(binding, database["database_id"])
+            lacking = pagetemplates.missing_line(resolved, name if kind == "database" else None, database)
+            parts.append("abrain doctor, %s, %s: %s" % (connection, name, lacking) if lacking else "")
+            unsaid = labels.missing_line(resolved, name if kind == "database" else None, database)
+            parts.append("abrain doctor, %s, %s: %s" % (connection, name, unsaid) if unsaid else "")
         elif not schema:
-            return _check_page_icon(connection, binding, resolved, response) or _check_row_icon(store, connection, binding, resolved, response)
+            found = (_check_page_icon(connection, binding, resolved, response) or _check_row_icon(store, connection, binding, resolved, response),
+                     review.fetched(store, connection, response))
+            if notionread.fetched_page_id(response) in (store.get("sample-" + connection) or []) and found[0]:  # a row named for its icon alone
+                _compared(run, "whether this row has an icon", "its properties and its text")
+            return "\n".join(p for p in found if p)
         if schema:
             parts.append(_check_schema(connection, binding, resolved, schema))
+            name, kind = checks._target_in_binding(binding, schema.get("data_source_id") or "")
+            if kind == "database" and name in resolved["databases"]:
+                parts.append(review.schema_line(connection, name, resolved["databases"][name], schema))
+                if resolved["databases"][name]["active"]:
+                    _compared(run, "its properties with the pack's%s" % (
+                        ", its list of views with the binding's, its icon, place, page templates and description" if database else ""),
+                              "its views' own settings, and whatever else it holds" if database else "its views, and whatever else it holds")
         elif database:
             name, kind = checks._target_in_binding(binding, database["database_id"])
             ds = ((binding.get("databases") or {}).get(name) or {}).get("data_source_id") if kind == "database" else None
@@ -775,24 +942,39 @@ def _tool_doctor(run, store, env, connection, tool, tool_input, response, bindin
     if tool == "notion-query-data-sources":
         source, _db = session._query_source(tool_input)
         name, kind = checks._target_in_binding(binding, source) if source else (None, None)
+        node = (session._query_data(tool_input or {}).get("filter") or {})
+        conditions = [str(f.get("property")) for f in node.get("filters") or [] if isinstance(f, dict)] if isinstance(node, dict) else []
+        if name and conditions and (kind == "wiki" or name in resolved["databases"]):  # what waits for a person: never a row audit
+            rows, has_more = notionread.parse_rows(response)
+            told = review.answer(store, connection, resolved, name, kind, rows, has_more, conditions,
+                                 _reflex().table_pages(session.state_root(env), connection))
+            if told is not None:
+                return told
         if kind != "database" or name not in resolved["databases"]:
             return ""
         if resolved["databases"][name]["kind"] == "entity" and _reflex().query_window(tool_input)[2] == "sql":
             # The alias table's query (SQL mode, three columns): never a row audit. A dry run refreshes nothing.
             return "" if run["opts"].get("dry_run") else _reflex_page("doctor", env, connection, bindings[connection], source, tool_input, response)
         rows, has_more = notionread.parse_rows(response)
+        if name == review.TIMELINE:
+            review.keep_dates(store, connection, resolved, rows)
         found = workspace.audit_rows(resolved, name, rows, binding)
         lines = ["abrain doctor, %s, %s: %d row(s) read%s." % (connection, name, len(rows), ", the first ones only" if has_more else "")]
         if rows:
+            store.put("sample-" + connection, sorted(set(store.get("sample-" + connection) or []) | {p for p, _props in rows[:3]}))
             lines.append("Their icons: no query returns a row's icon (rows, view and SQL modes, as recorded on 03-12-2026), so doctor counts "
                          "them on a sample: notion-fetch %s." % ", ".join(workspace.dashed(p) or p for p, _props in rows[:3]))
-        labels = {"required": "missing a required field", "sensitive_open": "Sensitive and open to a group",
-                  "catch_all": "filed under the catch-all (a pattern there is the sign the pack needs a type)"}
-        for key in ("required", "sensitive_open", "catch_all"):
+        words = {"required": "missing a required field", "sensitive_open": "Sensitive and open to a group",
+                  "catch_all": "filed under the catch-all (a pattern there is the sign the pack needs a type)",
+                  "no_original": "with no Original link (a query shows no page text: an « Original: » line there answers for it)"}
+        for key in ("required", "sensitive_open", "catch_all", "no_original"):
             if found[key]:
-                lines.append("- %d %s: %s." % (len(found[key]), labels[key], "; ".join(found[key][:25])))
+                lines.append("- %d %s: %s." % (len(found[key]), words[key], "; ".join(found[key][:25])))
         if len(lines) == 1:
             lines[0] += " No row misses a required field or is Sensitive and open to a group."
+        if rows and all(len(found[key]) <= 25 for key in words):  # each row found is named in the note, not the first ones alone
+            _compared(run, "each of the %d rows for its required fields, a Sensitive one open to a group, the catch-all, a source with no original" % len(rows),
+                      "what else the rows say%s" % ("; and the rows after these: has_more is true, only the first ones were read" if has_more else ""))
         return _cap(lines)
     return ""
 
@@ -926,9 +1108,12 @@ def _check_version(connection: str, resolved: dict, settings: dict) -> str:
                 connection, settings.get("pack"), settings["pack_version"], resolved.get("version")))
 
 
-def _check_settings(connection: str, binding: dict, settings: dict) -> str:
+def _check_settings(connection: str, binding: dict, settings: dict, resolved: dict) -> str:
     stale = []
-    live = settings.get("databases") or {}
+    live = dict(settings.get("databases") or {})
+    # Beyond the pack and not in the binding: connect took it out, being in the trash; the admin's build takes it off the page.
+    off = [n for n in workspace.beyond_pack(live, resolved) if n not in (binding.get("databases") or {})]
+    live = {n: e for n, e in live.items() if n not in off}
     bound = binding.get("databases") or {}
     for name in sorted(set(live) | set(bound)):
         a = checks.normalize_id(str((live.get(name) or {}).get("data_source_id") or ""))
@@ -946,9 +1131,11 @@ def _check_settings(connection: str, binding: dict, settings: dict) -> str:
         others.append("the bootstrap page")
     if sorted(settings.get("modules") or []) != sorted(binding.get("modules") or []):
         others.append("modules")
+    tail = (" The settings page still lists %s, beyond the pack and not in the binding: the admin's /abrain:build-workspace takes it off when "
+            "it is in Notion's trash." % ", ".join(off)) if off else ""
     if not stale and not others:
-        return "abrain doctor, %s: the binding matches the settings page." % connection
-    text = "abrain doctor, %s: the binding is stale, /abrain:connect rebuilds it." % connection
+        return "abrain doctor, %s: the binding matches the settings page.%s" % (connection, tail)
+    text = "abrain doctor, %s: the binding is stale, /abrain:connect rebuilds it.%s" % (connection, tail)
     if stale:
         text += " Pack databases whose id differs from the binding: %s; until then the guard reads their rows as plain pages." % "; ".join(stale)
     if others:
@@ -1057,10 +1244,9 @@ def _table_title(env: Optional[dict], connection: Optional[str], url: str) -> Op
 
 
 def _expand_setup(run: dict, store: Store, env: Optional[dict]) -> str:
-    """The first note of /abrain:setup. The settings keys are written at once (they hold in
-    every repository); the lines wait for each entity named (--entity adds), the registry query when the repository
-    holds no block yet (a row may already hold this agent's entities), and are then written with what is kept, added and
-    untied (--untie); the registry row's properties come with the query's note, to create or to update."""
+    """The first note of /abrain:setup, which writes nothing: what is known of the repository, and the registry query. Then the
+    questions (what the agent works on, what it writes alone), the fetch of each entity named, and a summary; on the person's yes
+    to it, and not before, the registry row, then the lines and the settings (``_setup_progress``)."""
     opts = run["opts"]
     project_dir = run.get("project_dir")
     root, git_dir = (session._git_dir(Path(project_dir)) if project_dir and Path(project_dir).exists() else (None, None))
@@ -1113,8 +1299,11 @@ def _expand_setup(run: dict, store: Store, env: Optional[dict]) -> str:
     named = [str(n).strip() for n in opts.get("entity") or [] if str(n).strip()]
     held = [n for n in named if any(_same_entity(n, e) for e in kept)]
     added = [n for n in named if n not in held]
-    run.update(entities_kept=kept, entities_named=added, untied=[e.get("title") or e["url"] for e in untied],
-               await_registry=bool(agent_id) and run["no_block"] and bool(_registry_ds(binding)))
+    run.update(entities_kept=kept, entities_named=added, untied=[e.get("title") or e["url"] for e in untied])
+    if agent_id and not _registry_ds(binding):
+        run["errors"] = ["no registry"]
+        return ("abrain setup: the binding of %s names no Agents registry, where an agent is recorded: /abrain:connect first, then /abrain:setup "
+                "again. Nothing was written." % connection)
     lines = ["abrain setup: repository %s, origin %s, %s; workspace %s (the %s pack)." % (
         root, session.normalize_origin(origin) or "none",
         "agent id %s" % agent_id if agent_id else "no agent id: no origin address, so no agent and no registry row; what is written from it "
@@ -1127,18 +1316,14 @@ def _expand_setup(run: dict, store: Store, env: Optional[dict]) -> str:
                      "registry query confirms it." % agent_id)
     lines.append("Entities: kept: %s; added: %s; untied: %s." % (
         "; ".join(e.get("title") or e["url"] for e in kept) or "none", "; ".join(added) or "none", "; ".join(run["untied"]) or "none"))
-    lines.append(_setup_settings(run))
     if added:
         # The entities this agent is tied to, any entity type, each found in its database by name or address; an
         # entity of the other workspace is fetched through that workspace's connection.
-        lines.append("The entity links wait for the fetch of each entity named (%s), a row of one of the entity databases of %s (%s), or of the "
-                     "other workspace's through its own connection." % ("; ".join(added), connection, ", ".join(_entity_databases(binding, resolved))))
-    store.put("run", run)
-    progress = _setup_progress(run, store, env, bindings, quiet=True)
-    if progress:
-        lines.append(progress)
-    lines.append("%s" % ("Dry run: nothing is written to Notion or to the repository." if not run["apply"] else
-                         "Once the row is written, the hook adds this agent to the binding of %s." % connection if agent_id else ""))
+        lines.append("Each entity named waits for its fetch (%s): a row of one of the entity databases of %s (%s), or of the other "
+                     "workspace's through its own connection." % ("; ".join(added), connection, ", ".join(_entity_databases(binding, resolved))))
+    lines.append(_setup_progress(run, store, env, bindings))
+    if not run["apply"]:
+        lines.append("Dry run: nothing is written to Notion or to the repository.")
     return "\n".join(l for l in lines if l)
 
 
@@ -1184,98 +1369,279 @@ def _final_entities(run: dict, store: Store) -> Tuple[List[dict], List[str]]:
     return entities, waiting
 
 
-def _setup_progress(run: dict, store: Store, env: Optional[dict], bindings: Dict[str, dict], quiet: bool = False) -> str:
-    """What the run does next, or has just done: wait for a fetch or the registry query; write the lines once both are known; give
-    the registry row's properties once the query said whether a row exists. ``quiet``: the first note, which already names
-    the entities whose fetch it waits for."""
-    entities, waiting = _final_entities(run, store)
-    if quiet and waiting:
-        return ""
-    registry = store.get("registry")
+# What setup asks, before the summary. The texts are the hook's own, so that the answers are told by them.
+WORKS = "What does this repository's agent work on? Pick the pages of its clients and projects, or type their names."
+WORKS_ELSE = "What else does this repository's agent work on? Now: %s. Pick pages, or type their names."
+NONE_YET, NOTHING_ELSE = "Nothing for now", "Nothing else"
+WRITES = "What may this agent write alone, without asking you each time?"
+FIELD = "Which field may this agent write alone?"
+CHOICES = (  # (label, choice, what it says under the label)
+    ("The memory of its projects (Recommended)", "projects", "What is recorded about the pages it works on. The rest is put to you first."),
+    ("Nothing", "nothing", "Each write is put to you first. Work goes on meanwhile."),
+    ("A whole field", "field", "Every page of a field, such as sales. You pick it next."),
+    ("As it is today", "keep", "Nothing changes in what it writes alone."),
+)
+
+
+def _dialog(asked: List[dict]) -> str:
+    return ("Ask the person with AskUserQuestion, in one call, each question and option label word for word (say first in their language what they "
+            "mean, when it is not English): %s\nWith no AskUserQuestion here, ask them in the chat: the person types /abrain:setup again with --entity <page> for "
+            "each page and --writes nothing, projects, keep or \"field <name>\"." % json.dumps(asked, ensure_ascii=False))
+
+
+def _setup_questions(run: dict, store: Store, resolved: dict, row: Optional[dict]) -> List[dict]:
+    """The questions still to ask, as AskUserQuestion takes them. A flag that answers one skips it; a dry run asks none."""
+    opts, said = run["opts"], store.get("answers") or {}
+    disabled = _row_disabled(store)
+    if not run["apply"]:
+        return []
+    asked = []
+    if "works" not in said and not any(opts.get(k) for k in ("entity", "untie", "writes", "confirm")):
+        now = [e.get("title") or e["url"] for e in (run.get("entities_kept") or []) + (run.get("entities_row") or [])]
+        asked.append({"question": WORKS_ELSE % ", ".join(now) if now else WORKS, "header": "Works on", "multiSelect": True, "options": [
+            {"label": "<up to three exact page titles, found with notion-search from what this repository is about>", "description": "<Project, client, …>"},
+            {"label": NOTHING_ELSE if now else NONE_YET, "description": "You can add pages later: /abrain:setup --entity <name>."}]})
+    if run.get("agent_id") and not disabled and rights.built(run["binding"], resolved) and "writes" not in said and not opts.get("writes"):
+        asked.append({"question": WRITES, "header": "Writes alone", "multiSelect": False, "options": [
+            {"label": label, "description": says} for label, choice, says in CHOICES if row or choice != "keep"]})
+    if asked:
+        store.put("asked", {"works": next((q["question"] for q in asked if q["header"] == "Works on"), None),
+                            "writes": WRITES if asked[-1]["header"] == "Writes alone" else None})
+        return asked
+    if _choice(run, store, row) == "field" and len(resolved["fields"]) > 1 and not said.get("field") and not _field_named(opts.get("writes"), resolved):
+        store.put("asked", {"field": FIELD})
+        return [{"question": FIELD, "header": "Field", "multiSelect": False,
+                 "options": [{"label": n, "description": f["says"]} for n, f in list(resolved["fields"].items())[:4]]}]
+    return []
+
+
+def _row_disabled(store: Store) -> bool:
+    return checks._checkbox(((store.get("registry") or {}).get("raw") or {}).get("Enabled")) is False
+
+
+def _field_named(given: Any, resolved: dict) -> Optional[str]:
+    """The field ``--writes`` names: « Sales », or « field Projects » for the one that has the name of another choice."""
+    name = re.sub(r"^field[:\s]\s*", "", _fold(given or ""))
+    return next((n for n in resolved["fields"] if _fold(n) == name and _fold(given) not in ("nothing", "projects", "keep")), None)
+
+
+def _choice(run: dict, store: Store, row: Optional[dict]) -> str:
+    """nothing, projects, field or keep: the flag, else the answer; without either, a registered agent keeps what it has."""
+    given = str(run["opts"].get("writes") or (store.get("answers") or {}).get("writes") or "").strip()
+    if not run.get("agent_id") or _row_disabled(store) or not rights.built(run["binding"], run["resolved"]):
+        return "keep"
+    if _fold(given) in ("nothing", "projects", "keep", "field"):
+        return _fold(given)
+    return "field" if given else ("keep" if row else "projects")
+
+
+def _setup_rights(run: dict, store: Store, resolved: dict, row: Optional[dict], entities: List[dict]) -> Tuple[Optional[dict], bool]:
+    """(the rights the row will hold, None when nobody chose any; whether this run changes them). The pages are those of this
+    workspace the agent works on; the row's relations are written beside them and give nothing."""
+    present, choice = (row or {}).get("rights"), _choice(run, store, row)
+    if choice == "keep":
+        return present, False
+    pages = {checks.normalize_id(e["url"]): e.get("title") or "" for e in entities if (e.get("side") or run["pack"]) == run["pack"]}
+    if choice == "projects" and not pages or choice == "nothing":
+        held: Dict[str, Any] = {"alone": "nothing", "pages": {}, "fields": []}
+    else:
+        said = (store.get("answers") or {}).get("field")
+        fields = [n for n in resolved["fields"] if said and _fold(n) == _fold(said) or n == _field_named(run["opts"].get("writes"), resolved)][:1]
+        fields = fields or list(resolved["fields"])[:1]
+        held = {"alone": choice, "pages": pages, "fields": fields if choice == "field" else []}
+    if present and rights.properties(dict(held, chosen="")) == rights.properties(dict(present, chosen="")):
+        return present, False
+    return dict(held, chosen=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())), True
+
+
+def _setup_summary(run: dict, store: Store, resolved: dict, row: Optional[dict], entities: List[dict], held: Optional[dict], changed: bool) -> str:
+    """What the person says yes to, in plain words: what the agent works on, what it writes alone, what is asked, what it reads."""
+    named = ["%s (%s)" % (e.get("title") or e["url"], e["database"]) for e in entities]
+    others = [e.get("title") or e["url"] for e in entities if (e.get("side") or run["pack"]) != run["pack"]]
+    files = "%s, its lines; .claude/settings.json, Claude Code's automatic memory off%s" % (
+        workspace.shown(Path(run["root"]), workspace.instruction_file(Path(run["root"]))), " and abrain on" if run.get("plugin_key") else "")
+    if not run.get("agent_id"):
+        return ("This repository has no origin address, so it is no agent: what is written from it stays yours. Its lines will point to: %s. "
+                "On your yes, two files of the repository change: %s." % (", ".join(named) or "no page", files))
+    says = ["%s « %s » in the workspace %s." % ("This changes the agent" if row else "This repository becomes the agent", run.get("agent_name") or run["agent_id"], run["connection"]),
+            "It works on: %s." % ", ".join(named) if named else "It works on no page yet."]
+    if others:
+        says.append("%s: of the other workspace, a link only, with no right to write there." % ", ".join(others))
+    own = "their pages, timeline, decisions, facts, tasks and wiki pages"
+    if _row_disabled(store):
+        says.append("It stays disabled: it writes nothing until a person ticks Enabled on its row in Notion.")
+    elif held is None:
+        says.append("What it writes alone stays as it is today: every database its row allows (May write), whatever the project.")
+    elif held["alone"] == "nothing":
+        says.append("It writes nothing alone%s: each write is put to you first." % (", since it works on no page yet" if _choice(run, store, row) == "projects" else ""))
+    else:
+        fields = [resolved["fields"][f]["says"] for f in held["fields"] if f in resolved["fields"]]
+        pages = [title or "a page" for title in held["pages"].values()]
+        what = (["%s, with what is recorded about them" % " and ".join(fields)] if fields else []) + (["the memory of %s (%s)" % (", ".join(pages), own)] if pages else [])
+        says.append("It writes alone: %s, and new people it meets." % "; ".join(what))
+        says.append("Everything else is put to you first: another project, a contact that already exists, a new project, a decision for the whole company.")
+        limit = [n for n in workspace.build_order(resolved) if resolved["databases"][n]["kind"] in ("record", "entity") and n not in (row or {}).get("may_write", [n])]
+        if limit:
+            says.append("Its row still refuses it %s (May write)." % ", ".join(limit))
+    level = run["opts"].get("highest-level") or ("internal" if not row else None)
+    if level and resolved["levels"].get("access_property"):
+        says.append("What it writes can be read at most by %s." % {"private": "you alone", "shared": "the people of a project"}.get(level, "everyone in the company"))
+    says.append("It can still read everything your Notion account can read.")
+    says.append("Only a person changes this, by typing /abrain:setup here.")
+    says.append("On your yes: %stwo files of this repository, %s." % ("" if _row_disabled(store) else "its row in the Agents registry; ", files))
+    return " ".join(says)
+
+
+def _setup_progress(run: dict, store: Store, env: Optional[dict], bindings: Dict[str, dict]) -> str:
+    """The next step of the run, which writes nothing before the person's yes: the registry query, the questions, the entities'
+    fetches, the summary. Then ``_setup_apply``."""
     binding = bindings.get(run["connection"]) or {}
+    resolved = workspace.resolved_pack(str(binding.get("pack")), binding.get("modules"), _packs())
+    run = dict(run, binding=binding, resolved=resolved)  # for the helpers, never stored
+    registry = store.get("registry")
+    if run.get("agent_id") and registry is None:
+        return ("Next: notion-query-data-sources in rows mode on the Agents registry data source collection://%s, filtered on Agent id equal to %s: "
+                "whether this agent has a row, and what it holds." % (_registry_ds(binding), run["agent_id"]))
+    row = (registry or {}).get("row")
+    if run.get("agent_id") and not rights.built(binding, resolved) and (not row or run["opts"].get("writes") not in (None, "keep")):
+        stored = store.get("run") or {}
+        store.put("run", dict(stored, errors=["not built"]))
+        return ("abrain setup: this workspace was built with the pack %s, whose Agents registry has no place for what an agent writes alone: its admin "
+                "types /abrain:build-workspace, everyone /abrain:connect, then /abrain:setup again. Nothing was written." % binding.get("pack_version"))
+    given = run["opts"].get("writes") if run.get("agent_id") else None
+    if given and _fold(given) not in ["nothing", "projects"] + (["keep"] if row else []) and not _field_named(given, resolved):
+        store.put("run", dict(store.get("run") or {}, errors=["writes"]))
+        return "abrain setup: --writes is nothing, projects, %sor a field: %s. Nothing was written." % ("keep, " if row else "", ", ".join(resolved["fields"]))
+    asked = _setup_questions(run, store, resolved, row)
+    if asked:
+        return _dialog(asked)
+    entities, waiting = _final_entities(run, store)
     if waiting:
         names = [w for w in waiting if w in (run.get("entities_named") or [])]
         ids = [w for w in waiting if w not in names]
-        parts = []
-        if names:
-            parts.append("the entity links still wait for: %s" % "; ".join(names))
-        if ids:
-            parts.append("the registry row's entities absent from the alias table wait for their titles: notion-fetch %s" % ", ".join(ids))
-        return "abrain setup: %s." % "; ".join(parts)
-    if run.get("await_registry") and registry is None:
-        return ("The lines wait for the Agents registry query: notion-query-data-sources in rows mode on collection://%s, filtered on Agent id "
-                "equal to %s. A row there may already hold this agent's entities (a second person's clone, a block deleted by hand), which the "
-                "lines then take." % (_registry_ds(binding), run["agent_id"]))
-    notes = []
-    if not store.get("written"):
-        notes.append(_setup_lines(run, entities, env))
-        store.put("written", True)
-    if not run.get("agent_id"):
-        return " ".join(notes)
-    if not _registry_ds(binding):
-        return " ".join(notes + ["The binding names no Agents registry, so this agent has no registry row yet: /abrain:connect first, then "
-                                 "/abrain:setup again."])
-    if registry is None:
-        notes.append("Next: notion-query-data-sources in rows mode on the Agents registry data source collection://%s, filtered on Agent id equal "
-                     "to %s; its note gives the row's properties, to create the row or to update it." % (_registry_ds(binding), run["agent_id"]))
-        return " ".join(notes)
-    notes += _registry_note(run, store, bindings, entities, env)
-    return "\n".join(n for n in notes if n)
+        return "abrain setup: %s." % "; ".join(
+            (["still to read, each found by notion-search in the entity databases then fetched with notion-fetch: %s" % "; ".join(names)] if names else [])
+            + (["the registry row's entities absent from the alias table wait for their titles: notion-fetch %s" % ", ".join(ids)] if ids else []))
+    held, changed = _setup_rights(run, store, resolved, row, entities)
+    summary = _setup_summary(run, store, resolved, row, entities, held, changed)
+    if not run["apply"]:
+        return "\n".join(["The person would be asked to confirm: %s" % summary, _setup_settings(run), _setup_lines(run, entities, env, (held or {}).get("chosen"))])
+    code = hashlib.sha256(json.dumps([run["root"], run["connection"], summary], ensure_ascii=False).encode("utf-8")).hexdigest()[:10]
+    store.put("plan", {"rights": held, "changed": changed, "code": code})
+    if run["opts"].get("confirm") == code:
+        return _setup_apply(run, store, env, bindings)
+    question = confirm.ask(str(run["session_id"]), code, summary, env)
+    store.put("asked", {"confirm": question})
+    return ("%sNothing is written yet. Ask the person with AskUserQuestion: this question word for word (say first in their language what it means, when "
+            "it is not English), header \"Set up\", with the options \"%s\" and \"%s\":\n%s\nWith no AskUserQuestion here (Codex, a run with no one there), "
+            "show them this text: the person types the same /abrain:setup line again with --confirm %s." % (
+                "The code given with --confirm is another summary's. " if run["opts"].get("confirm") else "", confirm.YES, confirm.NO, question, code))
 
 
-def _registry_note(run: dict, store: Store, bindings: Dict[str, dict], entities: List[dict], env: Optional[dict] = None) -> List[str]:
-    """The Agents registry row of this agent, with the entities of this workspace it is tied to: the create's properties
-    when the query found no row, the update's when it found one (only what setup owns, Person and Workspaces merged; never
-    Enabled, May write, Highest level unless flagged, nor Access); nothing for a disabled row, which is never ticked again."""
+def on_answer(session_id: str, response: Any, env: Optional[dict] = None) -> str:
+    """The person's answers to setup's questions, read from AskUserQuestion's own result; "" when they are to something else."""
+    store = Store(run_dir(session_id, env))
+    run, asked = store.get("run"), store.get("asked")
+    answers = response.get("answers") if isinstance(response, dict) else None
+    if not run or run.get("command") != "setup" or run.get("errors") or not asked or not isinstance(answers, dict) or response.get("afkTimeoutMs"):
+        return ""
+    notes = response.get("annotations") if isinstance(response.get("annotations"), dict) else {}
+    found = {confirm._same(q): str(a or "").strip() for q, a in answers.items() if not (notes.get(q) or {}).get("unanswered")}
+    found = {key: found[confirm._same(text)] for key, text in asked.items() if text and found.get(confirm._same(text))}
+    if not found:
+        return ""
+    bindings, _errors = session.load_bindings(session.binding_folder(env))
+    if "confirm" in found:
+        plan = store.get("plan") or {}
+        if confirm.given(session_id, plan.get("code") or "", env):
+            return _setup_apply(run, store, env, bindings)
+        return ("abrain setup: not confirmed: nothing was written, in Notion or in the repository. What the person wants changed is a new "
+                "/abrain:setup line, which they type.")
+    said = dict(store.get("answers") or {})
+    if "works" in found:
+        said["works"] = found["works"]
+        names = [n.strip() for n in found["works"].split(",") if n.strip() and _fold(n) not in (_fold(NONE_YET), _fold(NOTHING_ELSE))]
+        kept = run.get("entities_kept") or []
+        run["entities_named"] = (run.get("entities_named") or []) + [n for n in names if not any(_same_entity(n, e) for e in kept)]
+        store.put("run", run)
+    if "writes" in found:
+        choice = next((c for label, c, _says in CHOICES if _fold(label) == _fold(found["writes"]) and (c != "keep" or (store.get("registry") or {}).get("row"))), None)
+        if choice is None:
+            return ("abrain setup: « %s » is none of the answers to « %s », so nothing is chosen. Ask that question again." % (found["writes"], WRITES))
+        said["writes"] = choice
+    if "field" in found:
+        said["field"] = found["field"]
+        binding = bindings.get(run["connection"]) or {}
+        fields = workspace.resolved_pack(str(binding.get("pack")), binding.get("modules"), _packs())["fields"]
+        if _fold(said["field"]) not in [_fold(n) for n in fields]:
+            return "abrain setup: « %s » is no field of this workspace (%s). Ask « %s » again." % (said["field"], ", ".join(fields), FIELD)
+    store.put("answers", said)
+    return _setup_progress(run, store, env, bindings)
+
+
+def _setup_apply(run: dict, store: Store, env: Optional[dict], bindings: Dict[str, dict]) -> str:
+    """After the yes: the registry row first, by the one call the guard then lets through; the lines and the settings once it is
+    written, so that no repository is stamped with rights its row does not hold. A disabled agent, or a repository that is none,
+    has no row to write: its files are written now."""
+    entities, _waiting = _final_entities(run, store)
+    plan = store.get("plan") or {}
+    store.put("asked", None)
+    if run.get("agent_id") and not _row_disabled(store):
+        return "\n".join(["abrain setup: confirmed."] + _registry_note(run, store, bindings, entities, plan, env))
+    notes = [_setup_files(run, store, env)]
+    if run.get("agent_id"):
+        row = (store.get("registry") or {}).get("row")
+        _bind_agent(run, run["connection"], row, env)
+        notes.append("agent %s is not Enabled in the Agents registry of %s (row %s): setup does not tick it again, and the guard refuses its writes. A "
+                     "person ticks Enabled on the row in Notion to bring it back (the registry's Disabled view lists it). This machine's binding "
+                     "knows it disabled." % (run["agent_id"], run["connection"], row.get("page_id")))
+    return "\n".join(notes)
+
+
+def _setup_files(run: dict, store: Store, env: Optional[dict]) -> str:
+    """The settings and the lines, written once."""
+    if store.get("written"):
+        return ""
+    entities, _waiting = _final_entities(run, store)
+    store.put("written", True)
+    chosen = ((store.get("plan") or {}).get("rights") or {}).get("chosen")
+    return "\n".join([_setup_lines(run, entities, env, chosen), _setup_settings(run)])
+
+
+def _registry_note(run: dict, store: Store, bindings: Dict[str, dict], entities: List[dict], plan: dict, env: Optional[dict] = None) -> List[str]:
+    """The Agents registry row of this agent, once confirmed: the create's properties when the query found no row, the update's
+    when it found one (what setup owns, Person and Workspaces merged; never Enabled, May write nor Access; Highest level when the
+    flag names it), with its rights when this run chose them. The guard lets this very call through, and no other."""
     connection = run["connection"]
     binding = bindings[connection]
-    packs = _packs()
-    resolved = workspace.resolved_pack(str(binding.get("pack")), binding.get("modules"), packs)
+    resolved = workspace.resolved_pack(str(binding.get("pack")), binding.get("modules"), _packs())
     registry = store.get("registry") or {}
     row = registry.get("row")
-    registry_ds = _registry_ds(binding)
-    if not registry_ds:
-        return ["The binding names no Agents registry: /abrain:connect first."]
-    others = [e for e in entities if e.get("side") and e["side"] != run["pack"]]
-    lines = []
-    if others:
-        lines.append("The registry row of %s records only its own entities (a Notion relation stays within its workspace): %s "
-                     "stay in the lines alone." % (connection, "; ".join(e.get("title") or e["url"] for e in others)))
-    if row and checks._checkbox((registry.get("raw") or {}).get("Enabled")) is False:
-        _bind_agent(run, connection, row, env)
-        lines.append("abrain setup: agent %s is not Enabled in the Agents registry of %s (row %s): setup does not tick it again, and the guard "
-                     "refuses its writes, this row's update included; the lines and the settings are written. A person ticks Enabled on the row "
-                     "in Notion to bring it back (the registry's Disabled view lists it). This machine's binding now knows it disabled." % (
-                         run["agent_id"], connection, row.get("page_id")))
-        return lines
     relations = not run.get("no_block") or bool(run.get("entities_named")) or not row
-    highest = run["opts"].get("highest-level")
-    if highest and row and run["agent_id"] in (binding.get("agents") or {}):
-        # The guard refuses an agent its own change of the scope a person sets (checks._own_registry_update): the update leaves it.
-        lines.append("Highest level is the scope a person sets: this machine's guard refuses agent %s its own change of it, so the update "
-                     "leaves it as it is (%s); a person changes Highest level on the row in Notion." % (run["agent_id"], row.get("highest_level") or "unset"))
-        highest = None
     props = workspace.registry_row(name=run.get("agent_name") or "", agent_id=run["agent_id"], kind="Repository agent",
                                    person_id=str(binding.get("bound_user_id")), connection=connection, resolved=resolved,
-                                   highest_level=highest, repository=run.get("repository"),
+                                   highest_level=run["opts"].get("highest-level"), repository=run.get("repository"),
                                    company_group_id=binding.get("company_group_id"), entities=entities, existing=row, relations=relations)
-    run["registry_props"] = props
-    store.put("run", run)
-    context = {"agent_id": run["agent_id"]}
+    if plan.get("changed"):
+        props.update(rights.properties(plan["rights"]))
+    context: Dict[str, Any] = {"agent_id": run["agent_id"], "confirmed": True}
+    lines = []
     if row:
         page = row.get("page_id")
+        rights.allow_row(str(run["session_id"]), connection, "notion-update-page", page, props, env)
         lines.append("Next: notion-update-page on %s, command update_properties, \"allow_async\": false, properties: %s." % (
             workspace.dashed(page) or page, json.dumps(props, ensure_ascii=False)))
-        known = {page: {"database": "Agents registry", "properties": registry.get("raw") or {}, "complete": False}}
-        verdict = checks.check_page_write(connection, "Agents registry", props, "", bindings, packs, op="update", page_id=page,
-                                          context=dict(context, pages=known))
+        context["pages"] = {page: {"database": "Agents registry", "properties": registry.get("raw") or {}, "complete": False}}
+        verdict = checks.check_page_write(connection, "Agents registry", props, "", bindings, _packs(), op="update", page_id=page, context=context)
     else:
-        lines.append("The Agents registry row of this agent, as notion-create-pages properties (with \"allow_async\": false and the icon \"%s\") "
-                     "under the data source collection://%s: %s." % (checks.row_icon(resolved, "Agents registry"), registry_ds,
+        rights.allow_row(str(run["session_id"]), connection, "notion-create-pages", None, props, env)
+        lines.append("Next: the Agents registry row of this agent, as notion-create-pages properties (with \"allow_async\": false and the icon \"%s\") "
+                     "under the data source collection://%s: %s." % (checks.row_icon(resolved, "Agents registry"), _registry_ds(binding),
                                                                      json.dumps(props, ensure_ascii=False)))
-        verdict = checks.check_page_write(connection, "Agents registry", props, "", bindings, packs, context=context)
+        verdict = checks.check_page_write(connection, "Agents registry", props, "", bindings, _packs(), context=context)
     if verdict.outcome != checks.ALLOW:
         lines.append("The guard would answer this row: %s" % verdict.reason)
+    lines.append("Once it is written, the hook writes the lines and the settings, and adds this agent to the binding of %s." % connection)
     return lines
 
 
@@ -1338,7 +1704,7 @@ def _setup_settings(run: dict) -> str:
     return " ".join(parts)
 
 
-def _setup_lines(run: dict, entities: List[dict], env: Optional[dict]) -> str:
+def _setup_lines(run: dict, entities: List[dict], env: Optional[dict], chosen: Optional[str] = None) -> str:
     """Write the abrain lines in the file Claude Code reads, in format 2, and say what to commit, what each collaborator
     does, and what the lines cost each session."""
     root = Path(run["root"])
@@ -1349,7 +1715,7 @@ def _setup_lines(run: dict, entities: List[dict], env: Optional[dict]) -> str:
         return "abrain setup: %s." % outside
     old = _read(target) or ""
     bullets = workspace.abrain_block(run["pack"], run.get("agent_id"), entities)
-    new, how = workspace.place_block(old, bullets)
+    new, how = workspace.place_block(old, bullets, chosen)
     shown = workspace.shown(root, target)
     if how.startswith(workspace.DAMAGED):
         return "abrain setup: %s: %s." % (shown, how)
@@ -1379,7 +1745,9 @@ def _tool_setup(run, store, env, connection, tool, tool_input, response, binding
         return ""
     binding = bindings[run["connection"]]
     registry_ds = checks.normalize_id(str(_registry_ds(binding) or ""))
-    if tool == "notion-fetch" and not store.get("written"):
+    if tool == "notion-fetch":
+        if not run.get("entities_named") and not run.get("entities_row") or (store.get("asked") or {}).get("confirm") or store.get("written"):
+            return ""  # nothing waits for a fetch
         return _setup_fetch(run, store, env, connection, response, bindings)
     if connection != run["connection"] or not run.get("agent_id"):
         return ""
@@ -1388,7 +1756,7 @@ def _tool_setup(run, store, env, connection, tool, tool_input, response, binding
     relations = workspace.registry_relations(resolved)
     if tool == "notion-query-data-sources":
         source, _db = session._query_source(tool_input)
-        if not registry_ds or source != registry_ds:
+        if not registry_ds or source != registry_ds or store.get("registry") is not None:
             return ""
         rows, _more = notionread.parse_rows(response)
         raw = next((props for _p, props in rows if str(checks._first(props.get("Agent id")) or "").strip() == run["agent_id"]), None)
@@ -1411,9 +1779,8 @@ def _tool_setup(run, store, env, connection, tool, tool_input, response, binding
             if row_entities:
                 head += " Its entities are this agent's: %s." % "; ".join(e["title"] or e["url"] for e in row_entities)
         progress = _setup_progress(run, store, env, bindings)
-        store.put("run", run)
         return "\n".join(p for p in (head, progress, "Dry run: nothing is written." if not run["apply"] else "") if p)
-    if tool in ("notion-create-pages", "notion-update-page") and run["apply"]:
+    if tool in ("notion-create-pages", "notion-update-page") and store.get("plan") and not store.get("written"):
         props = None
         page_id = None
         held = (store.get("registry") or {})
@@ -1437,18 +1804,20 @@ def _tool_setup(run, store, env, connection, tool, tool_input, response, binding
             page_id = row["page_id"]
         if props is None:
             return ""
+        rights.row_done(str(run["session_id"]), env)
+        files = _setup_files(run, store, env) + "\n"
         if checks._checkbox(props.get("Enabled")) is None:
-            return ("abrain setup: the row is written; its Enabled was not in the query's result, so this machine's binding is left as it "
+            return files + ("abrain setup: the row is written; its Enabled was not in the query's result, so this machine's binding is left as it "
                     "is rather than guessed: /abrain:connect reads the row into the binding.")
         if notionread.is_async_task(tool_input, response):
-            return ("abrain setup: this %s ran in the background (\"allow_async\": true): its result names a task, not the row, "
+            return files + ("abrain setup: this %s ran in the background (\"allow_async\": true): its result names a task, not the row, "
                     "so the binding is left as it is. Do not make the call again, which would write the row twice: once "
                     "notion-get-async-task reports it succeeded, /abrain:connect reads the row into the binding." % tool)
         entry = workspace.agents_from_rows([(page_id or "", props)], relations).get(run["agent_id"])
         path = _bind_agent(run, connection, entry, env)
         if path is None:
-            return ""
-        return "abrain setup: agent %s is in the binding of %s (%s): Enabled %s, May write %s." % (
+            return files
+        return files + "abrain setup: agent %s is in the binding of %s (%s): Enabled %s, May write %s." % (
             run["agent_id"], connection, path, entry["enabled"], ", ".join(entry["may_write"]) or "none")
     return ""
 
@@ -1481,6 +1850,11 @@ def _setup_fetch(run, store, env, connection, response, bindings) -> str:
         name = title
     else:
         found = dict(store.get("entities") or {})
+        said = _fold((store.get("answers") or {}).get("works"))
+        if "," in title and _fold(title) in said:  # a title that holds a comma, cut in pieces where the answer was split
+            pieces = {_fold(p) for p in title.split(",")}
+            run["entities_named"] = [n for n in run.get("entities_named") or [] if _fold(n) not in pieces] + [title]
+            store.put("run", run)
         name = _entity_named(run.get("entities_named") or [], found, row["page_id"], title)
         if name is None:
             return ("abrain setup: the %s row « %s » is none of the entities still waiting (%s): fetch the row of each, by its address "
@@ -1669,7 +2043,7 @@ def _plan_summary(resolved: dict, full_views: bool = True, places: Optional[Dict
             "%s, %s: %s" % (n, workspace.placed_elsewhere(resolved, n), ("built under %s (--place)" % workspace.dashed((places or {})[n]))
                            if n in (places or {}) else "not built in this run") for n in elsewhere),
             " (the admin makes its page in the app, then --place \"<database>=<page>\" builds it)" if _unplaced(resolved, order, places) else ""))
-    lines.append("Left to the admin in the app, after the build: %s." % "; ".join(_admin_acts(resolved, order, "build")))
+    lines.append("Left to the admin in the app, after the build: %s." % "; ".join(_admin_acts(resolved, order, "build", brief=True)))
     problems = workspace.option_problems(resolved)
     if problems:
         lines.append("Pack values Notion's DDL refuses: %s." % "; ".join(problems))
@@ -1756,12 +2130,15 @@ def _altered(book: Store, name: str) -> Tuple[bool, set]:
 
 def _admin_acts(resolved: dict, names: List[str], kind: str, extra_views: Optional[List[str]] = None,
                 refused: Optional[List[str]] = None, icons: Optional[List[str]] = None, unplaced: Optional[List[str]] = None,
-                layout: Optional[List[str]] = None) -> List[str]:
+                layout: Optional[List[str]] = None, brief: bool = False, templates: Optional[List[str]] = None) -> List[str]:
     """The admin's acts in the app, in order, numbered: sharing, the wiki, the databases placed
-    outside the parent page and not built, the properties and the views' parts the MCP does not set."""
+    outside the parent page and not built, the properties and the views' parts the MCP does not set. ``brief``: the first
+    note's list, near its limit; the closing note says the rest."""
     acts = []
     if kind == "build":
-        acts.append("the teamspace and its members, base access and page-level rules on each database")
+        acts.append("the teamspace and its members, base access and page-level rules on each database" + (
+            (" (Business or Enterprise plan)" if brief else " (page-level rules need Notion's Business or Enterprise plan: without them "
+             "everyone who opens a database sees all its rows)") if any("Access" in db["properties"] for db in resolved["databases"].values()) else ""))
         if (resolved["pages"].get("wiki") or {}).get("module") in {"core"} | set(resolved["modules_on"]):
             acts.append("\"Turn into wiki\" on the wiki page, then /abrain:module wiki on")
     if unplaced:
@@ -1769,11 +2146,18 @@ def _admin_acts(resolved: dict, names: List[str], kind: str, extra_views: Option
     hand = workspace.hand_summary(resolved, names)
     if hand:
         acts.append("these properties: %s" % "; ".join(hand))
+    periods = review.closing_act(resolved, names) if kind == "build" else None
+    if periods:
+        acts.append("the review periods (Verification)" if brief else periods)
     if refused:
         acts.append("these statements Notion refused, each made in the app: %s" % "; ".join(refused))
     views = workspace.view_hand_steps(resolved, names) + list(extra_views or [])
     if views:
         acts.append("in these views: %s" % "; ".join(views))
+    if brief and workspace.templated_databases(resolved):
+        acts.append("the page templates' button and default")
+    elif templates:
+        acts.append(pagetemplates.closing_act(templates))
     if icons:
         acts.append("these icons, set in the app (page menu, \"Add icon\"): %s" % "; ".join(icons))
     acts += list(layout or [])  # packs 3.0.5: the containers, then the locks, last since Lock database refuses a page layout
@@ -1803,6 +2187,16 @@ def _layout_acts(state: dict) -> List[str]:
                     "refuses a page-layout change), and, in a teamspace, the owner's switch that stops members editing its sidebar: no "
                     "hosted tool sets them")
     return acts
+
+
+def _inbox_acts(state: dict, new: List[str]) -> List[str]:
+    """The Inbox's rights, on a workspace with levels: a raw drop may hold anything, so few people read it before it is sorted.
+    No hosted tool sets a database's sharing (https://www.notion.com/help/sharing-and-permissions)."""
+    if inbox.INBOX not in new or not state["resolved"]["levels"].get("access_property"):
+        return []
+    return ["the Inbox's rights, before anyone drops a text there: its access restricted (Notion applies the highest right a person has, "
+            "so one inherited from Hubs would open every drop), full access for the people who digest, « Can only create » for the company "
+            "group, and, on a Business or Enterprise plan, a page-level rule on Dropped by and one on Access (docs/feed-the-inbox.md)"]
 
 
 def _expand_module(run: dict, store: Store, env: Optional[dict]) -> str:
@@ -1944,10 +2338,13 @@ def _plan_state(run: dict, store: Store, env: Optional[dict]) -> dict:
     parent = plan.get("parent") or settings.get("parent_page_id") or (book.get("plan") or {}).get("parent")
     held_containers = workspace.recorded_containers(settings, parent, resolved)
     held_containers.update({n: i for n, i in (plan.get("containers") or {}).items() if i})
-    return {"plan": plan, "connection": connection, "resolved": resolved, "settings": settings, "settings_page": held.get("page_id"),
+    bound = session.load_bindings(session.binding_folder(env))[0].get(connection)
+    return {"bound": None if bound is None else {checks.normalize_id(str(e.get("data_source_id") or "")) for e in (bound.get("databases") or {}).values()},
+            "plan": plan, "connection": connection, "resolved": resolved, "settings": settings, "settings_page": held.get("page_id"),
             "containers": held_containers,
             "ids": ids, "pages": pages, "wikis": wikis, "self": store.get("self"), "groups": store.get("groups"), "search": store.get("search"),
             "catch": book.get("page-catch") or settings.get("catch_all"), "parent": plan.get("parent") or settings.get("parent_page_id") or (book.get("plan") or {}).get("parent"),
+            "trashed": [n for n in workspace.beyond_pack(settings.get("databases"), resolved) if (store.get("beyond-" + n) or {}).get("deleted")],
             "journal": book}
 
 
@@ -2033,7 +2430,7 @@ def _settings_for(state: dict) -> dict:
             if views:
                 dbs[name]["view_ids"] = views
     for name, entry in (state["settings"].get("databases") or {}).items():
-        if not (isinstance(entry, dict) and entry.get("formerly")):
+        if name not in state["trashed"] and not (isinstance(entry, dict) and entry.get("formerly")):
             dbs.setdefault(name, entry)  # a database of a module now off stays listed: its data stays in Notion
     catch = dict(resolved.get("catch_all") or {})
     catch.pop("kind", None)
@@ -2053,7 +2450,10 @@ def _settings_for(state: dict) -> dict:
                    containers={n: {"page_id": i} for n, i in state["containers"].items()} or None)
     if resolved["levels"].get("access_property"):
         changes.update(company_group_id=group_id, company_group_name=group_name)
-    return workspace.merge_settings(state["settings"], **changes)
+    settings = workspace.merge_settings(state["settings"], **changes)
+    if state["trashed"]:
+        settings["databases"] = {n: e for n, e in settings["databases"].items() if n not in state["trashed"]}
+    return settings
 
 
 def _next_step(run: dict, store: Store, env: Optional[dict]) -> str:
@@ -2065,7 +2465,7 @@ def _next_step(run: dict, store: Store, env: Optional[dict]) -> str:
     if store.get("settings-written"):
         return "The settings page is written. %s" % _closing(state, workspace.settings_problems(store.get("settings-pending") or {}, _packs()),
                                                              store.get("built"), store.get("views-missing"), store.get("computed-refused"),
-                                                             store.get("icons-left"), store.get("unplaced"))
+                                                             store.get("icons-left"), store.get("unplaced"), store.get("templates-left"), store.get("labels-left"))
     if state["self"] is None:
         return "Next: notion-get-self through %s." % conn
     if not state["settings"]:
@@ -2108,8 +2508,11 @@ def _next_step(run: dict, store: Store, env: Optional[dict]) -> str:
     existing = [n for n in workspace.build_order(resolved) if n in (state["settings"].get("databases") or {})]
     unread = [n for n in existing if store.get("schema-" + n) is None]
     if unread:
-        return "Next: notion-fetch of each database already in the workspace, for its live schema: %s." % "; ".join(
-            "collection://%s (%s)" % (state["ids"][n].get("data_source_id"), n) for n in unread)
+        beyond = {n: i for n, i in workspace.beyond_pack(state["settings"].get("databases"), resolved).items() if store.get("beyond-" + n) is None}
+        first = ("Next: notion-fetch %s: beyond the pack; one in Notion's trash leaves the settings page. Then" % ", ".join(
+            "%s (%s)" % (workspace.dashed(i), n) for n, i in beyond.items())) if beyond else "Next:"
+        return "%s notion-fetch of each database already in the workspace, for its live schema: %s." % (first, "; ".join(
+            "collection://%s (%s)" % (state["ids"][n].get("data_source_id"), n) for n in unread))
     for name in workspace.build_order(resolved):
         old = (state["ids"].get(name) or {}).get("formerly")
         if old and not state["journal"].get("renamed-" + name):
@@ -2125,15 +2528,15 @@ def _next_step(run: dict, store: Store, env: Optional[dict]) -> str:
         if under and not state["parent"]:
             return "The databases %s need a parent page, which the settings page does not name: run the command again with --parent <page>." % ", ".join(under)
         name = missing[0]
-        db = resolved["databases"][name]
+        db, said = resolved["databases"][name], labels.description(resolved, name)
         done = len(workspace.build_order(resolved)) - len(absent)
         home = workspace.home_page(resolved, name, state["containers"], state["parent"])
         container = workspace.container_of(resolved, name)
         where = ("%s, the page --place names (the pack places %s %s)" % (workspace.dashed(places[name]), name, workspace.placed_elsewhere(resolved, name))
                  if name in places else
                  "%s, its container « %s »" % (home, container) if container and state["containers"].get(container) else home)
-        return ("Next (%d of %d databases exist): notion-create-database through %s with title \"%s\", parent page_id %s, and schema:\n%s" % (
-            done, len(workspace.build_order(resolved)), conn, name, where,
+        return ("Next (%d of %d databases exist): notion-create-database through %s with title \"%s\", parent page_id %s, %sand schema:\n%s" % (
+            done, len(workspace.build_order(resolved)), conn, name, where, "the description \"%s\" " % said if said else "",
             workspace.create_statement(db, _connections(conn, env))))
     for name in workspace.build_order(resolved):
         done, sent = _altered(state["journal"], name)
@@ -2267,7 +2670,7 @@ def _views_step(state: dict, store: Store, env: Optional[dict]) -> str:
         return ("Next, once the views are made: notion-fetch of each database by its database id, so that the settings page records "
                 "its views (a query of a view the binding lists is read as a query of its database): %s." % "; ".join(
                     "%s (%s)" % (workspace.dashed(state["ids"][n]["database_id"]), n) for n in unread))
-    return _pages_step(state, store, env)
+    return labels.step(state) or pagetemplates.step(state) or _pages_step(state, store, env)
 
 
 def _views_left(state: dict) -> List[str]:
@@ -2470,6 +2873,8 @@ def _settings_done(store: Store, state: dict) -> None:
     built, and the views still not made, are kept for the closing note."""
     store.put("built", [n for n in workspace.build_order(state["resolved"]) if state["ids"].get(n, {}).get("new")])
     store.put("views-missing", _views_left(state))
+    store.put("templates-left", pagetemplates.left(state))
+    store.put("labels-left", labels.left(state))
     store.put("computed-refused", _computed_refused(state))
     store.put("icons-left", _icons_left(state))
     order = workspace.build_order(state["resolved"])
@@ -2490,13 +2895,17 @@ def _computed_refused(state: dict) -> List[str]:
 
 def _closing(state: dict, problems: List[str], built: Optional[List[str]] = None,
              views_missing: Optional[List[str]] = None, refused: Optional[List[str]] = None,
-             icons: Optional[List[str]] = None, unplaced: Optional[List[str]] = None) -> str:
+             icons: Optional[List[str]] = None, unplaced: Optional[List[str]] = None, templates: Optional[List[str]] = None,
+             label: Optional[List[str]] = None) -> str:
     text = "Each person's /abrain:connect now reads it; the admin's own first."
     problems = [p for p in problems if p not in {"no data source id for %s" % n for n in unplaced or []}]  # said with its page to make below
     if problems:
         text += " Still incomplete: %s; the command run again completes it." % "; ".join(problems)
+    if state["trashed"]:
+        text += " Taken off the settings page, being in Notion's trash: %s." % ", ".join(state["trashed"])
     new = built if built is not None else [n for n in workspace.build_order(state["resolved"]) if state["ids"].get(n, {}).get("new")]
-    acts = _admin_acts(state["resolved"], new, state["plan"]["kind"], list(views_missing or []), refused, icons, unplaced, _layout_acts(state))
+    acts = _admin_acts(state["resolved"], new, state["plan"]["kind"], list(views_missing or []), refused, icons, unplaced,
+                       _inbox_acts(state, new) + list(label or []) + _layout_acts(state), templates=templates)
     if acts:
         text += " Left to the admin in the app, in this order: %s." % "; ".join(acts)
     line = _database_icons_line(state["resolved"], workspace.build_order(state["resolved"]) if state["plan"]["kind"] == "build" else list(new))
@@ -2572,6 +2981,11 @@ def _tool_plan(run, store, env, connection, tool, tool_input, response, bindings
             note = "Recorded: the present settings, %d databases." % len(settings.get("databases") or {})
         elif database:
             state = _plan_state(run, store, env)
+            beyond = next((n for n, i in workspace.beyond_pack(state["settings"].get("databases"), resolved).items() if i == database["database_id"]), None)
+            if beyond:
+                store.put("beyond-" + beyond, {"deleted": bool(database.get("deleted"))})
+                return "abrain %s: Recorded: %s %s.\n%s" % (run["command"], beyond, "is in Notion's trash and leaves the settings page" if database.get("deleted")
+                                                           else "is not in the trash and stays listed", _next_step(run, store, env))
             for name, entry in state["ids"].items():
                 if checks.normalize_id(str(entry.get("database_id") or "")) == database["database_id"]:
                     note = _record_views(state, name, entry, database)
@@ -2587,6 +3001,7 @@ def _tool_plan(run, store, env, connection, tool, tool_input, response, bindings
                 for name, entry in state["ids"].items():
                     if checks.normalize_id(str(entry.get("data_source_id") or "")) == schema["data_source_id"]:
                         store.put("schema-" + name, schema)
+                        labels.seen(state, name, schema)
                         note = "Recorded: the live schema of %s." % name
                         break
             if not note:
@@ -2609,6 +3024,9 @@ def _tool_plan(run, store, env, connection, tool, tool_input, response, bindings
         name = next((n for n, e in state["ids"].items() if checks.normalize_id(str(e.get("data_source_id") or "")) == target), None)
         if not name:
             return ""
+        told = _listed_told(run, store, env, labels.answered(state, tool_input))
+        if told:
+            return told
         if tool_input.get("title") and not tool_input.get("statements"):
             if str(tool_input["title"]).strip() == name and state["ids"][name].get("formerly"):
                 state["journal"].put("renamed-" + name, {"from": state["ids"][name]["formerly"]})
@@ -2634,8 +3052,15 @@ def _tool_plan(run, store, env, connection, tool, tool_input, response, bindings
                     "plan records nothing and stops here. Do not make the call again: the page would be made twice. Once "
                     "notion-get-async-task reports it succeeded, report the page and this stop; the command run again then "
                     "names what is still missing, and the admin removes any page made twice." % (run["command"], tool))
+        state = _plan_state(run, store, env)
+        if tool == "notion-create-pages":
+            note = pagetemplates.created(state, tool_input, session.created_ids(tool_input, response))
+        else:
+            told = _listed_told(run, store, env, pagetemplates.answered(state, tool, tool_input, response))
+            if told:
+                return told
         try:
-            note = _record_pages(run, store, env, tool, tool_input, response)
+            note = note or _record_pages(run, store, env, tool, tool_input, response)
         except _Stop as stop:
             return "abrain %s: %s" % (run["command"], stop)
         if not note:
@@ -2764,12 +3189,14 @@ def _record_views(state: dict, name: str, entry: dict, database: dict) -> str:
     book.put("views-" + name, views)
     book.put("viewnames-" + name, [{"name": v.get("name")} for v in own])
     book.put("viewbodies-" + name, [{"view_id": v.get("view_id"), "name": v.get("name"), "body": v.get("body") or {}} for v in own])
+    labels.seen(state, name, database)
+    found = pagetemplates.seen(state, name, database)
     text = "Recorded: %d view(s) of %s%s." % (len(views), name, " (the database is in the trash in Notion: restore it)" if database.get("deleted") else "")
     if entry.get("new") and workspace.view_specs(state["resolved"]["databases"][name], state["resolved"]):
         todo = _views_todo(state, name)
         if not todo:
             text += " Each pack view holds the filter, sorts and grouping its configure gives."
-    return text
+    return text + found
 
 
 def _parent_read(run, store, env, response) -> Optional[str]:
@@ -2840,6 +3267,9 @@ def _view_answer(run, store, env, tool, tool_input, response) -> str:
     """A view Notion made or changed: what it holds against the pack's configure for it (Notion
     may take a filter and drop it)."""
     state = _plan_state(run, store, env)
+    told = _listed_told(run, store, env, pagetemplates.answered(state, tool, tool_input, response))
+    if told:
+        return told
     bodies = notionread.view_bodies(response)
     body = bodies[0] if bodies else None
     name = _database_of_view(state, tool_input, body)
@@ -2854,6 +3284,13 @@ def _view_answer(run, store, env, tool, tool_input, response) -> str:
         return "abrain %s: the view %s of %s holds the filter, sorts and grouping sent." % (run["command"], view["name"], name)
     return ("abrain %s: the view %s of %s came back otherwise than sent: %s. Do not change it now: after the fetch of %s the plan "
             "lists it once more, and what Notion still does not keep goes to the admin's list." % (run["command"], view["name"], name, "; ".join(found), name))
+
+
+def _listed_told(run, store, env, answer: Optional[tuple]) -> str:
+    """The note on a call of a list (a template's, the label's): the plan's next step once that list is done, none while it goes on."""
+    if not answer:
+        return ""
+    return "abrain %s: %s" % (run["command"], answer[0]) + ("" if answer[1] else "\n" + _next_step(run, store, env))
 
 
 def _error_text(error: str) -> Tuple[str, Optional[str]]:
@@ -2879,11 +3316,18 @@ def _on_failure(run, store, env, connection, tool, tool_input, error) -> str:
     reason = "%s%s" % (message, (" [%s]" % code) if code else "")
     state = _plan_state(run, store, env)
     command = run["command"]
+    told = _listed_told(run, store, env, pagetemplates.refused(state, tool, tool_input, reason)) if tool in (
+        "notion-create-pages", "notion-create-view", "notion-update-page") else ""
+    if told:
+        return told
     if tool == "notion-update-data-source":
         target = checks.normalize_id(str(tool_input.get("data_source_id") or ""))
         name = next((n for n, e in state["ids"].items() if checks.normalize_id(str(e.get("data_source_id") or "")) == target), None)
         if not name:
             return ""
+        told = _listed_told(run, store, env, labels.answered(state, tool_input, reason))
+        if told:
+            return told
         computed = _computed_sent(state, name, tool_input)
         if computed and len(computed) == len(_add_columns(tool_input)):
             for prop, statement in computed:
@@ -3286,6 +3730,7 @@ def _expand_open(run: dict, store: Store, env: Optional[dict]) -> str:
         return "abrain open: the binding of %s names no company group id: /abrain:connect after the settings page holds it." % connection
     record_dbs = [n for n in workspace.build_order(resolved) if resolved["databases"][n]["kind"] == "record"]
     if project:
+        record_dbs.sort(key=lambda n: n != "Sources")  # first: whether the project's own sources are Sensitive decides on its row
         lines.append("Reads: the project's row (notion-fetch), then each record database with notion-query-data-sources and data {mode rows, "
                      "data_source_url, limit 100}, filtered on Projects containing the project's page: %s." % ", ".join(
                          "%s (collection://%s)" % (n, ((binding.get("databases") or {}).get(n) or {}).get("data_source_id")) for n in record_dbs))
@@ -3294,6 +3739,19 @@ def _expand_open(run: dict, store: Store, env: Optional[dict]) -> str:
             opts["entities"], ((binding.get("databases") or {}).get(opts["entities"]) or {}).get("data_source_id")))
     lines.append("Each read is answered with the rows to widen and the rows kept, with the reason; a fetch of a row to widen lists its Drive links.")
     return "\n".join(lines)
+
+
+def _open_project_row(project: dict, name: str, rows: list, sensitive: Dict[str, str], has_more: bool) -> List[str]:
+    """Whether the project's own row is widened: decided on its Sources, all of them read, and on each Sensitive record read since."""
+    here = {checks.normalize_id(str(p)) for p, _props in rows}
+    closed = [title for ident, title in sensitive.items() if ident in here and (name == "Sources" or ident in (project.get("cites") or []))]
+    if closed:
+        return ["The project's own row is kept: its sources hold « %s », marked Sensitive, and its text may repeat them. A person reads it, then "
+                "widens it alone, with the guard's question." % " », « ".join(closed)]
+    if name != "Sources":
+        return []
+    return ["The project's own row waits: more Sources rows are left. Query Sources once more with the filter on Sensitive too, any value but None." if has_more else
+            "None of these Sources rows is Sensitive: the project's own row is to widen, unless a later note keeps it."]
 
 
 def _load_estimates(path: str) -> Tuple[Dict[str, dict], str]:
@@ -3348,9 +3806,10 @@ def _tool_open(run, store, env, connection, tool, tool_input, response, bindings
                 run["errors"] = ["owner only"]
                 store.put("run", run)
                 return "abrain open: %s is on this workspace's list of projects that stay with its owner; nothing is widened." % name
-            run["project"] = {"page_id": row["page_id"], "name": name, "access": [str(v) for v in checks._as_list(props.get("Access"))]}
+            run["project"] = {"page_id": row["page_id"], "name": name, "access": [str(v) for v in checks._as_list(props.get("Access"))],
+                              "cites": checks.cited_ids(resolved["databases"]["Projects"], props)}
             store.put("run", run)
-            return "abrain open: the project %s (%s) has the Access %s; it takes %s first, then its rows%s." % (
+            return "abrain open: the project %s (%s) has the Access %s. The note on its Sources says whether it takes %s%s." % (
                 name, row["page_id"], ", ".join(run["project"]["access"]) or "empty", ", ".join(run.get("target") or ["the target"]),
                 "" if run["apply"] else " (shown only)")
         links = notionread.drive_links([row["properties"], row["content"]])
@@ -3376,14 +3835,22 @@ def _tool_open(run, store, env, connection, tool, tool_input, response, bindings
             return "abrain open: the project's row is not read yet; fetch it first, so the rows are matched to it."
         if not run.get("target"):
             return "abrain open: the target Access is not known yet."
+        sensitive = dict(store.get("sensitive") or {}, **workspace.sensitive_records(resolved, all_rows))
+        store.put("sensitive", sensitive)  # kept over the pages of a database read in several queries
         widen, keep = workspace.open_selection(resolved, binding, all_rows, run["target"],
                                                project_id=(run.get("project") or {}).get("page_id"),
-                                               estimates=store.get("estimates") or {}, excepted=run.get("excepted") or [])
+                                               estimates=store.get("estimates") or {}, excepted=run.get("excepted") or [], sensitive=sensitive)
         widen_here = [w for w in widen if w["database"] == name]
         keep_here = [k for k in keep if k["database"] == name]
         lines = ["abrain open, %s: %d row(s) read%s; %d to widen to %s, %d kept." % (
             name, len(rows), " (the first ones only: query again for the rest)" if has_more else "", len(widen_here),
             ", ".join(run["target"]), len(keep_here))]
+        if run.get("project"):
+            lines.extend(_open_project_row(run["project"], name, rows, sensitive, bool(has_more)))
+        late = [k for k in keep if k["database"] != name and "marked Sensitive" in k["reason"]
+                and set(checks.cited_ids(resolved["databases"][k["database"]], dict(all_rows[k["database"]]).get(k["page_id"]) or {})) & {checks.normalize_id(str(p)) for p, _r in rows}]
+        if late:
+            lines.append("Kept too, whatever an earlier note said: %s." % "; ".join("%s (%s): %s" % (k["title"], k["page_id"], k["reason"]) for k in late))
         if widen_here:
             lines.append("To widen: %s." % "; ".join("%s (%s)%s" % (w["title"], w["page_id"], " estimate %s" % w["estimate"] if w.get("estimate") else "")
                                                      for w in widen_here))

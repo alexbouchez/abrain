@@ -6,7 +6,7 @@
   ``abrain:add-entity-type`` and ``abrain:module``; ``write`` for the write skills (``remember``,
   ``ingest``) and for a typed command whose run writes. Recorded by the
   hook's ``session_id``, which a subagent's hooks carry too, so a subagent writes on its parent's
-  loads. An input this hook cannot read records nothing: the guard then refuses the write.
+  loads. ``digest`` for ``abrain:digest``, whose session settles nothing alone. An input this hook cannot read records nothing: the guard then refuses the write.
 - PostToolUse on ``notion-fetch``, ``notion-query-data-sources`` and ``notion-create-pages`` of a
   bound connection: the rows the session has read or created, one file per page (a fetch also
   records whether the page is in the trash; a create that ran in the background records none).
@@ -15,9 +15,18 @@
 - PostToolUse on ``notion-update-page``: the update merged into the row already cached, or, when
   it ran in the background, the properties it wrote forgotten until the next fetch.
 
+- For an agent whose rights a person chose, where each page read or made sits, and what it is linked to (``rights.remember``).
+- PostToolUse on ``AskUserQuestion``: the person's yes to a write the guard put to them (``lib/confirm.py``), and their
+  answers to ``/abrain:setup``'s questions (``runs.on_answer``).
+
 - After a fetch of an entity page, or an edit of its compiled truth, one line of context says how much of
   the section's size is used (``session.compiled_truth_room``;
   https://code.claude.com/docs/en/hooks#add-context-for-claude).
+
+- After a fact goes to Superseded, one note when no search of the session could find the pages that restate it (``settle.unsearched``).
+
+- When ``ingest`` loads, one note gives what a write takes from the binding files (``starttext.write_note``), so that none is read.
+- PostToolUse on the ``Skill`` tool for ``abrain:digest``: the reads the typed command's hook would give (``runs.on_expand``).
 
 Prints nothing else. An error is reported on stderr with a non-zero exit, which Claude Code shows
 as a non-blocking hook error: the tool call has already run.
@@ -30,7 +39,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
 
 import checks  # noqa: E402
+import confirm  # noqa: E402
 import notionread  # noqa: E402
+import rights  # noqa: E402
 import session  # noqa: E402
 
 READ_TOOLS = {"notion-fetch", "notion-query-data-sources", "notion-create-pages"}
@@ -52,7 +63,19 @@ def _markers(name, args):
         out.append(checks.SCHEMA_MARKER)
     if name in checks.WRITE_SKILLS or (name in checks.WRITING_COMMANDS and applies()):
         out.append(checks.WRITE_MARKER)
+    if name == checks.DIGEST_SKILL:
+        out.append(checks.DIGEST_MARKER)
     return out
+
+
+def give(event, name):
+    """The write note, when the skill that writes rows loads (``starttext.write_note``)."""
+    if str(name or "").strip().lstrip("/") == "abrain:ingest":
+        import starttext
+        note = starttext.write_note(session.load_bindings()[0])
+        if note:
+            sys.stdout.write(json.dumps({"hookSpecificOutput": {"hookEventName": event, "additionalContext": note}}))
+    return 0
 
 
 def main() -> int:
@@ -63,7 +86,7 @@ def main() -> int:
         name = hook_input.get("command_name")
         for marker in _markers(name, hook_input.get("command_args")):
             session.set_marker(session_id, marker, "typed /%s" % name)
-        return 0
+        return give(event, name)
     if event != "PostToolUse":
         return 0
     tool_input = hook_input.get("tool_input") or {}
@@ -71,6 +94,20 @@ def main() -> int:
         name = tool_input.get("skill") or tool_input.get("command") or tool_input.get("name")
         for marker in _markers(name, tool_input.get("args")):
             session.set_marker(session_id, marker, "Skill tool: %s" % name)
+        if str(name or "").lstrip("/") == checks.DIGEST_SKILL:
+            # Loaded by Claude (a scheduled task, a request in other words), no typed command answers it: its reads come from here.
+            import runs
+            note = runs.on_expand("digest", tool_input.get("args"), session_id, session.project_dir(hook_input))
+            sys.stdout.write(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": note}}))
+            return 0
+        return give(event, name)
+    if hook_input.get("tool_name") == "AskUserQuestion":
+        confirm.record(session_id, hook_input.get("tool_response"))
+        if (session.session_dir(session_id) / "run" / "run.json").is_file():  # a command is open: setup reads its questions' answers
+            import runs
+            note = runs.on_answer(session_id, hook_input.get("tool_response"))
+            if note:
+                sys.stdout.write(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": note}}))
         return 0
     bindings, _errors = session.load_bindings()
     if not bindings:
@@ -82,6 +119,9 @@ def main() -> int:
         packs = checks.load_packs()
     except Exception:  # noqa: BLE001  (titles are a convenience; the rows are kept without them)
         packs = None
+    agent = session.agent_of(session.project_dir(hook_input), bindings)
+    limited = rights.of(bindings, connection, agent) is not None  # an agent with rights: where each page sits is kept too
+    _held = session.hold_records(session_id)  # until this process ends: two results may be recorded at once
     if tool in READ_TOOLS:
         # A result over Claude Code's output limit reaches this hook as a "saved to a file" text:
         # read from that file, or else nothing is recorded (never "no rows"), so the guard asks for
@@ -89,20 +129,31 @@ def main() -> int:
         # saw as a stub still marks its page, whose text then takes no edit.
         response, _problem = notionread.full_result(hook_input.get("tool_response"), hook_input.get("transcript_path"))
         if tool == "notion-fetch":
-            session.remember_fetch_seen(session_id, connection, tool_input, hook_input.get("tool_response"), response)
+            session.remember_fetch_seen(session_id, connection, tool_input, hook_input.get("tool_response"), response,
+                                        call=str(hook_input.get("tool_use_id") or ""))
         if response is None:
             return 0
         kept = session.remember_read(session_id, connection, tool, tool_input, response, bindings, packs)
+        if limited:
+            rights.remember(session_id, connection, tool, tool_input, response, bindings[connection])
         page = kept[0] if kept and tool == "notion-fetch" else None
     elif tool == "notion-update-page":
         changed = session.remember_write(session_id, connection, tool_input, packs, bindings,
                                          tool_response=hook_input.get("tool_response"))
+        if limited:
+            rights.remember(session_id, connection, tool, tool_input, hook_input.get("tool_response"), bindings[connection])
         page = tool_input.get("page_id") if changed and tool_input.get("command") == "update_content" else None
     else:
         return 0
-    room = session.compiled_truth_room(session_id, connection, page, bindings, packs) if page else ""
-    if room:
-        sys.stdout.write(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": room}}))
+    note = session.compiled_truth_room(session_id, connection, page, bindings, packs, aim=tool == "notion-fetch") if page else ""
+    if tool == "notion-update-page" and changed and checks._first((tool_input.get("properties") or {}).get("Status")) == "Superseded":
+        import settle  # loaded as a fact is retired alone
+
+        path = hook_input.get("transcript_path")
+        note = "\n".join(n for n in (settle.told(settle.unsearched(session_id, bindings, path, "told")),
+                                     settle.pointed(settle.standing(session_id, bindings, path, "told"), "told")) if n)
+    if note:
+        sys.stdout.write(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": note}}))
     return 0
 
 

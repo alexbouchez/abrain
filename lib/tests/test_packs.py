@@ -17,17 +17,17 @@ OLD_ARCHIVE_NAMES = ["Memory archive (old OS)", "Memories", "Memory"]
 
 COMPANY_DATABASES = {"Projects", "People", "Organizations", "Deals", "Concepts", "Tasks", ARCHIVE, "Decisions", "Facts & Beliefs",
                      "Agent Memory", "Confidential register", "Meetings", "Sources", "Content", "Brand Kit", "Agents registry",
-                     "Générations"}  # the video module's base
+                     "Générations", "Inbox"}  # the video module's base; the drops /abrain:digest reads
 PERSONAL_DATABASES = {"Dossiers", "People", "Organizations", "Tasks", ARCHIVE, "Decisions", "Facts & Beliefs", "Agent Memory",
-                      "Meetings", "Sources", "Content", "Agents registry"}
+                      "Meetings", "Sources", "Content", "Agents registry", "Inbox"}
 RECORDS = {"Tasks", ARCHIVE, "Meetings", "Sources", "Content"}  # the record databases that existed before v3
-NEW = {"company": {"Decisions", "Facts & Beliefs", "Agent Memory", "Confidential register", "Générations"},
-       "personal": {"Decisions", "Facts & Beliefs", "Agent Memory"}}
+NEW = {"company": {"Decisions", "Facts & Beliefs", "Agent Memory", "Confidential register", "Générations", "Inbox"},
+       "personal": {"Decisions", "Facts & Beliefs", "Agent Memory", "Inbox"}}
 HUBS = {"company": {"Projects", "People", "Organizations", "Deals", "Concepts"}, "personal": {"Dossiers", "People", "Organizations"}}
-COMPANY_COUNTS = {"databases": 17, "fields": 408, "relations": 126, "two_way_relations": 56, "inverse_properties": 54,
-                  "closed_selects": 88, "required_fields": 92, "rules": 16, "views": 81}
-PERSONAL_COUNTS = {"databases": 12, "fields": 259, "relations": 70, "two_way_relations": 26, "inverse_properties": 26,
-                   "closed_selects": 55, "required_fields": 53, "rules": 15, "views": 47}
+COMPANY_COUNTS = {"databases": 18, "fields": 422, "relations": 128, "two_way_relations": 56, "inverse_properties": 54,
+                  "closed_selects": 90, "required_fields": 93, "rules": 18, "views": 83}
+PERSONAL_COUNTS = {"databases": 13, "fields": 272, "relations": 72, "two_way_relations": 26, "inverse_properties": 26,
+                   "closed_selects": 57, "required_fields": 54, "rules": 17, "views": 49}
 SENSITIVE_VALUES = ["None", "HR and pay", "Health", "Personal data", "Money and legal", "Client confidence"]
 # GBrain's base pack link types at 555ccfb (src/core/schema-pack/base/gbrain-base-v2.yaml L425-L467) and its takes kinds (L50-L54).
 GBRAIN_LINK_TYPES = ["partner_of", "relates_to", "mentions", "discusses", "owes_to", "awaiting_reply_from", "founded", "works_at",
@@ -50,7 +50,8 @@ def resolved_with_structure(name, modules=None, as_declared=True):
     return workspace.resolved_pack(name, modules, PACKS, as_declared=as_declared)
 
 
-VERSIONS = {"company": "3.0.8", "personal": "3.0.9"}
+VERSIONS = {"company": "3.0.9", "personal": "3.0.10"}
+MARKED_SINCE = {"company": "3.0.8", "personal": "3.0.9"}  # the packs that gave « Written by » to the entity databases
 
 
 class TestBothPacks(unittest.TestCase):
@@ -76,13 +77,13 @@ class TestBothPacks(unittest.TestCase):
             for db in resolved(name)["databases"].values():
                 with self.subTest("%s, %s" % (name, db["name"])):
                     spec = db["properties"].get("Written by")
-                    if db["kind"] == "registry":
+                    if db["kind"] == "registry" or db["name"] == "Inbox":  # a session writes no drop: Dropped by says who did
                         self.assertIsNone(spec)
                         continue
                     self.assertFalse(spec.get("required"))
                     self.assertEqual(spec["values"], ["Person", "Agent", "Import"])
                     gained = db["kind"] != "record" or db["name"] == "Confidential register"
-                    self.assertEqual(spec.get("since"), VERSIONS[name] if gained else None)
+                    self.assertEqual(spec.get("since"), MARKED_SINCE[name] if gained else None)
 
     def test_no_review_anywhere(self):
         """No record waits for a person's review: the only Review is the
@@ -452,7 +453,7 @@ class TestTheZonesAndTheBases(unittest.TestCase):
         zone_of = {"Projects": "front", "Dossiers": "front", "People": "front", "Organizations": "front", "Deals": "front",
                    "Concepts": "front", "Tasks": "front", "Content": "front", "Brand Kit": "front", ARCHIVE: "back", "Decisions": "back",
                    "Facts & Beliefs": "back", "Meetings": "front", "Sources": "back", "Agent Memory": "agents", "Agents registry": "agents",
-                   "Confidential register": "confidential", "Générations": "back"}
+                   "Confidential register": "confidential", "Générations": "back", "Inbox": "front"}
         for name in PACKS:
             pack = resolved_with_structure(name)
             with self.subTest(name):
@@ -489,8 +490,9 @@ class TestTheZonesAndTheBases(unittest.TestCase):
                 for prop in ("Title", "Date", "Evidence meeting", "Action", "Source URL", "Compiled?"):
                     self.assertFalse(props[prop].get("hidden"), prop)
                 carried = {p for p, s in props.items() if s.get("carried")}
-                for prop in ("Author", "Written by", "Decided by"):  # provenance, read by the governance cockpit; Decided by, read by
-                    self.assertTrue(props[prop]["hidden"] and not props[prop].get("carried"), prop)  # the People hubs
+                for prop in ("Author", "Decided by"):  # provenance, read by the governance cockpit; Decided by, read by the People hubs
+                    self.assertTrue(props[prop]["hidden"] and not props[prop].get("carried"), prop)
+                self.assertFalse(props["Written by"].get("hidden") or props["Written by"].get("carried"))  # under every row's title (kept_by_agents)
                 for prop in ("Type", "Status", "Confidence", "Owner", "Scope", "Old status", "Old ID",
                              "Asked of", "Channel", "Review", "Related decisions", "Based on", "Kind", "Tags", "State",
                              "Date of fact", "When to open", "Language", "Follows or corrects", "Task", "Report kind", "Outcome",
@@ -614,10 +616,10 @@ class TestTheZonesAndTheBases(unittest.TestCase):
         """« Hubs », « Data foundation » (the parent page) and « Agents », in
         that order, each with its icon, its gray callout and Lock page; each database names its container, the Brand Kit and the
         Confidential register excepted (placed elsewhere); a hidden container and its bases take native icons."""
-        holds = {"company": {"Hubs": {"Projects", "People", "Organizations", "Deals", "Concepts", "Tasks", "Meetings", "Content"},
+        holds = {"company": {"Hubs": {"Projects", "People", "Organizations", "Deals", "Concepts", "Tasks", "Meetings", "Content", "Inbox"},
                              "Data foundation": {ARCHIVE, "Decisions", "Facts & Beliefs", "Sources", "Générations"},
                              "Agents": {"Agent Memory", "Agents registry"}},
-                 "personal": {"Hubs": {"Dossiers", "People", "Organizations", "Tasks", "Meetings", "Content"},
+                 "personal": {"Hubs": {"Dossiers", "People", "Organizations", "Tasks", "Meetings", "Content", "Inbox"},
                               "Data foundation": {ARCHIVE, "Decisions", "Facts & Beliefs", "Sources"},
                               "Agents": {"Agent Memory", "Agents registry"}}}
         for name in PACKS:
@@ -1132,9 +1134,9 @@ class TestTheDryRender(unittest.TestCase):
     emptied databases and what is kept are listed apart, so that « nothing else » can be checked."""
     EXPECTED_NEW = {
         "company": [("database", "Decisions"), ("database", "Facts & Beliefs"), ("database", "Générations"), ("database", "Agent Memory"),
-                    ("database", "Confidential register"),
+                    ("database", "Confidential register"), ("database", "Inbox"),
                     ("wiki", "Brain manual"), ("wiki", "Delivery & Clients"), ("wiki", "Direction, HR & Legal"), ("teamspace", "Direction, HR & Legal")],
-        "personal": [("database", "Decisions"), ("database", "Facts & Beliefs"), ("database", "Agent Memory"), ("wiki", "Brain manual")],
+        "personal": [("database", "Decisions"), ("database", "Facts & Beliefs"), ("database", "Agent Memory"), ("database", "Inbox"), ("wiki", "Brain manual")],
     }
 
     def test_the_new_objects_and_nothing_else(self):
@@ -1143,7 +1145,7 @@ class TestTheDryRender(unittest.TestCase):
             plan = workspace.structure_plan(pack)
             with self.subTest(name):
                 self.assertEqual(plan["new"], self.EXPECTED_NEW[name])
-                self.assertEqual(len([e for e in plan["new"] if e[0] == "database"]), 5 if name == "company" else 3)
+                self.assertEqual(len([e for e in plan["new"] if e[0] == "database"]), 6 if name == "company" else 4)
                 self.assertEqual(len([e for e in plan["new"] if e[0] == "wiki"]), 3 if name == "company" else 1)
                 self.assertEqual(len([e for e in plan["new"] if e[0] == "teamspace"]), 1 if name == "company" else 0)
                 # Every other object the packs declare has another fate: nothing else is created.

@@ -50,6 +50,7 @@ failing closed: a group object, several people or a group in one value, a fetch 
 
 from __future__ import annotations
 
+import html
 import json
 import re
 from pathlib import Path
@@ -377,8 +378,25 @@ def _looks_like_schema(obj: dict) -> bool:
 _DS_TAG = re.compile(r'<data-source\b[^>]*\burl="(?:\{\{)?collection://([0-9a-fA-F-]{32,36})(?:\}\})?"')
 
 
+_DESCRIPTION = re.compile(r"^The description of this Data Source is: (.+)$", re.MULTILINE)
+_LAYOUT = re.compile(r"<page-layout\b[^>]*>(.*?)</page-layout>", re.DOTALL)
+
+
+def _presentation(found: List[str]) -> Dict[str, str]:
+    """{"description", "page_layout"} a fetch of a database or a data source shows, each "" when it shows none. The description's line
+    was observed on 24-12-2026; the layout's tag, there for a customized layout only, is as ``notion://docs/database-page-layouts`` words it."""
+    out = {"description": "", "page_layout": ""}
+    for text in found:
+        if text.lstrip().startswith(("{", "[")):
+            continue  # the result's envelope, whose text comes decoded after it
+        for key, pattern in (("description", _DESCRIPTION), ("page_layout", _LAYOUT)):
+            match = pattern.search(text.split("<views>", 1)[0] if key == "description" else text)
+            out[key] = out[key] or (match.group(1).strip() if match else "")
+    return out
+
+
 def parse_schema(response: Any) -> Optional[dict]:
-    """{"data_source_id", "title", "properties": {name: {"type", "options"?, "target"?, "two_way"?}}}
+    """{"data_source_id", "title", "properties": {name: {"type", "options"?, "target"?, "two_way"?}}, "description", "page_layout"}
     for a fetched data source, or None when no schema with a title property is found. The id
     and the title come from the ``<data-source-state>`` JSON (``url``, ``name``), else from the
     ``<data-source>`` tag's address. A property's type reads ``text``, ``person``, ``file`` where
@@ -425,12 +443,13 @@ def parse_schema(response: Any) -> Optional[dict]:
             if match:
                 data_source_id = checks.normalize_id(match.group(1))
                 break
-    return {"data_source_id": data_source_id, "title": title if isinstance(title, str) else None,
-            "properties": properties}
+    return dict({"data_source_id": data_source_id, "title": title if isinstance(title, str) else None,
+                 "properties": properties}, **_presentation(texts(response)))
 
 
 _DB_TAG = re.compile(r'<database\b[^>]*\burl="([^"]+)"')
 _TAG_OPEN = re.compile(r"<(database|page)\b([^>]*)>")
+_TEMPLATE = re.compile(r"<template\b([^>]*)>")
 _VIEW = re.compile(r'<view\b[^>]*\burl="(?:\{\{)?view://([0-9a-fA-F-]{32,36})(?:\}\})?"[^>]*>(.*?)</view>', re.DOTALL)
 
 
@@ -468,7 +487,7 @@ _PARENT_PAGE = re.compile(r'<parent-page\b[^>]*\burl="([^"]+)"')
 
 def parse_database(response: Any) -> Optional[dict]:
     """{"database_id", "deleted", "data_source_ids", "title", "parent_page_id", "icon", "views":
-    [{"view_id", "data_source_id", "name", "type"}]} of a fetched database, or None when the
+    [{"view_id", "data_source_id", "name", "type"}], "templates": [{"id", "name", "default"}], "description", "page_layout"} of a fetched database, or None when the
     result is not a database (its text starts with ``<database``; a page's content may hold a
     ``<database>`` tag of a child, which is not read here). Every id is 32 hex digits. A view
     whose ``dataSourceUrl`` is empty has no data source. The title is
@@ -508,7 +527,12 @@ def parse_database(response: Any) -> Optional[dict]:
                           "name": spec.get("name") if isinstance(spec.get("name"), str) else None,
                           "type": spec.get("type") if isinstance(spec.get("type"), str) else None,
                           "body": {k: spec[k] for k in _VIEW_BODY_KEYS if k in spec}})
-        return {"database_id": database_id, "deleted": _trashed(valued, bare),
+        templates = []
+        for match in _TEMPLATE.finditer(sources):  # listed in the database's fetch, not in its data source's own
+            attrs, _bare = tag_attributes(match.group(1))
+            templates.append({"id": checks.normalize_id(attrs.get("id") or attrs.get("url") or ""), "name": html.unescape(attrs.get("name") or ""),
+                              "default": attrs.get("default") == "true"})
+        return {"database_id": database_id, "deleted": _trashed(valued, bare), "templates": templates, **_presentation([body]),
                 "data_source_ids": data_source_ids, "views": views, "title": (schema or {}).get("title"),
                 "parent_page_id": checks.normalize_id(parent.group(1)) if parent else None,
                 "icon": valued.get("icon") or _state_icon(sources) or None}

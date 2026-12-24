@@ -17,11 +17,11 @@ Fixes go into the latest version. Earlier versions are not patched.
 **Files on your Mac.**
 
 - The binding files, in `~/.config/abrain`: ids, names and rights. Only your account can read them.
-- The state folder, `abrain-<your user id>` in the system's temporary folder: entity names, and the text the guard and the second look need. Keep it in a folder that is yours alone: if you point `TMPDIR` or `ABRAIN_STATE_DIR` at one other accounts can open, they may be able to read some of these files.
+- The state folder, `abrain-<your user id>` in the system's temporary folder: entity names, and the text the guard needs. Keep it in a folder that is yours alone: if you point `TMPDIR` or `ABRAIN_STATE_DIR` at one other accounts can open, they may be able to read some of these files.
 - Empty lock files, in `~/Library/Caches/abrain`, so that two sessions do not renew the same sign-in at once.
 - In a repository where you run `/abrain:setup`: a block of lines in its instruction file, and settings in `.claude/settings.json`.
 
-**Your `claude` command.** After a turn that touched Notion, the second look sends the reply, your recent messages and what the session read or wrote in Notion to Claude, through your own sign-in, in a call that has no tools. `ABRAIN_VERIFY=off` turns it off.
+**Your `claude` command.** The plugin does not run it, unless you set `ABRAIN_VERIFY=on`. Then, after a turn that touched Notion, the second look sends the reply, your recent messages and what the session read or wrote in Notion to Claude, through your own sign-in, in a call that has no tools.
 
 There is no telemetry and no server of the plugin's own. The full list is in [docs/privacy.md](docs/privacy.md).
 

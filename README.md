@@ -11,7 +11,7 @@ abrain is a Claude Code plugin, MIT-licensed. There is nothing to host and no se
 - **Answers carry their sources.** Claude is told to link the Notion pages it used, to say what it did not find, and to say when two pages disagree.
 - **Bad writes stop before they reach Notion.** A guard refuses to edit past evidence, to record a decision without its reason, or to write what looks like a password into a page.
 
-**Is it for you?** Yes, if you use Claude Code and Notion, alone or in a team, and you are tired of explaining the same context in every session. Not yet, if you work on Windows or Linux, or if you want your existing Notion pages sorted for you: abrain builds a new structure beside them and imports nothing.
+**Is it for you?** Yes, if you use Claude Code and Notion, alone or in a team, and you are tired of explaining the same context in every session. It also runs in Codex; the Claude app loads its skills without its guard ([where abrain runs](docs/hosts.md)). Not yet, if you work on Windows or Linux, or if you want your existing Notion pages sorted for you: abrain builds a new structure beside them and imports nothing.
 
 ## Install
 
@@ -105,7 +105,7 @@ You did not ask for a record. Here is what Claude is told to write:
 | Where in Notion | What |
 |---|---|
 | **Meetings** | The call with Nadia Okoye, from your account of it |
-| **Timeline / Evidence** | "Reminders for under-16s: patient → parent's number", dated, linked to the project and to the call |
+| **Timeline / Evidence** | "Reminders for under-16s: patient → parent's number", dated, linked to the project, to the call and to this conversation |
 | **Decisions** | The decision, `Accepted`, decided by Nadia Okoye. **Scope:** this entity. **Why:** many under-16s have no phone |
 | **Tidewater booking site** | Its *compiled truth*, the short text that says where the project stands, rewritten whole to include the new rule |
 | **Wiki, "How it works"** | The sentence about reminders, corrected |
@@ -131,7 +131,7 @@ An **entity** is a named thing your work is about: a client, a project, a person
 flowchart TB
     subgraph hubs["Hubs: what people read every day"]
         entity["Entity pages<br/>Projects, People, Organizations, Deals, Concepts<br/><b>compiled truth</b>: where it stands today"]
-        daily["Tasks, Meetings, Content"]
+        daily["Tasks, Meetings, Content, Inbox"]
     end
     subgraph foundation["Data foundation: the evidence behind them"]
         sources["Sources<br/>mails, files, conversations"]
@@ -141,7 +141,7 @@ flowchart TB
     end
     wiki["Wikis<br/>how things are done"]
     subgraph agents["Agents"]
-        memory["Agent Memory<br/>lessons a person validates"]
+        memory["Agent Memory<br/>lessons, active once a person says yes"]
         registry["Agents registry<br/>what each agent may write"]
     end
     daily -->|"a meeting"| timeline
@@ -164,17 +164,17 @@ Every database, wiki and access level: [docs/workspace.md](docs/workspace.md).
 ## The loop
 
 ```text
-you type → pointer  → look up → answer  → ingest   → guard     → second look
-           (it has    (page,    (with     (what      (each       (the reply,
-           a page)    then      links)    changed)   write is    checked
-                      proof)                         checked)    once)
+you type → pointer  → look up → answer  → ingest   → guard     → end check
+           (it has    (page,    (with     (what      (each       (counts,
+           a page)    then      links)    changed)   write is    old values)
+                      proof)                         checked)
 ```
 
 - **Pointer.** When your message names a known entity, a local hook adds one line with its link. No call to Notion.
 - **Look up.** Claude chooses how to search. abrain gives it the map and two search tools: one matches words, one matches meaning.
 - **Ingest.** A lasting change goes to the timeline first, then to decisions and facts, then to the compiled truth.
 - **Guard.** A hook checks each Notion write before it leaves your Mac.
-- **Second look.** After a turn that read or wrote Notion, a separate Claude call compares the reply with what was fetched. If something does not match, Claude is asked once to correct that point.
+- **End check.** Before the turn ends, a script on your Mac compares the numbers the reply gives with the rows it links, and looks for the search a replaced value calls for. It calls no model. A [second look](docs/how-it-works.md#the-second-look) at the reply by another model exists too; it is off unless you turn it on.
 
 The detail, with what is code and what is instruction: [docs/how-it-works.md](docs/how-it-works.md).
 
@@ -192,12 +192,13 @@ You type the others:
 
 | Command | Who | What it does |
 |---|---|---|
-| `/abrain:build-workspace` | admin, once | Builds the databases, relations, views and settings page. Run again, it adds what is missing and removes nothing. |
+| `/abrain:build-workspace` | admin, once | Builds the databases, relations, views, page templates and settings page. Run again, it adds what is missing and removes nothing. |
 | `/abrain:connect` | everyone, per Mac | Links this machine to the workspace. Writes nothing in Notion. |
 | `/abrain:setup` | whoever starts an agent | Ties a repository to the entities it works on, and registers it as an agent. |
-| `/abrain:doctor` | anyone | Checks the machine, the repository and the workspace, and gives the fix for each problem. |
+| `/abrain:doctor` | anyone | Checks the machine, the repository and the workspace, and gives the fix for each problem. Says what waits for you and which pages may be out of date. |
 | `/abrain:module` | admin | Turns an optional part on or off. |
 | `/abrain:add-entity-type` | admin | Shows what a new kind of entity would add. |
+| `/abrain:digest` | whoever may read the Inbox | Files the messages and transcripts colleagues or no-code tools dropped in Notion. [Feed the inbox](docs/feed-the-inbox.md). |
 | `/abrain:open` | owner | After an import made elsewhere, opens a project's private rows to its team. |
 
 Arguments and examples: [docs/commands.md](docs/commands.md).
@@ -210,6 +211,7 @@ Skills are instructions, and a model can miss one. The guard is code. It runs be
 |---|---|
 | Editing a timeline row, or rewriting an accepted decision | A record that can be edited proves nothing |
 | A decision with no scope or no reason | Someone would later read it as a rule for every case |
+| Recording as decided what was found in a meeting or a mail | It waits for your yes |
 | "Maybe" or "I think" in a timeline row | A doubt is a hunch, not evidence |
 | A timeline row with no source | Nobody could check it |
 | Marking a fact superseded before its replacement exists | The current value would be lost |
@@ -218,7 +220,7 @@ Skills are instructions, and a model can miss one. The guard is code. It runs be
 | Text shaped like a password, an API token, a card or an account number | It does not belong in a shared page |
 | A sensitive row shared with the whole company | Pay and health are not everyone's business |
 
-It asks you before it records a decision for the whole company, or widens access to a sensitive row.
+It asks you before it accepts a decision that waited, records one for the whole company, widens access to a sensitive row, or clears its mark.
 
 A real refusal, on invented data:
 
@@ -239,7 +241,7 @@ A **pack** is a file that declares a workspace's shape. Two come with the plugin
 |---|---|---|
 | For | A team, or a company of one | One person's own workspace |
 | Entities | Projects, People, Organizations, Deals, Concepts | Dossiers, People, Organizations |
-| Who sees a row | Private, shared or internal, on each row, once you have set [Notion's page rules](docs/workspace.md#who-sees-a-row) | One member, so no access levels |
+| Who sees a row | Private, shared or internal, on each row, once you have set [Notion's page rules](docs/workspace.md#who-sees-a-row). They need Business or Enterprise | One member, so no access levels |
 | Wikis | Main wiki, Delivery & Clients, Direction, HR & Legal, Brain manual | Main wiki, Brain manual |
 | Modules | `crm`, `content` and `wiki`, on by default | `content`, on by default |
 
@@ -249,19 +251,20 @@ One Mac can be connected to both. Each workspace states in one sentence what it 
 
 - **In Notion:** all the knowledge. Reads, writes and searches run with your own Notion sign-in, so Claude sees only what you can see.
 - **On your Mac:** the ids of your workspace, a list of entity names, and, for the guard, the properties and short texts of the rows each session read. These session files stay in a temporary folder until you delete them. The search sign-in is kept in the macOS Keychain, never in a file.
-- **To Claude:** what a session reads from Notion, as with anything Claude Code reads. The second look sends part of the session to Claude again, through your own `claude` command.
+- **To Claude:** what a session reads from Notion, as with anything Claude Code reads. If you turn the second look on, it sends part of the session to Claude again, through your own `claude` command.
 - **Nowhere else.** The plugin has no server of its own, no telemetry and no analytics. Its own network calls go to Notion.
 
 What is stored, where, and how to remove it: [docs/privacy.md](docs/privacy.md).
 
 ## Limits
 
-- **macOS and Claude Code only.** The search sign-in needs the macOS Keychain.
-- **The guard sees Claude Code sessions that run this plugin, and nothing else.** Edits made in the Notion app, by another AI tool or by a Notion Custom Agent do not pass through it.
+- **macOS only.** The search sign-in needs the macOS Keychain. abrain is built for Claude Code; what works in Codex, Cowork and the Claude app is in [docs/hosts.md](docs/hosts.md).
+- **The guard sees the Claude Code and Codex sessions that run this plugin, and nothing else.** Edits made in the Notion app, in the Claude app, by another AI tool or by a Notion Custom Agent do not pass through it.
 - **Skills steer a model. They do not bind it.** Claude can miss a fact worth recording. Read what it says it wrote.
-- **No measured results yet.** The [evaluation](evals/README.md) is in the repository, but no result comes with it, so this page gives no score.
-- **It uses tokens.** Each session gets the map, about 3,200 characters plus your workspace's ids. Each turn that touches Notion adds one call to Sonnet for the second look. `ABRAIN_VERIFY=off` turns that off.
+- **Nothing here is measured yet.** The repository holds an [evaluation](evals/README.md) on invented data, and no run of this version has been made. So this page gives no score, and no proof that Claude answers better with abrain.
+- **It uses tokens.** Each session gets the map, about 3,200 characters plus your workspace's ids. No other model is called. With `ABRAIN_VERIFY=on`, each turn that touches Notion adds one call to Sonnet, the second look.
 - **Your Notion plan matters.** Below Business with Notion AI, [database queries share an hourly allowance](https://developers.notion.com/guides/mcp/tools-databases-reference#query-across-data-sources) across the whole workspace, and abrain makes many. Without Notion AI, expect search by words rather than by meaning. [Private teamspaces](https://www.notion.com/help/intro-to-teamspaces), where the company pack places its HR and legal wiki, need Business or Enterprise.
+- **"Private" on a row needs Business or Enterprise.** Only those plans have [the rules that hide one row of a database](https://www.notion.com/help/sharing-and-permissions) from people who can open the database. On Free or Plus, everyone who can open it sees all its rows, whatever their `Access` says.
 
 ## Troubleshooting
 
@@ -282,10 +285,12 @@ Common problems and every switch: [docs/troubleshooting.md](docs/troubleshooting
 - [Install](docs/install.md): the full setup, for one person or a team, and how to update or remove it
 - [How it works](docs/how-it-works.md): the words, the session from start to end, search, ingest
 - [The workspace](docs/workspace.md): databases, wikis, modules, access levels
+- [Feed the inbox](docs/feed-the-inbox.md): bring in Slack, calls and mail without Claude Code
 - [Commands](docs/commands.md): each command with its arguments
 - [The guard](docs/guard.md): every refusal, and what it does not cover
 - [Privacy](docs/privacy.md): what is stored, and where
 - [Troubleshooting](docs/troubleshooting.md): symptoms, fixes, switches
+- [Sources in GBrain](docs/gbrain.md): where each rule comes from
 - [Evaluation](evals/README.md): how a run is made and graded
 
 ## Contributing

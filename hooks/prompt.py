@@ -10,6 +10,8 @@ nothing of the plugin but ``lib/reflex.py``, which imports nothing of it either:
   that a later read in the session is not answered as part of an old run (an old /abrain:open's
   list, an old build's next call). The run's file is renamed, never deleted. This comes first,
   whatever follows.
+- What a second look that could not run has to say (``lib/verify.py``, ``keep_notice``): it ran in the background, whose messages
+  Claude Code does not show, so the person reads it here, once, as ``systemMessage``.
 - Push-based context, GBrain's retrieval reflex (``lib/reflex.py``): when the prompt names an
   entity page of this machine's alias table, one line of fact per page, at most three, each page
   once per session, as ``additionalContext`` "alongside the submitted prompt"
@@ -51,6 +53,19 @@ def run_file(session_id, env=None):
     return os.path.join(session_folder(session_id, env), "run", "run.json")
 
 
+def look_notice(session_id, env=None):
+    """What a background look left for the person, taken out of its file so that it is said once."""
+    path = os.path.join(session_folder(session_id, env), "verify-notice.txt")
+    if not os.path.exists(path):
+        return ""
+    taken = "%s.%d" % (path, os.getpid())
+    os.replace(path, taken)
+    with open(taken, "r", encoding="utf-8") as handle:
+        text = handle.read().strip()
+    os.unlink(taken)
+    return text
+
+
 def pointer_text(hook_input, env=None):
     env = os.environ if env is None else env
     if str(env.get("ABRAIN_REFLEX") or "").strip().lower() in ("off", "0", "false", "no"):
@@ -67,9 +82,15 @@ def main() -> int:
     path = run_file(str(hook_input.get("session_id") or ""))
     if os.path.exists(path):
         os.replace(path, path[:-len("run.json")] + "closed-run.json")
+    out = {}
+    notice = look_notice(str(hook_input.get("session_id") or ""))
+    if notice:
+        out["systemMessage"] = notice
     text = pointer_text(hook_input)
     if text:
-        sys.stdout.write(json.dumps({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": text}}))
+        out["hookSpecificOutput"] = {"hookEventName": "UserPromptSubmit", "additionalContext": text}
+    if out:
+        sys.stdout.write(json.dumps(out))
     return 0
 
 

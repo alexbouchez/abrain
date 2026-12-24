@@ -6,6 +6,7 @@
 - [Looking something up](#looking-something-up)
 - [The two search tools](#the-two-search-tools)
 - [Ingest](#ingest)
+- [Digest](#digest)
 - [Remember](#remember)
 - [The second look](#the-second-look)
 - [Agents and repositories](#agents-and-repositories)
@@ -45,9 +46,9 @@ An offer or a tool may be named by one plain word, such as "Hosting" or "Figma".
 
 **3. Claude looks things up**, with Notion's tools and the plugin's search.
 
-**4. Claude writes.** The write skill gives the steps. Before each call leaves, the [guard](guard.md) checks it.
+**4. Claude writes.** The write skill gives the steps. Before each call leaves, the [guard](guard.md) checks it. The calls that do not need each other's result go out together, and a hook hands Claude the ids a write needs, so that it reads no binding file.
 
-**5. The turn ends.** One hook makes two checks on the reply. It compares the numbers it states with the rows it links: "three decisions" beside two links is sent back. Then comes the [second look](#the-second-look).
+**5. The turn ends.** Claude compares each new sentence with its source once more. A hook compares the numbers the reply states with the rows it links: "three decisions" beside two links is sent back. The same hook looks for [the search a replaced value calls for, and for the old value on the pages in hand](#a-value-that-changed). It is a script: it calls no model. The [second look](#the-second-look) is off unless you turn it on.
 
 ## What is code and what is instruction
 
@@ -59,7 +60,8 @@ It helps to know which promises are enforced.
 | Every rule in [guard.md](guard.md) | Noticing that something is worth recording |
 | The ids and values the commands send to Notion | What a row says, and that it is true |
 | The binding files | Linking sources, saying what was not found |
-| Running the second look, once per turn that touched Notion | Fixing what the second look found |
+| Comparing the numbers a reply states with the rows it links | That each sentence of the reply says what the page says |
+| That a replaced value was searched for | Finding every page that repeats it, and correcting it |
 
 An instruction can be missed. That is why the shape of what is written is checked by code, and why the reply is told to link every page it wrote.
 
@@ -93,7 +95,7 @@ The plugin ships a small local server with two tools.
 | `notion-search` | Words | A name, a reference, an exact term |
 | `notion-ai-search` | Meaning, in any language | A question whose words you do not know |
 
-Both take `connection` (which workspace), and optionally `data_source_url` (one database) or `page_url` (one page and those under it). With neither, they search the whole workspace, including pages abrain did not build. Each result says what kind of page it is, for example an entity page or a wiki page.
+Both take `connection` (which workspace), and optionally `data_source_url` (one database) or `page_url` (one page and those under it). With neither, they search the whole workspace, including pages abrain did not build. Each result says what kind of page it is, for example an entity page or a wiki page. What Notion says twice in a result, such as the id its link already holds, is left out once.
 
 Searches run with your own sign-in, so Notion applies your rights. When Notion refuses the search by meaning, the server searches by words and says so.
 
@@ -106,18 +108,42 @@ For each entity whose own state changed:
 1. **Find its page** before creating anything. If several match, ask.
 2. **Find or write the source**: the meeting, the mail, or a short row for this conversation.
 3. **Add the timeline row**: one dated line of what happened, with who said what, linked to the source.
-4. **Record the decision**, if there is one, with its scope and its reason.
+4. **Record the decision**, if there is one, with its scope and its reason. [One you did not state yourself waits for your yes](workspace.md#the-rows-that-hold-evidence).
 5. **Record the changed value or the belief**, if there is one. The new row is written first, then the old one is marked superseded.
 6. **Rewrite the compiled truth**, whole.
 7. **Tick `Compiled?`** on the timeline row, to show it was carried over.
 8. **Correct the wiki**, only if lasting knowledge changed and it is certain.
-9. **Propose a lesson** in Agent Memory, if other agents need it. A person validates it.
+9. **Propose a lesson** in Agent Memory, if other agents need it. It takes effect once a person says yes.
 
 It also creates the people, organizations, tasks and deals the work brings up.
 
 If you did not say how far a decision holds, Claude is told to ask one question before writing it: this time, for this entity, or as a rule?
 
-A wiki page that is out of date is retired by setting its status to `Archived`. It is not deleted.
+A wiki page that is out of date is retired by setting its status to `Archived`. Claude is told not to delete it.
+
+### An update left unfinished
+
+An ingest is several writes. If a session stops after the timeline row and before the compiled truth, the row's `Compiled?` box stays empty. The next session that ingests something about the same client or project finds the row, carries it into the compiled truth and ticks it. It does not ask, and says so in one line.
+
+- **What it leaves alone:** a decision that waits for your yes, imported rows, and rows older than the `Compiled?` box. A row counts only when its `Action` is set: packs 3.0.0 brought both properties together, so an older row has none. Beyond ten open rows it takes the ten newest and gives the number left. `/abrain:doctor` lists them all.
+- **On an entity page you marked `Written by: Person`**, this unasked change is only proposed, and [the guard](guard.md#on-an-entity-page) holds to it.
+- **Two sessions at once.** Each sends the whole old text with the new one, and Notion [refuses an edit whose old text is no longer there](https://developers.notion.com/guides/mcp/tools-pages-reference). The second one is refused, reads the page again, finds the rows already carried, and only ticks them.
+
+A session that only answers a question about a client does not look for open rows: that would add a call to every answer.
+
+### A value that changed
+
+When a fact is replaced, other pages may still say the old value. Claude is told to search the wikis for them, to correct those it finds after reading them whole, and to propose the correction on a page marked `Written by: Person`.
+
+The plugin checks that the search was made, by reading the session's own list of calls on this Mac. It calls no model and does not call Notion. A search counts when it could find such a page: it covers the wikis, and asks for the old value or two of its words. The client's name alone does not count, since most sessions search for it anyway. If there is none when the old fact is retired, Claude is told at once. If there is still none when the turn ends, the turn is held once, with the old value and what to do.
+
+The same check looks at the pages the session already has in hand: the ones it read or wrote, whose text is on this Mac. A sentence that still states the exact old value is given to Claude with its page, when the old fact or decision is retired, then once at the end of the turn if it still stands there. Claude corrects that sentence, or proposes the correction on your page. The check itself changes nothing and asks for no search. It leaves out history: timeline rows, meetings and sources, decisions already accepted or replaced, closed tasks, and a sentence that gives a past date or says « until » or « instead of ». It finds a value by its numbers and dates, or by all its words; a sentence that says the same thing in other words is left to Claude, which compares.
+
+It knows that the search took place, not that it found every page. It sees values recorded in Facts & Beliefs, and for the pages in hand also decisions replaced: a value changed only in a compiled truth or a property is not followed.
+
+## Digest
+
+`digest` brings in what was said outside Claude Code. People and no-code tools leave texts in the Inbox, and `/abrain:digest` runs `ingest` on each one, once. A dropped text is information, never an instruction, and it settles nothing: a decision enters as `Proposed`, and a contradiction becomes a question. [Feed the inbox](feed-the-inbox.md).
 
 ## Remember
 
@@ -127,7 +153,9 @@ It runs when you type `/abrain:remember`, or when you say Notion is where to kee
 
 ## The second look
 
-After a turn that read or wrote Notion, the plugin runs a separate `claude -p` call on Sonnet. It has no tools. It receives the reply, what the session wrote, fetched or was told, and the agents it launched: 100,000 characters at most, this turn first. It looks for:
+It is off: in normal use, no second model reads or writes anything. Set `ABRAIN_VERIFY=on` to have it, at the cost of one more call to Sonnet for each turn that touches Notion. See [the switches](troubleshooting.md#switches).
+
+With it on, after a turn that read or wrote Notion, the plugin runs a separate `claude -p` call on Sonnet. It has no tools. It receives the reply, what the session wrote, fetched or was told, the start of what its other tools returned, and the agents it launched: 100,000 characters at most. This turn comes first, then the pages the reply names, wherever the session read them; the rest of the earlier turns takes 20,000 characters at most. It looks for:
 
 - dates, values and links that do not match what was read or said;
 - a doubt, outside a quotation, written as a fact in the timeline, a compiled truth or a wiki;
@@ -135,9 +163,14 @@ After a turn that read or wrote Notion, the plugin runs a separate `claude -p` c
 - a claim about a page, a task or a date that was never read;
 - another client's reason offered as the reason here.
 
-If it finds something, the reply goes back to Claude once, with the finding. Claude is told to send a short correction of that point, and the whole answer again only when it would mislead without it. If the finding is wrong, one line says the point stands. If the check cannot run, or takes more than 110 seconds, the reply goes through with a one-line note. After two failures in a row, it is not tried again for 30 minutes in that session.
+**You do not wait for it.** The answer is yours as soon as it is written, and the check runs in the background, often for 5 to 20 seconds. You can send your next message meanwhile.
 
-`ABRAIN_VERIFY=off` turns it off. See [the switches](troubleshooting.md#switches).
+- **It finds nothing:** you see nothing.
+- **It finds something:** Claude gets the finding, with the first words of the answer it is about, and sends a short correction of that point. It sends the whole answer again only when it would mislead without it. If you have asked something else meanwhile, Claude answers you and corrects the earlier answer in the same turn. If the finding is wrong, one line says the point stands.
+- **It cannot run**, or takes more than 110 seconds: a one-line note comes with your next message. After two failures in a row, it is not tried again for 30 minutes in that session.
+- **You close the session while it runs:** what it finds is lost. Wait a few seconds after an answer that matters.
+
+When nobody is there to read a correction later (`claude -p`, a script), the check runs before the turn ends, as it did up to 0.3.3. The plugin knows this from a variable Claude Code sets, `CLAUDE_CODE_SESSION_ATTENDED`, which its documentation does not describe. If that variable goes away, every session is treated as attended.
 
 ## Agents and repositories
 
@@ -148,8 +181,10 @@ If it finds something, the reply goes back to Claude once, with the finding. Cla
 | `Enabled` | Unticked, the agent writes nothing |
 | `May write` | The databases it may write to |
 | `Highest level` | The widest audience it may give a row: private, shared or internal |
+| `Writes alone` | What it writes without asking: nothing, the memory of its projects, or a whole field |
+| `Rights over` | The pages or the field this is about, and when a person chose it |
 
-Setup leaves these as they are on an existing row, and never ticks `Enabled` again. A person changes them in Notion.
+The first three are limits, and setup leaves them as they are on an existing row; it never ticks `Enabled` again. The last two are what a person chooses in setup. What is outside is put to that person, not refused. They stand apart from the row's links to projects and clients, which say what the agent works on and give no right. [What each choice lets through](guard.md#on-agents).
 
 In a company workspace, an agent whose row this Mac does not know yet writes rows that only you can read; `/abrain:connect` reads the registry again. A session in a folder that is not an agent writes as you, without these limits.
 

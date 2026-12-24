@@ -143,7 +143,7 @@ class TestTheTools(ServerCase):
                                           "connection's notion-search):"), search[:200])
         self.assertTrue(ai.startswith("abrain's AI search of a bound Notion workspace (this plugin's own server):"), ai[:200])
         for text in (search, ai):
-            self.assertIn("(the connection's notion-fetch).", text)
+            self.assertIn("(mcp__<connection>__notion-fetch; this server has none).", text)
             for gone in ("use it, not", "takes no workspace", "workspace set to", "with workspace", "connection set to"):
                 self.assertNotIn(gone, text)
         for tool in listed.values():
@@ -174,7 +174,7 @@ class TestTheTools(ServerCase):
         for env, ending in (({ns.CONTRACT_SWITCH: "off"}, "A highlight is an excerpt; a page's whole text and a row's properties come from a fetch "
                                                           "(the connection's notion-fetch)."),
                             ({}, "A highlight is an excerpt, cut short and without its page mentions; a page's whole text and a row's "
-                                 "properties come from a fetch (the connection's notion-fetch).")):
+                                 "properties come from a fetch (mcp__<connection>__notion-fetch; this server has none).")):
             with mock.patch.dict(os.environ, env):
                 if not env:
                     os.environ.pop(ns.CONTRACT_SWITCH, None)
@@ -263,20 +263,22 @@ class TestTheEvidenceContract(ServerCase):
         wiki = self.bindings[COMPANY]["pages"]["wiki"]["data_source_id"]
 
         def row(title, source, path):
-            return {"id": new_id("6b6b"), "title": title, "url": url_of(new_id("6b6b")), "type": "page", "highlight": "x **y**",
+            ident = new_id("6b6b")
+            return {"id": ident, "title": title, "url": url_of(ident), "type": "page", "highlight": "x **y**",
                     "timestamp": "2026-12-01T00:00:00.000Z", "path": path, "verification": {"state": "unverified"},
                     "parent_data_source_url": "collection://%s" % source}
+        history, block = new_id("6d6d"), new_id("6e6e")
         return [row("Marlow Bakery", dbs["Organizations"]["data_source_id"], "Organizations"),
                 row("Day rate 2026", dbs["Decisions"]["data_source_id"], "Data foundation / Decisions"),
                 row("Kick-off held", dbs["Memory"]["data_source_id"], "Memory"),               # an older binding's name: the pack's present one
                 row("Send the note", dbs["Tasks"]["data_source_id"], "Tasks"),
                 row("How we bill", wiki, "Company wiki"),
                 row("Elsewhere", new_id("6c6c"), "Another database"),
-                {"id": new_id("6d6d"), "title": "History — Marlow Bakery (1)", "url": url_of(new_id("6d6d")), "type": "page", "highlight": "",
+                {"id": history, "title": "History — Marlow Bakery (1)", "url": url_of(history), "type": "page", "highlight": "",
                  "timestamp": "x", "path": "Organizations / Marlow Bakery", "verification": {"state": "unverified"}},
                 {"id": dbs["Projects"]["database_id"], "title": "Projects", "url": url_of(dbs["Projects"]["database_id"]), "type": "database",
                  "highlight": "", "timestamp": "x", "path": "Data foundation", "verification": {"state": "unverified"}},
-                {"id": new_id("6e6e"), "title": "A block", "url": url_of(new_id("6e6e")), "type": "block", "highlight": "", "timestamp": "x", "path": "x"}]
+                {"id": block, "title": "A block", "url": url_of(block), "type": "block", "highlight": "", "timestamp": "x", "path": "x"}]
 
     def notion_text(self, kind="workspace_search"):
         """Notion's answer as its hosted server writes it: compact JSON, its text unescaped."""
@@ -300,8 +302,46 @@ class TestTheEvidenceContract(ServerCase):
                           "row of Tasks", "wiki page", "page of another database", "page", "database Projects", None])
         original = json.loads(notion)
         for before, after in zip(original["results"], data["results"]):
-            self.assertEqual({k: v for k, v in after.items() if k != "kind"}, before)   # nothing of Notion's dropped or changed
+            self.assertEqual({k: v for k, v in after.items() if k != "kind"}, {k: v for k, v in before.items() if k != "id"})   # the id is in the url
         self.assertEqual(list(data)[:2], ["results", "type"])
+
+    def test_an_id_the_address_holds_is_not_said_twice(self):
+        """A hit's id is the 32 digits its address ends with. An id the address does not hold stays, and so does everything of a hit
+        from a connected source, whose address is that source's own."""
+        ident, other = new_id("6b6b"), new_id("6c6c")
+        kept = [{"id": other, "title": "Another id", "url": url_of(ident), "type": "page"},
+                {"id": ident, "title": "No address", "type": "page"},
+                {"id": ident, "title": "A block of a page", "url": url_of(other) + "#" + ident.replace("-", ""), "type": "block"},
+                {"id": ident, "title": "Quote.pdf", "url": "https://drive.example.com/file/%s" % ident.replace("-", ""), "type": "google-drive",
+                 "highlight": "x", "timestamp": "x", "path": "Shared"},
+                {"id": 7, "title": "An odd id", "url": url_of(ident), "type": "page"},
+                {"id": ident, "title": "A look-alike host", "url": url_of(ident).replace("app.notion.com", "app.notion.com.example.net"), "type": "page"}]
+        FakeNotion.seen["text"] = json.dumps({"results": kept + [{"id": ident, "title": "Plain", "url": url_of(ident), "type": "page"}], "type": "workspace_search"})
+        got = json.loads(self.answer()["content"][0]["text"])["results"]
+        for before, after in zip(kept, got):
+            self.assertEqual({k: v for k, v in after.items() if k != "kind"}, before)
+        self.assertEqual(got[-1], {"title": "Plain", "url": url_of(ident), "type": "page", "kind": "page"})
+
+    def test_a_database_shared_by_several_hits_gives_its_address_once(self):
+        """Its ``kind`` names the database; ``data_sources`` gives that name's address. A database only one hit has keeps it there, and so
+        does one the binding does not name, whose address is nowhere else."""
+        dbs = self.bindings[COMPANY]["databases"]
+        rows = self.hits()
+        meetings = [dict(rows[1], id=new_id("6b6b"), title="Decision %d" % n) for n in range(3)]
+        meetings = [dict(m, url=url_of(m["id"])) for m in meetings]
+        FakeNotion.seen.update(text=json.dumps({"results": meetings + [rows[0], rows[5], dict(rows[5], title="Again")], "type": "workspace_search"}), structured=True)
+        answer = self.answer()
+        for data in (json.loads(answer["content"][0]["text"]), answer["structuredContent"]):
+            self.assertEqual(data["data_sources"], {"Decisions": "collection://%s" % dbs["Decisions"]["data_source_id"]})
+            self.assertEqual([h["title"] for h in data["results"]], ["Decision 0", "Decision 1", "Decision 2", "Marlow Bakery", "Elsewhere", "Again"])
+            self.assertEqual([h["kind"] for h in data["results"][:3]], ["back-office row of Decisions"] * 3)
+            self.assertEqual([h.get("parent_data_source_url") for h in data["results"]],
+                             [None] * 3 + ["collection://%s" % dbs["Organizations"]["data_source_id"]] + [rows[5]["parent_data_source_url"]] * 2)
+            for before, after in zip(meetings, data["results"]):
+                self.assertEqual({k: after[k] for k in ("title", "url", "type", "highlight", "timestamp", "path", "verification")},
+                                 {k: before[k] for k in ("title", "url", "type", "highlight", "timestamp", "path", "verification")})
+        off = self.answer(env={ns.CONTRACT_SWITCH: "off"})
+        self.assertEqual(off["structuredContent"], json.loads(FakeNotion.seen["text"]))
 
     def test_the_structured_copy_carries_the_same_labels(self):
         """Notion's hosted search sends its JSON twice: as text and as structuredContent; a client may give the
@@ -359,11 +399,12 @@ class TestTheEvidenceContract(ServerCase):
                          "page of another database")      # a pack that cannot be read labels what it can
 
     def test_the_contract_costs_little_and_orders_nothing(self):
-        """What it adds, measured: the two descriptions grow by under 100 characters together, and a hit
-        by under 60; the words added order nothing."""
+        """What it adds, measured: the two descriptions grow by under 140 characters together, and a hit does not grow: its kind takes
+        no more than the second copy of its id did; the words added order nothing. 46 of the characters name the connection's fetch and say
+        this server has none: without them a light model called a fetch tool that does not exist in about 7 sessions of 10, with them in 4."""
         on, off = ns.tools(True), ns.tools(False)
         added = sum(len(a["description"]) - len(b["description"]) for a, b in zip(on, off))
-        self.assertLess(added, 100)
+        self.assertLess(added, 140)
         for tool in on:
             self.assertLess(len(json.dumps(tool)), 1500, tool["name"])
             for gone in ("must", "never", "only when", "use it", "always"):
@@ -371,7 +412,7 @@ class TestTheEvidenceContract(ServerCase):
         FakeNotion.seen["text"] = notion = self.notion_text()
         labelled = self.answer()["content"][0]["text"]
         per_hit = (len(labelled) - len(notion) - len(',"search":"notion-search: words"')) / 8.0
-        self.assertLess(per_hit, 60)
+        self.assertLess(per_hit, 1)
         for kind in ("entity page of", "back-office row of", "row of", "wiki page", "page", "database"):
             self.assertNotIn("must", kind)
 

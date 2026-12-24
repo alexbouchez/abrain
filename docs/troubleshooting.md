@@ -38,10 +38,11 @@ Start with `/abrain:doctor`. It compares this Mac, this repository and the live 
 |---|---|
 | "is not signed in to this search server" | Run the sign-in line it prints, once, in a terminal. Until then Claude uses the Notion connection's own search |
 | The sign-in was refused | You approved another workspace, or another account. Run the line again and pick the right workspace at the top of Notion's page |
+| `usage_limit_reached` when Claude queries a database | Below Business with Notion AI, [an hourly allowance](https://developers.notion.com/guides/mcp/tools-databases-reference#query-across-data-sources) is shared by the whole workspace. The message says when it resets. The query itself is right |
 | Every search is by words | Notion refused the search by meaning. It needs [Notion AI](https://developers.notion.com/guides/mcp/tools-search-reference) |
 | "name the workspace" | Several workspaces are connected, and the search has to say which. Claude normally does this on its own |
 | Claude does not find a page you know exists | Search returns ranked excerpts, not everything. Give it the link, and add the name people use to the page's `Aliases` |
-| No pointer line for a new entity | The local list is refreshed by `/abrain:connect` and `/abrain:doctor` |
+| No pointer line for a new entity | The local list is refreshed by `/abrain:connect` and `/abrain:doctor`. One over 7 days old is not used, and the start of the session says so |
 | No pointer line for an offer or a tool | A name of one plain word counts only inside a sentence, with its capital: "open it in Figma", not "Figma is down". Add an alias of several words to its page, then run `/abrain:doctor` |
 | A pointer line to your own page | Run `/abrain:doctor` once. It finds your page by its `Notion user`, or by your Notion name when that is empty |
 
@@ -67,9 +68,10 @@ A refusal always gives its reason. Claude usually corrects itself. When it does 
 
 | You see | Why |
 |---|---|
-| A short correction follows Claude's answer | The second look found a mismatch, or a number in the reply did not match the rows it links |
-| "the reply's second look did not run" | The check took more than 110 seconds, or `claude` could not start. The reply went through unchecked. After two failures in a row, the check is left out for 30 minutes in that session. Why each one failed is in `verify.jsonl`, in the session's folder of the [state folder](privacy.md) |
-| Each turn takes longer | The second look runs after a turn that touched Notion. `ABRAIN_VERIFY=off` turns it off |
+| A short correction follows Claude's answer | A number in the reply did not match the rows it links, or a replaced value was not looked for in the wikis |
+| The correction comes a few seconds later, or beside your next answer | You set `ABRAIN_VERIFY=on`, and the second look found a mismatch. It runs in the background: you do not have to wait for it |
+| "the reply's second look did not run" | You set `ABRAIN_VERIFY=on`, and the check took more than 110 seconds, or `claude` could not start. That reply was not checked; the note comes with your next message. After two failures in a row, the check is left out for 30 minutes in that session. Why each one failed is in `verify.jsonl`, in the session's folder of the [state folder](privacy.md) |
+| A `claude -p` run takes longer after it touched Notion | With `ABRAIN_VERIFY=on`, the second look runs there before the turn ends, since nobody would read a later correction |
 
 ## Things to say to Claude
 
@@ -81,14 +83,15 @@ A refusal always gives its reason. Claude usually corrects itself. When it does 
 
 ## Switches
 
-Set them in the environment Claude Code starts from, for example `ABRAIN_VERIFY=off claude`.
+Set them in the environment Claude Code starts from, for example `ABRAIN_REFLEX=off claude`.
 
 | Variable | Effect |
 |---|---|
-| `ABRAIN_VERIFY=off` | No second look |
+| `ABRAIN_VERIFY=on` | A [second look](how-it-works.md#the-second-look) by Sonnet at each reply that touched Notion. Without it, no second model runs |
 | `ABRAIN_REFLEX=off` | No pointer line when a message names an entity |
 | `ABRAIN_SCOPED_READ=off` | The start-up text leaves out one sentence: that another entity's decision is context, not the answer |
-| `ABRAIN_EVIDENCE_CONTRACT=off` | Search returns Notion's own results, without the kind of page beside each |
+| `ABRAIN_EVIDENCE_CONTRACT=off` | Search returns Notion's own results, without the kind of page beside each, and with what they say twice |
+| `ABRAIN_WHOLE_RESULTS=on` | `/abrain:doctor` leaves every Notion result whole in the conversation, instead of a short text beside its findings |
 | `ABRAIN_BINDING_PATH=<folder>` | Another folder for the binding files |
 | `ABRAIN_STATE_DIR=<folder>` | Another folder for the [state files](privacy.md#on-your-mac) |
 

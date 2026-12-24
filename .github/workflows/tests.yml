@@ -2,6 +2,7 @@ name: Tests
 
 on:
   push:
+    branches: ["**"]  # not on a tag: its commit was tested on its branch
   pull_request:
 
 permissions:
@@ -29,7 +30,7 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - name: Run the tests
-        run: python3 -B -m unittest discover -s lib/tests
+        run: python3 lib/tests/run_parallel.py
       - name: Check that no generated or local file is tracked
         run: |
           if git ls-files | grep -E '(^|/)(__pycache__|\.DS_Store|\.env)(/|$)|\.pyc$|^evals/results/'; then

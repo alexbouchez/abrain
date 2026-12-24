@@ -7,6 +7,7 @@ What `/abrain:build-workspace` makes, and what each part is for.
 - [Databases](#databases)
 - [The rows that hold evidence](#the-rows-that-hold-evidence)
 - [Who wrote a page](#who-wrote-a-page)
+- [How a page ages](#how-a-page-ages)
 - [What is yours, what is Claude's](#what-is-yours-what-is-claudes)
 - [Wikis](#wikis)
 - [Modules](#modules)
@@ -17,7 +18,7 @@ What `/abrain:build-workspace` makes, and what each part is for.
 
 | Page | What is in it | Who opens it |
 |---|---|---|
-| **Hubs** | Entities, Tasks, Meetings, Content | Everyone, every day |
+| **Hubs** | Entities, Tasks, Meetings, Content, the Inbox | Everyone, every day |
 | **Data foundation** | Timeline / Evidence, Decisions, Facts & Beliefs, Sources | People checking something; agents |
 | **Agents** | Agent Memory, Agents registry, the settings page | The admin |
 
@@ -34,6 +35,8 @@ One entity, one page, in this order:
 
 Everything else is linked to it from other databases. Claude reads those rows with a query, since a fetch of the page does not return linked views.
 
+The build makes one [page template](https://www.notion.com/help/database-templates) per entity database, such as "Project page". It holds the "Compiled truth" heading, then linked views filtered on the page: people, tasks, meetings, wiki pages, decisions, active facts, timeline. [Two things are left to you](install.md#what-the-build-leaves-to-you): its button, and making it the default. Pages that exist already are not changed.
+
 What belongs to no entity goes to a catch-all row: "General" in Projects for a company, "Administrative" in Dossiers for a personal workspace.
 
 ## Databases
@@ -48,6 +51,7 @@ What belongs to no entity goes to a catch-all row: "General" in Projects for a c
 | **Concepts** | An offer, a tool or a term | ✓ | | Hubs |
 | **Tasks** | Something to do | ✓ | ✓ | Hubs |
 | **Meetings** | A meeting or a call | ✓ | ✓ | Hubs |
+| **Inbox** | A raw text someone dropped, to be [digested](feed-the-inbox.md) | ✓ | ✓ | Hubs |
 | **Timeline / Evidence** | Something that happened | ✓ | ✓ | Data foundation |
 | **Decisions** | Something decided | ✓ | ✓ | Data foundation |
 | **Facts & Beliefs** | A value that can change, or a belief | ✓ | ✓ | Data foundation |
@@ -70,12 +74,14 @@ A row outside the Confidential register never links to it, so nobody learns from
 
 | Property | Values |
 |---|---|
-| `Status` | Proposed (an agent suggests it), Accepted, Superseded, Rejected |
+| `Status` | Proposed (waits for a person), Accepted, Superseded, Rejected |
 | `Scope` | This question · This entity · The whole company (or The whole workspace) |
 | `Why` | The reason and the circumstances |
 | `Decided by`, `Owner` | Who took it |
 | `Evidence` | The timeline row it came from |
 | `Supersedes` | The decision it replaces |
+
+A decision you state to Claude is recorded as Accepted. One found anywhere else (a meeting, a mail, a file, a page) enters as Proposed, whoever is said to have taken it. Claude is told to ask you once, at the end of that turn, for all of them. If you say yes, it accepts them and is told to add to `Why` who accepted and when. If nobody answers, it is told to say so on the entity page, where a later session reads it and asks. Until then the earlier decision stays in force.
 
 **Facts & Beliefs.**
 
@@ -89,7 +95,7 @@ A row outside the Confidential register never links to it, so nobody learns from
 | `Valid from`, `Valid to` | When it holds |
 | `Resolved on`, `Outcome` | For a bet: when it was settled, and how |
 
-**Agent Memory.** A lesson enters as `To validate`. A person sets it to `Active`, and other agents then follow it.
+**Agent Memory.** A lesson enters as `To validate`. It becomes `Active`, and other agents follow it, once a person says so: in Notion, or by telling Claude, which [asks for a clear yes](guard.md#when-it-asks-you) first.
 
 ## Who wrote a page
 
@@ -104,17 +110,34 @@ An AI should not read a page it wrote itself the way it reads yours. So a page c
 
 **One exception.** Before abrain 0.3.2, Claude itself wrote `Person` on some rows. On a row older than your update, Claude reads `Person` as `Agent`, until a person corrects or confirms it. This never concerns an entity page, Brand Kit or the Confidential register: nothing could write the mark there before. Claude can see when a row was created, but nothing in the workspace records the day you updated. So it takes a row created before 24 December 2026, the day of 0.3.2, as older, and asks you about a later one when it matters. Confirming an older row leaves nothing on it, so tell Claude when it matters.
 
-`Written by` is a property of every database but the Agents registry. On a wiki page it is the last line of the text, `Written by: Agent` or `Written by: Person`, because Notion sets no property of a wiki page when it is created under another page, and shows none when it is read.
+`Written by` is a property of every database but the Agents registry and the Inbox, where `Dropped by` says who left the text. On a wiki page it is the last line of the text, `Written by: Agent` or `Written by: Person`, because Notion sets no property of a wiki page when it is created under another page, and shows none when it is read.
 
 The mark says who made the page, not who wrote each sentence since. Notion's version history tells.
+
+## How a page ages
+
+A page can be well written and no longer true. Notion keeps two dates for every page, when it was created and when it was last edited, and neither says that somebody checked it. `/abrain:doctor` uses what says most, in this order:
+
+| Sign | What it tells |
+|---|---|
+| A timeline row dated after the page's last review | Something happened and the page may not say it. The most telling sign |
+| Timeline rows whose `Compiled?` box is not ticked | They are not yet carried into a compiled truth |
+| Notion's [verification](https://www.notion.com/help/wikis-and-verified-pages), expired | The review period is over: 90 to 180 days, as the pack sets it. You [turn it on](install.md#what-the-build-leaves-to-you) in Notion |
+| `Last reviewed`, on projects and dossiers | When the page's status was last rewritten |
+| The last edit | A floor. A page not edited since March says nothing that happened after. A recent edit proves nothing: it may be a typo |
+
+It also lists the lessons that wait for your yes. Each line has its link. When an answer rests on an old page, Claude is told to give the page's date.
 
 ## What is yours, what is Claude's
 
 | Kind | Pages | What Claude does |
 |---|---|---|
-| **Claude's records** | Timeline / Evidence, Decisions, Facts & Beliefs, Agent Memory | Writes them, under [the guard's rules](guard.md#on-evidence-decisions-and-facts) |
-| **Yours, kept up to date by Claude** | Entity pages (projects, people, organizations, deals, dossiers, concepts), Tasks, Meetings, Content | Edits them directly, whatever their mark |
+| **Claude's records** | Timeline / Evidence, Decisions, Facts & Beliefs, Sources, Agent Memory | Writes them, under [the guard's rules](guard.md#on-evidence-decisions-and-facts) |
+| **Yours, kept up to date by Claude** | Entity pages (projects, people, organizations, deals, dossiers, concepts), Tasks, Meetings, Content | Edits them directly, whatever their mark. One exception: [finishing an earlier session's update](how-it-works.md#an-update-left-unfinished) on an entity page marked `Written by: Person` is proposed |
+| **What people drop** | Inbox | Never changes the text. The digest fills `State`, `Question` and the links to what it made |
 | **Your own pages** | A wiki page, or any page outside the databases, whose last line is `Written by: Person` | Proposes its change. You accept or refuse it |
+
+**In Notion, Claude's records say so.** The description of each of these five databases reads "Kept by agents", and `Written by` shows under the title of every row, wherever you open it from. Both are settings of the database, made once by the build, so no row is changed and Claude reads nothing more. The label says who keeps the rows, not that they are true: each row links what it rests on. Your entity pages, tasks and meetings carry no such label, because you keep them too. A workspace built earlier [gains it at its next build](install.md#update).
 
 **To make a page your own**, type `Written by: Person` as its last line. Claude cannot do it for you, and without that line the guard protects nothing: a page you write and leave unmarked can be edited directly.
 
@@ -151,7 +174,7 @@ For a company, the build makes the main wiki's page. You make the other wikis in
 
 A client's page tree is found through its `Organization` or `Project` relation, so set it on the first page of the tree.
 
-Every wiki page ends with a `Sources` section, and a page Claude makes then says [who wrote it](#who-wrote-a-page). The guard refuses a page without them. A page that is out of date is set to `Archived`, never deleted.
+Every wiki page ends with a `Sources` section, and a page Claude makes then says [who wrote it](#who-wrote-a-page). The guard refuses a page without them. Claude is told to set a page that is out of date to `Archived`, and not to delete it. That is an instruction: the guard lets Claude move to the Trash a wiki page it has read, unless the page is marked `Written by: Person`. You can restore it from there.
 
 > [!NOTE]
 > A wiki page is read by everyone who reads that wiki, whatever the access of the client it describes. Keep private matters in the private wiki.
@@ -177,7 +200,7 @@ A personal workspace has one member, so it has no access levels. In a company wo
 | internal | The company group |
 | public | Never set by an agent. A person publishes a page from the app |
 
-**Notion enforces this, not abrain.** You set page-level rules on `Access` once, in the app, after the build. Until then, everyone who can open a database sees its rows.
+**Notion enforces this, not abrain.** You set page-level rules on `Access` once, in the app, after the build. Until then, everyone who can open a database sees its rows. These rules [need the Business or Enterprise plan](https://www.notion.com/help/sharing-and-permissions): on Free or Plus, `Access` stays a label and hides nothing.
 
 Claude is told to share with the company by default, and to narrow only what is sensitive, personal or restricted by a client. The `Sensitive` property marks those rows:
 
@@ -187,7 +210,7 @@ Claude is told to share with the company by default, and to narrow only what is 
 | Health, Personal data, Money and legal | The author alone |
 | Client confidence | The project's people |
 
-The guard refuses a sensitive row that holds the company group, and asks you before one is widened. The workspace owner is meant to see every row, private ones included: say so to your team.
+The guard refuses a sensitive row that holds the company group, and asks you before one is widened or its mark is cleared or lowered. The workspace owner is meant to see every row, private ones included: say so to your team.
 
 ## Changing the shape
 

@@ -161,16 +161,17 @@ class TestNoWorkspaceInThePlugin(unittest.TestCase):
 
 
 class TestWhatLoadsInEverySession(unittest.TestCase):
-    """What every session carries is counted. Three skills are listed (ingest, remember, and agent-wiki, the
-    chief-of-staff's wiki in Notion) and no agent; the commands are typed by a person and cost no context."""
+    """What every session carries is counted. Four skills are listed (ingest, remember, agent-wiki, the chief-of-staff's wiki in
+    Notion, and digest, which a scheduled task starts: a skill Claude may not load is passed to it as plain text,
+    https://code.claude.com/docs/en/scheduled-tasks) and no agent; the commands are typed by a person and cost no context."""
 
     def setUp(self):
         self.skills = {p.parent.name: frontmatter(p) for p in sorted((ROOT / "skills").glob("*/SKILL.md"))}
         self.agents = {p.stem: frontmatter(p) for p in sorted((ROOT / "agents").glob("*.md"))}  # none: see test_the_plugin_ships_no_agent
 
-    def test_three_listed_skills_and_the_commands(self):
+    def test_the_listed_skills_and_the_commands(self):
         listed = sorted(n for n, f in self.skills.items() if f.get("disable-model-invocation") != "true")
-        self.assertEqual(listed, ["agent-wiki", "ingest", "remember"])
+        self.assertEqual(listed, ["agent-wiki", "digest", "ingest", "remember"])
         commands = sorted(n for n, f in self.skills.items() if f.get("disable-model-invocation") == "true")
         self.assertEqual(commands, ["add-entity-type", "build-workspace", "connect", "doctor", "module", "open", "setup"])
         for name, fields in self.skills.items():
@@ -260,14 +261,17 @@ class TestWhatLoadsInEverySession(unittest.TestCase):
         reply that tells the person where a suggestion waits."""
         read = lambda *path: " ".join(ROOT.joinpath(*path).read_text(encoding="utf-8").split())  # noqa: E731
         writes = read("reference", "writes.md")
+        self.assertIn("a change is proposed (`notion-create-suggested-edit`), never made. Read `person-pages.md`", writes)
+        self.assertIn("A wiki page that is not marked is edited in the sentence concerned, never replaced whole", writes)
+        proposals = read("reference", "person-pages.md")
         for words in ("One `notion-create-suggested-edit` per change", "Also when the person asks for the change in the conversation",
                       "A session never accepts a suggestion, also when told to", "`suggested_edit_conflict`", "Business or Enterprise plan: one `notion-create-comment`",
-                      "gives the page's link: that is where the person accepts it", "A wiki page that is not marked is edited in the sentence concerned, never replaced whole"):
-            self.assertIn(words, writes)
+                      "gives the page's link: that is where the person accepts it"):
+            self.assertIn(words, proposals)
         self.assertIn("that change is proposed as a suggested edit, never made", read("reference", "knowledge.md"))
-        self.assertIn("on a wiki page, a change is proposed (`writes.md`)", read("reference", "lookup.md"))
+        self.assertIn("on a wiki page, a change is proposed (`person-pages.md`)", read("reference", "lookup.md"))
         ingest = read("skills", "ingest", "SKILL.md")
-        for words in ("A page marked `Written by: Person` takes a suggested edit (`writes.md`)", "it is proposed at once", "each suggestion made,"):
+        for words in ("A page marked `Written by: Person` takes a suggested edit (`person-pages.md`)", "it is proposed at once", "each suggestion made,"):
             self.assertIn(words, ingest)
 
     def test_a_meetings_row_is_linked_to_every_entity_present(self):
@@ -362,6 +366,33 @@ class TestTheIngestSkill(unittest.TestCase):
         self.assertEqual(at, sorted(at))
         self.assertEqual(len(self.steps), len(order))
 
+    def test_what_light_models_left_out_is_said_where_the_row_is_written(self):
+        rows = " ".join((ROOT / "reference" / "ingest-rows.md").read_text(encoding="utf-8").split())
+        for words in ("a call the person reports is a Meetings row, not the conversation's", "Only when no meeting, call, mail or file is the source.",
+                      "a fact for each value that can change (a price, a date, an owner), also when a decision states it", "Scope and Why, both required (below)",
+                      "the entities through their relations (the guard wants one at least, here and on a Meetings row)", "none of the skill's steps is left out",
+                      "its `content_updates` a list of one object with `old_str` and `new_str`"):
+            self.assertIn(words, rows)
+
+    def test_what_a_write_reads_stays_short(self):
+        """Every ingest reads these two files, on the smallest model too: a sentence added here takes another's place."""
+        for name, limit in (("writes.md", 9400), ("ingest-rows.md", 7700)):
+            self.assertLess(len((ROOT / "reference" / name).read_bytes()), limit, name)
+        writes = " ".join((ROOT / "reference" / "writes.md").read_text(encoding="utf-8").split())
+        self.assertIn("Without it (a subagent, a host with no hooks), they are in the workspace's binding file", writes)
+
+    def test_the_calls_go_in_rounds(self):
+        """What makes a person wait is the number of rounds: the skill sends the calls that need nothing from each other together."""
+        # Both sentences: without the first, the same case took a fifth more tokens.
+        self.assertIn("The steps are not one call each: the person waits for each round.", self.skill)
+        self.assertIn("Take all the entities together, in the six rounds of `ingest-rows.md`", self.skill)
+        rounds = self.rows.split("## The six rounds", 1)[1].split("\n## ", 1)[0]
+        order = ["1. **Look up**", "2. **Fetch**", "3. **What the timeline rows link**", "4. **The Timeline / Evidence rows**",
+                 "5. **What cites them**", "6. **What waits for the fifth**"]
+        at = [rounds.index(r) for r in order]
+        self.assertEqual(at, sorted(at))
+        self.assertIn("The rows of one database go in one `notion-create-pages` call", rounds)
+
     def test_each_step_is_short_and_has_a_checkable_end(self):
         for step in self.steps:
             with self.subTest(step[:40]):
@@ -412,7 +443,7 @@ class TestTheIngestSkill(unittest.TestCase):
         for words in ("Scope « This question » for one case", "Made to hold for every case (« from now on », « for every client »): the widest Scope",
                       "a hunch below a bet below a take", "lower for a second-hand report"):
             self.assertIn(words, rows)
-        self.assertLess(len((ROOT / "skills" / "ingest" / "SKILL.md").read_bytes()), 16000)
+        self.assertLess(len((ROOT / "skills" / "ingest" / "SKILL.md").read_bytes()), 16200)
 
     def test_facts_and_takes_with_their_kind_and_the_superseded_pair(self):
         for words in ("Kind, fact for what is known, take for an opinion, bet for a wager on what will happen, hunch for an untested guess",
@@ -428,7 +459,8 @@ class TestTheIngestSkill(unittest.TestCase):
                       "Last reviewed to today where the database has it", "a page in a shared wiki is read by everyone who reads that wiki",
                       "or under « ① Current state » on a page not relabelled yet"):
             self.assertIn(words, self.flat)
-        self.assertIn("https://github.com/garrytan/gbrain/blob/555ccfb/docs/guides/compiled-truth.md?plain=1#L103-L106", self.text)
+        self.assertIn("https://github.com/garrytan/gbrain/blob/555ccfb/docs/guides/compiled-truth.md?plain=1#L103-L106",
+                      (ROOT / "docs" / "gbrain.md").read_text(encoding="utf-8"))
         # The fields the guard does not require stay in their step (a session may skip the reference): Action, Owner, the compiled truth's place.
         skill = " ".join(self.skill.split())
         for words in ("its Action (Fact, Decision, Correction or Supersedes)", "Owner and Decided by, who took it", "a page with neither gets « ## Compiled truth »"):
@@ -442,17 +474,18 @@ class TestTheIngestSkill(unittest.TestCase):
 
     def test_where_contracts_standing_rules_and_lessons_go(self):
         """A client's contract price or term is its own state; a wiki page restating an old
-        value is corrected or named; a standing rule goes to its wiki page; a lesson keeps the person's words and gets no expiry
+        value is corrected, proposed to or named; a standing rule goes to its wiki page; a lesson keeps the person's words and gets no expiry
         nobody gave; no page is said to hold or lack a value without its fetch."""
         for words in ("A price, rate or term of a client's contract (a hosting fee, a day rate, a payment delay) is the client's own state: "
                       "its compiled truth is rewritten as well as the project's",
-                      "search the wikis for a page that restates the old value and fetch it: such a page is corrected after reading it whole "
-                      "(the sentence alone, as step 8 writes) or named in the last message with both links",
+                      "search the wikis for a page that restates the old value and fetch it, so none goes on stating it unseen: such a page is "
+                      "corrected after reading it whole (the sentence alone, as step 8 writes); one marked `Written by: Person` takes a suggested "
+                      "edit; one that takes neither is named in the last message with both links",
                       "A standing rule of how we work with a client or on a project is lasting knowledge: it goes to that client's or project's "
                       "wiki page as well as to the compiled truth",
                       "Observation is the lesson in the person's own words with nothing added",
                       "Expires at only when a date is given, never guessed",
-                      "each wiki page named as still restating an old value",
+                      "each wiki page still restating an old value",
                       "A page is said to hold or to lack a value only as its fetch shows it, never from a search highlight or a title"):
             self.assertIn(words, self.flat)
 
@@ -487,6 +520,16 @@ class TestTheIngestSkill(unittest.TestCase):
                       "« this time, for this entity, or as a rule? »", "The rest of the work goes on.",
                       "*Done when* the row exists with its Scope and Why"):
             self.assertIn(words, step)
+        # Who settles it: the person's own word is Accepted, anything found elsewhere waits for one yes.
+        for words in ("A decision the person states in this conversation is Accepted, with no question",
+                      "One found anywhere else (a meeting, a mail, a file, a page), or an agent's own, enters Proposed, whoever is said to have taken it",
+                      "told as waiting, never as decided; what it would replace stays in force", "ask once, at the turn's end, for all"):
+            self.assertIn(words, step)
+        waits = " ".join((ROOT / "reference" / "waiting-decisions.md").read_text(encoding="utf-8").split())
+        import confirm
+        for words in confirm.ACCEPT + ("its Title word for word", "its Scope word for word", "the link of its row", "« Accepted by [name] on DD-MM-YYYY. »",
+                                       "or with nobody there", "« Waits for your yes:"):
+            self.assertIn(words, waits)
         rows_text = " ".join(self.rows.split())
         for words in ("« not this time », « for this delivery », « nothing starts before this quote is signed »",
                       "« cette fois, pour ce client, ou en règle générale ? »", "the widest Scope, which the guard asks the person present to confirm"):
@@ -502,7 +545,7 @@ class TestTheIngestSkill(unittest.TestCase):
         retiring = " ".join(self.text.split("## Retiring a page", 1)[1].split("## The end", 1)[0].split())
         self.assertIn("the update's success confirms it, since a fetch of a page under a wiki root shows no properties", retiring)
         self.assertIn("Decided by, the same person's People page", " ".join(self.rows.split()))
-        self.assertLess(len((ROOT / "skills" / "ingest" / "SKILL.md").read_bytes()), 16000)
+        self.assertLess(len((ROOT / "skills" / "ingest" / "SKILL.md").read_bytes()), 16200)
 
     def test_a_clients_wiki_page_is_found_by_its_relation(self):
         """A search scoped to a wiki can return nothing for a page that exists; the relation finds it."""
@@ -528,9 +571,11 @@ class TestTheIngestSkill(unittest.TestCase):
     def test_a_wiki_page_by_the_wikis_the_binding_records(self):
         """ingest writes a wiki page in the wiki's data source the binding records (``wikis``), a nested page under a page of that
         wiki the session fetched; the widest Scope waits for the person's confirmation."""
-        for words in ("the binding's `wikis` gives each wiki's `data_source_id`", "Scope, how far it holds", "the guard refuses a row without Scope or Why",
-                      "the Brain manual's bootstrap page (`pages.bootstrap`)"):
+        for words in ("the note abrain adds as this skill loads give the ids: each database's data source and icon, the wikis' data sources and pages",
+                      "Without that note, they are in the binding file", "Scope, how far it holds", "the guard refuses a row without Scope or Why"):
             self.assertIn(words, " ".join(self.skill.split()))
+        self.assertIn("The start-up text gives each wiki's data source and the Brain manual's bootstrap page",
+                      (ROOT / "reference" / "knowledge.md").read_text(encoding="utf-8"))
         self.assertNotIn("Where a reference still describes the v2 page", self.text)
 
 
@@ -556,9 +601,8 @@ class TestTheV3KnowledgeReferences(unittest.TestCase):
                       "Status: Active, Draft or Archived", "Confidence: Confirmed, Reported or To verify",
                       "Confirmed only for a signed document or the person's own words",
                       "only a root carries Organization, Project or Concept",
-                      "created by the wiki's data source (the binding's `wikis`), then given its title and its properties",
+                      "created by the wiki's data source (its id is in the start-up text), then given its title and its properties",
                       "the guard cannot see a page's sharing", "## Sources", "compiled truth",
-                      "https://github.com/garrytan/gbrain/blob/555ccfb/docs/guides/compiled-truth.md?plain=1#L100-L110",
                       "the leftover « ② Knowledge » and « ④ History » headings of an older entity page stay as they are"):
             self.assertIn(words.replace("## Sources", "`Sources`"), knowledge.replace("## Sources", "`Sources`"))
 
@@ -628,6 +672,15 @@ class TestReadyForAnyone(unittest.TestCase):
         self.assertIn("Requirements", readme)
         for words in ("macOS", "python3 3.9 or later", "Claude Code 2.1.328 or later"):
             self.assertIn(words, readme)
+
+    def test_the_plan_that_hides_a_row_is_said(self):
+        """"Database page-level access: This feature is available on Business and Enterprise Plans"
+        (https://www.notion.com/help/sharing-and-permissions): said before the install, at the build and where Access is explained."""
+        for name in ("README.md", "docs/install.md", "docs/workspace.md"):
+            said = [line for line in (ROOT / name).read_text(encoding="utf-8").splitlines() if "help/sharing-and-permissions" in line]
+            self.assertTrue(said, name)
+            for line in said:
+                self.assertIn("Business or Enterprise", line, name)
 
     def test_ingest_sets_the_weight_of_a_fact_or_a_take(self):
         """Step 5 writes Facts & Beliefs' Weight, GBrain's takes weight: 0 to 1 on the 0.05 grid, one line for the value, no default."""

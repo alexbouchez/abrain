@@ -14,9 +14,9 @@ The workspace owner runs it, project by project, and entity database by entity d
 ## Steps
 
 1. Read the first note: the target Access, the estimates, the reads. A note that ends the command (not the owner, a project that stays private, wrong arguments) is the report.
-2. **Target and project.** With `--to <group name>`, `notion-get-groups` with that name. With a project: find its row in Projects by `notion-search` on its name, or take the address given, and `notion-fetch` it; with `--apply`, `notion-update-page` on the project, command `update_properties`, Access set to the target.
-3. **Rows.** For each database the first note lists: `notion-query-data-sources` in rows mode, limit 100, filtered on Projects containing the project's page and Access containing the owner. With `--entities`, the one database it names, filtered on Access containing the owner.
-4. **Widen** (`--apply` only). For each row a note lists to widen: `notion-fetch` it, so the hook lists its Drive links, then `notion-update-page`, command `update_properties`, Access set to the target. When a query returned 100 rows, query again after widening them: the rows widened no longer match.
+2. **Target and project.** With `--to <group name>`, `notion-get-groups` with that name. With a project: find its row in Projects by `notion-search` on its name, or take the address given, and `notion-fetch` it. Its own Access is not touched yet.
+3. **Rows.** For each database the first note lists: `notion-query-data-sources` in rows mode, limit 100, filtered on Projects containing the project's page and Access containing the owner. Sources comes first, without the filter on Access: its note says whether the project's own row is to widen, or kept because a source of it is Sensitive. With `--entities`, the one database it names, filtered on Access containing the owner.
+4. **Widen** (`--apply` only), once every database of step 3 has its note, since a later note can keep a row an earlier one listed. The project's own row first, when its note says so. For each row a note lists to widen: `notion-fetch` it, so the hook lists its Drive links, then `notion-update-page`, command `update_properties`, Access set to the target. When a query returned 100 rows, query again after widening them: the rows widened no longer match.
 5. Opening is done when every database of step 3 has its note and, with `--apply`, every row listed to widen has been updated or refused.
 
 ## End

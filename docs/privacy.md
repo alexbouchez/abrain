@@ -20,8 +20,8 @@ Every call uses your own Notion sign-in. Claude can read what you can read, and 
 |---|---|---|
 | Binding files | `~/.config/abrain/<connection>.json` | The workspace's name and perimeter, the ids of its databases, pages and views, your Notion user id and name, the agents and their rights |
 | Search sign-in | The macOS Keychain, item `abrain-notion-search` | The Notion tokens for search. Never written to a file, never printed |
-| Entity names | `reflex/` in the state folder | The names, aliases and links of your entities, for the pointer line, and which People page is yours. Sensitive rows are left out |
-| Session files | `sessions/<session id>/` in the state folder | What the guard needs to judge the next write: the properties and compiled truths of the rows this session read, the skills it loaded, the words that matched an entity, the result of each second look and, when it could not run, how long it took, the size of what it was given, your `claude` version and the start of its error |
+| Entity names | `reflex/` in the state folder | The names, aliases and links of your entities, for the pointer line, and which People page is yours. Sensitive rows are left out. If you lose access to a whole database, its list is deleted at the next query Notion refuses. If you lose access to one page, its name stays until `/abrain:doctor` or `/abrain:connect` runs; a list over 7 days old is not used |
+| Session files | `sessions/<session id>/` in the state folder | What the guard needs to judge the next write: the properties and compiled truths of the rows this session read, the skills it loaded, the words that matched an entity, the replaced values already checked, and which results `/abrain:doctor` gave back short. With the second look on, also the result of each one, a fingerprint of each finding already sent to Claude, the note still to show you and, when it could not run, how long it took, the size of what it was given, your `claude` version and the start of its error |
 
 The **state folder** is `abrain-<your user id>` in the system's temporary folder, or the folder named by `ABRAIN_STATE_DIR`. Only your account can open it. It holds text from your workspace, so treat it as you treat Claude Code's own transcripts. The plugin does not clean it up: delete it whenever you like, then type `/abrain:connect` to rebuild the entity names. Delete it between sessions, not during one.
 
@@ -34,13 +34,13 @@ In a repository, `/abrain:setup` writes links to entity pages in the instruction
 | Notion | Reads and writes, through your Notion connection | When Claude makes them |
 | Notion | Your search words, through the plugin's search server | On each search |
 | Claude | What the session reads, as with anything Claude Code reads | During the session |
-| Claude | The reply, the writes and what was fetched, up to 100,000 characters, through your own `claude` command | The second look, after a turn that touched Notion |
+| Claude | Your requests, the reply, what was written to and fetched from Notion, the start of what the other tools received and returned (files, commands, web pages), the description of each agent launched, and messages from other sessions. Up to 100,000 characters of the session, this turn first, through your own `claude` command | Only with `ABRAIN_VERIFY=on`: the second look, after a turn that touched Notion |
 
 "Claude" is the provider your Claude Code is set up with, Anthropic by default.
 
 The search server talks to `mcp.notion.com` and the sign-in addresses Notion gives it. The [plugin manifest](https://code.claude.com/docs/en/plugins-reference) names that host. There is no telemetry, no analytics, and no call to the plugin's author.
 
-`ABRAIN_VERIFY=off` stops the second look. Not signing in to search stops the search server's calls.
+The second look is off unless you set `ABRAIN_VERIFY=on`. Not signing in to search stops the search server's calls.
 
 ## What a colleague can see
 
@@ -48,7 +48,7 @@ The search server talks to `mcp.notion.com` and the sign-in addresses Notion giv
 - **Not your Notion memory.** What `remember` saves is [private to you](https://www.notion.com/help/view-your-notion-agent-memories).
 - **Not your conversations.** When a conversation is the only source of a fact, Claude writes a short summary of what you said as a row in Sources, with you alone in its `Access`.
 
-Two things to tell your team before they start: Claude records decisions as they are said, without asking first, and the workspace owner is meant to see private rows too.
+Two things to tell your team before they start: Claude records the decisions people state to it, without asking first, and the workspace owner is meant to see private rows too.
 
 ## Removing it
 

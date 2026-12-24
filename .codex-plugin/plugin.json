@@ -1,0 +1,39 @@
+{
+  "name": "abrain",
+  "version": "0.4.0",
+  "description": "Turns a Notion workspace into the shared brain of a company, or of one person, and its Claude Code agents: one page per client, project or person that says what is true now, with the decisions and the evidence behind it. Skills record what changes while you work, each session starts with a map of the workspace, and a guard refuses a write of the wrong shape. The knowledge stays in Notion.",
+  "homepage": "https://github.com/alexbouchez/abrain",
+  "repository": "https://github.com/alexbouchez/abrain",
+  "license": "MIT",
+  "keywords": [
+    "notion",
+    "knowledge-base",
+    "company-brain",
+    "second-brain",
+    "memory",
+    "agents",
+    "retrieval",
+    "guardrails",
+    "mcp",
+    "gbrain"
+  ],
+  "skills": "./skills/",
+  "hooks": "./hooks/codex.json",
+  "mcpServers": {
+    "abrain-search": {
+      "command": "python3",
+      "args": [
+        "-I",
+        "-B",
+        "servers/notion_search.py"
+      ],
+      "cwd": "."
+    }
+  },
+  "interface": {
+    "displayName": "abrain",
+    "shortDescription": "A Notion workspace as the shared brain of a company or a person",
+    "category": "Productivity",
+    "websiteURL": "https://github.com/alexbouchez/abrain"
+  }
+}

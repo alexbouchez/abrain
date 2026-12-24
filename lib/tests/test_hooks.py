@@ -14,6 +14,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -23,6 +24,7 @@ from fixtures import (  # noqa: F401  (fixtures puts lib/ on the path)
 )
 
 import fake_notion_mcp  # noqa: E402
+import hookrun  # noqa: E402
 import runs  # noqa: E402
 import session  # noqa: E402
 import starttext  # noqa: E402
@@ -101,8 +103,7 @@ class HookCase(unittest.TestCase):
         payload = dict(payload)
         payload.setdefault("session_id", self.session_id)
         payload.setdefault("cwd", str(self.project))
-        proc = subprocess.run([sys.executable, "-I", "-B", str(HOOKS / script)], input=json.dumps(payload),
-                              capture_output=True, text=True, env=env or self.env(), timeout=60)
+        proc = hookrun.run(HOOKS / script, json.dumps(payload), env or self.env())
         return proc.returncode, proc.stdout, proc.stderr
 
     def guard(self, connection, tool, tool_input, loaded=True, **extra):
@@ -139,7 +140,17 @@ class HookCase(unittest.TestCase):
         tool_input = {"skill": name} if args is None else {"skill": name, "args": args}
         code, out, err = self.run_hook("observe.py", {"hook_event_name": "PostToolUse", "tool_name": "Skill",
                                                       "tool_input": tool_input, "tool_response": "Launching skill"})
-        self.assertEqual((code, out), (0, ""), err)
+        return self.loaded(name, "PostToolUse", code, out, err)
+
+    def loaded(self, name, event, code, out, err):
+        """What the observer adds as a skill or a command loads: the write note for ``ingest``, nothing for the others."""
+        self.assertEqual(code, 0, err)
+        if name != "abrain:ingest":
+            self.assertEqual(out, "")
+            return ""
+        found = json.loads(out)["hookSpecificOutput"]
+        self.assertEqual(found["hookEventName"], event)
+        return found["additionalContext"]
 
     def update(self, connection, page_id, properties):
         return {"page_id": page_id, "command": "update_properties", "properties": properties}
@@ -191,6 +202,62 @@ class TestGuardHook(HookCase):
         self.assertIn("Pay talk", reason)
         self.assertIn("Health", reason)
         self.assertIn(COLLEAGUE, reason)
+
+    # -- a permission mode in which the guard's own question may not reach the person (lib/confirm.py)
+    def widening(self):
+        self.fetch(COMPANY, ROW, "Memory", memory(Sensitive="Health", Access=[OWNER], Title="Pay talk"))
+        return self.update(COMPANY, ROW, {"Access": [OWNER, COLLEAGUE]})
+
+    def bypass(self, tool_input):
+        return self.guard(COMPANY, "notion-update-page", tool_input, permission_mode="bypassPermissions")
+
+    def answer(self, question, answer, **more):
+        code, out, err = self.run_hook("observe.py", {
+            "hook_event_name": "PostToolUse", "tool_name": "AskUserQuestion", "tool_input": {"questions": []},
+            "tool_response": dict({"questions": [{"question": question}], "answers": {question: answer}}, **more)})
+        self.assertEqual((code, out), (0, ""), err)
+
+    def test_in_bypass_mode_the_write_waits_for_a_yes_given_to_its_own_question(self):
+        widen = self.widening()
+        outcome, reason = self.bypass(widen)
+        self.assertEqual(outcome, "deny", reason)
+        question = reason.splitlines()[2]
+        for word in ("Pay talk", "Health", COLLEAGUE, "[abrain "):
+            self.assertIn(word, question)
+        self.assertNotIn("Confirm only", question)
+        self.answer(question, "Yes, write it")
+        self.assertEqual(self.bypass(dict(widen, properties={"Access": [OWNER, new_id("e7e7")]}))[0], "deny")  # another write
+        self.assertEqual(self.bypass(widen), ("allow", ""))
+        self.assertEqual(self.bypass(widen)[0], "deny")  # a yes serves once
+
+    def test_what_is_not_a_yes(self):
+        widen = self.widening()
+        question = self.bypass(widen)[1].splitlines()[2]
+        code = question[question.index("[abrain"):]
+        for args in ((question, "No"), (question, "yes, go"), ("Shall I go on? " + code, "Yes, write it")):
+            with self.subTest(args):
+                self.answer(*args)
+                self.assertEqual(self.bypass(widen)[0], "deny")
+        for more in ({"response": "let us talk"}, {"afkTimeoutMs": 60000}, {"annotations": {question: {"unanswered": "dismissed"}}}):
+            with self.subTest(more):
+                self.answer(question, "Yes, write it", **more)
+                self.assertEqual(self.bypass(widen)[0], "deny")
+        session_id, self.session_id = self.session_id, "another-session"
+        self.answer(question, "Yes, write it")
+        self.session_id = session_id
+        self.assertEqual(self.bypass(widen)[0], "deny")
+
+    def test_the_other_modes_ask_and_a_refusal_stays_one(self):
+        widen = self.widening()
+        for mode in ("default", "acceptEdits", "auto", "dontAsk"):
+            self.assertEqual(self.guard(COMPANY, "notion-update-page", widen, permission_mode=mode)[0], "ask", mode)
+        outcome, reason = self.bypass(self.update(COMPANY, ROW, {"Access": [COMPANY_GROUP]}))
+        self.assertEqual(outcome, "deny")
+        self.assertNotIn("AskUserQuestion", reason)
+
+    def test_the_answers_hook_is_wired(self):
+        groups = json.loads((HOOKS / "hooks.json").read_text(encoding="utf-8"))["hooks"]["PostToolUse"]
+        self.assertTrue(any("AskUserQuestion" in g["matcher"].split("|") and "observe.py" in g["hooks"][0]["args"][-1] for g in groups))
 
     def test_the_cache_follows_the_session_own_updates(self):
         self.fetch(COMPANY, ROW, "Memory", memory(Sensitive="None", Access=[OWNER]))
@@ -518,7 +585,34 @@ class TestWritesGoThroughASkill(HookCase):
 
     def expand(self, command, args=""):
         code, out, err = self.run_hook("observe.py", {"hook_event_name": "UserPromptExpansion", "command_name": command, "command_args": args})
-        self.assertEqual((code, out), (0, ""), err)
+        return self.loaded(command, "UserPromptExpansion", code, out, err)
+
+    def test_ingest_loads_with_what_a_write_takes_from_the_binding_files(self):
+        """The binding file (some 11 KB, most of it view ids) needs no reading: every id a write takes is in the start-up text or in
+        this note, none in both, and the note is the same whether Claude loads the skill or the person types it."""
+        self.company.update(group_ids=[new_id("b1b1")])
+        self.company["databases"]["Tasks"]["icon"] = "✅"
+        (self.binding_dir / ("%s.json" % COMPANY)).write_text(json.dumps(self.company), encoding="utf-8")
+        note = self.skill("abrain:ingest")
+        self.assertEqual(note, self.expand("abrain:ingest"))
+        code, out, err = self.run_hook("start.py", {"hook_event_name": "SessionStart", "source": "startup"})
+        self.assertEqual(code, 0, err)
+        start = out.replace("-", "")
+        for binding in (self.company, self.personal):
+            ids = [e["data_source_id"] for e in binding["databases"].values() if e.get("data_source_id")]
+            ids += [w[k] for w in (binding.get("wikis") or {}).values() for k in ("page_id", "data_source_id") if w.get(k)]
+            ids += [i for i in [(binding.get("catch_all") or {}).get("page_id")] + [binding.get("company_group_id")] + (binding.get("group_ids") or []) if i]
+            for one in ids:
+                with self.subTest(id=one):
+                    self.assertIn(one.replace("-", ""), start + note.replace("-", ""))
+            for entry in binding["databases"].values():
+                if entry.get("data_source_id"):
+                    self.assertLessEqual((start + note.replace("-", "")).count("collection://" + entry["data_source_id"].replace("-", "")), 1)
+                for view in (entry.get("views") or {}).values():
+                    self.assertNotIn(str(view).replace("-", ""), note.replace("-", ""))
+        self.assertIn("Tasks ✅", note)
+        self.assertIn("modules ", note)
+        self.assertLess(len(note), 0.7 * sum(len(p.read_text(encoding="utf-8")) for p in self.binding_dir.glob("*.json")))
 
     def test_a_write_without_a_skill_is_refused_and_names_the_skill(self):
         outcome, reason = self.guard(COMPANY, "notion-create-pages", self.row(), loaded=False)
@@ -610,6 +704,42 @@ class TestWritesGoThroughASkill(HookCase):
                               env=self.env(), timeout=60)
         self.assertNotEqual(proc.returncode, 0)
         self.assertEqual(self.guard(COMPANY, "notion-create-pages", self.row(), loaded=False)[0], "deny")
+
+
+class TestAnArgumentSentAsText(HookCase):
+    def test_the_refusal_says_what_to_send_again(self):
+        """A small model often quotes a list or an object. The guard names the argument and its form, so that the next call is right."""
+        page = {"properties": task()}
+        tasks = {"data_source_id": self.company["databases"]["Tasks"]["data_source_id"]}
+        edit = {"page_id": ROW, "command": "update_content"}
+        for tool, sent, name in (("notion-update-page", dict(edit, content_updates=json.dumps([{"old_str": "a", "new_str": "b"}])), "content_updates"),
+                                 ("notion-update-page", dict(edit, content_updates=["a"]), "content_updates"),
+                                 ("notion-update-page", {"page_id": ROW, "command": "update_properties", "properties": json.dumps({"Status": "Done"})}, "properties"),
+                                 ("notion-create-pages", {"parent": tasks, "pages": json.dumps([page])}, "pages"),
+                                 ("notion-create-pages", {"parent": json.dumps(tasks), "pages": [page]}, "parent")):
+            with self.subTest(tool=tool, name=name):
+                outcome, reason = self.guard(COMPANY, tool, sent)
+                self.assertEqual(outcome, "deny")
+                self.assertIn("%s must be " % name, reason)
+                self.assertIn("send the same call again with %s as JSON" % name, reason)
+                self.assertNotIn("the guard failed", reason)
+        self.assertEqual(self.guard(COMPANY, "notion-create-pages", {"parent": tasks, "pages": [page]}), ("allow", ""))
+        note = {"parent": "memory", "pages": [{"properties": {"title": "Communication style", "Type": "Preference"}}]}
+        self.assertNotIn("must be an object", self.guard(COMPANY, "notion-create-pages", note)[1])
+
+
+class TestNoRunOpen(HookCase):
+    def test_a_call_outside_a_command_imports_nothing_of_it(self):
+        """``hooks/command.py`` runs after every Notion read; with no command under way it ends before it loads the commands' code."""
+        load = ("import runpy, sys; sys.argv = [sys.argv[1]]\ntry:\n    runpy.run_path(sys.argv[0], run_name='__main__')\n"
+                "finally:\n    print('runs' in sys.modules)")
+        for event, expected in (("PostToolUse", "False"), ("PostToolUseFailure", "False"), ("UserPromptExpansion", "True")):
+            with self.subTest(event):
+                payload = {"hook_event_name": event, "session_id": self.session_id, "cwd": str(self.project), "command_name": "abrain:unknown",
+                           "tool_name": "mcp__%s__notion-fetch" % COMPANY, "tool_input": {"id": ROW}, "tool_response": "{}"}
+                proc = subprocess.run([sys.executable, "-B", "-c", load, str(HOOKS / "command.py")], input=json.dumps(payload),
+                                      capture_output=True, text=True, env=self.env(), timeout=60)
+                self.assertEqual(proc.stdout.strip(), expected, proc.stderr)
 
 
 class TestAgentInTheHook(HookCase):
@@ -1301,6 +1431,9 @@ class TestStartTexts(HookCase):
         both = {COMPANY: self.company, PERSONAL: self.personal}
         return " ".join(starttext.session_text({c: both[c] for c in connections or (COMPANY,)}, {}, self.AGENT, self.ENTITIES).split())
 
+    def test_a_proposed_decision_is_said_to_wait(self):
+        self.assertIn("Decisions (the register: Status, Scope and Why; Proposed waits;", self.text(COMPANY))
+
     def test_the_tested_bound(self):
         self.assertLessEqual(len(starttext._SESSION_ORDERS), 2700)
         self.assertLess(len(starttext._SUBAGENT_ORDERS), 1000)
@@ -1375,6 +1508,40 @@ class TestStartTexts(HookCase):
         self.assertTrue(starttext.LOOKUP.is_file())
         for order in ("mandatory", "first,", "before calling", "must", "always", "only when", "follows one path"):
             self.assertNotIn(order, text[:text.index("Workspaces:")])
+
+    def test_the_queries_notion_refuses_are_said_from_the_packs(self):
+        """SQL on a wiki, and a title column asked for by another name: each fails however often it is sent. The names are the packs' own,
+        the line is one for all the workspaces, under 200 characters, and stands beside the maps, not in the statements."""
+        both = {COMPANY: self.company, PERSONAL: self.personal}
+        resolved = starttext.resolved_packs(both)
+        self.assertEqual(sorted(resolved), sorted(both))
+        for bound in ([COMPANY], [PERSONAL], [COMPANY, PERSONAL]):
+            line = starttext.query_line({c: both[c] for c in bound}, {c: resolved[c] for c in bound})
+            with self.subTest(bound):
+                self.assertLessEqual(len(line), 200)
+                self.assertTrue(line.startswith("  queries: SQL never runs on a wiki (rows mode does); title column: Name, but "), line)
+                self.assertNotIn("SQL never runs on a wiki", starttext._SESSION_ORDERS)
+                said = {name: title for part in line.strip().rstrip(".").split(", but ")[1].split(", ") for title, names in [part.split(" in ")]
+                        for name in names.split(" and ")}
+                for connection in bound:
+                    for name in self.ENTITIES[connection] + ["Timeline / Evidence", "Decisions", "Facts & Beliefs", "Agent Memory"]:
+                        if (both[connection]["databases"].get(name) or {}).get("data_source_id"):
+                            self.assertEqual(said.get(name, "Name"), resolved[connection]["databases"][name]["title"], name)
+        self.assertIn("Statement in Facts & Beliefs", starttext.query_line(both, resolved))
+        # A database two packs title differently is left out; so is one this workspace does not hold; no pack read, no line.
+        other = json.loads(json.dumps(resolved, default=str))
+        other[PERSONAL]["databases"]["Decisions"]["title"] = "Sujet"
+        self.assertNotIn("Decisions", starttext.query_line(both, other))
+        without = dict(self.company, databases={k: v for k, v in self.company["databases"].items() if k != "Concepts"})
+        self.assertNotIn("Concepts", starttext.query_line({COMPANY: without}, {COMPANY: resolved[COMPANY]}))
+        self.assertEqual(starttext.query_line(both, {}), "")
+
+    def test_the_start_hook_gives_the_queries_line(self):
+        code, out, err = self.run_hook("start.py", {"hook_event_name": "SessionStart", "source": "startup"})
+        self.assertEqual(code, 0, err)
+        text = json.loads(out)["hookSpecificOutput"]["additionalContext"]
+        self.assertEqual(text.count("  queries: SQL never runs on a wiki"), 1)
+        self.assertLess(text.index("  queries: "), text.index("  lookup table: "))
 
     def test_where_answers_sit(self):
         where = self.text()[self.text().index("Where answers sit"):]
@@ -1594,6 +1761,31 @@ class TestSearchInTheHook(HookCase):
         self.assertEqual(self.guard(COMPANY, "notion-search", {"query": "x"}, loaded=False), ("allow", ""))
 
 
+class TestEachHookStarts(HookCase):
+    def test_every_hook_as_declared_in_a_new_interpreter(self):
+        """The other tests fork their hooks from one interpreter (hookrun.py). Here each hook starts as Claude Code starts it: the
+        command and arguments of hooks.json, a new process, and it ends without an error."""
+        inputs = {"PreToolUse": {"tool_name": "mcp__%s__notion-update-page" % COMPANY, "tool_input": self.update(COMPANY, ROW, {"Status": "Done"})},
+                  "PostToolUse": {"tool_name": "mcp__%s__notion-fetch" % COMPANY, "tool_input": {"id": ROW}, "tool_response": "{}"},
+                  "PostToolUseFailure": {"tool_name": "mcp__%s__notion-create-view" % COMPANY, "tool_input": {}, "error": "refused"},
+                  "SessionStart": {"source": "startup"}, "UserPromptSubmit": {"prompt": "Where do we stand?"},
+                  "UserPromptExpansion": {"command_name": "abrain:connect", "command_args": "", "prompt": "/abrain:connect"},
+                  "Stop": {"stop_hook_active": False, "transcript_path": str(self.project / "none.jsonl"), "last_assistant_message": "Done."}}
+        started = set()
+        for event, groups in json.loads((HOOKS / "hooks.json").read_text(encoding="utf-8"))["hooks"].items():
+            for hook in [h for g in groups for h in g["hooks"]]:
+                with self.subTest(event=event, hook=hook["args"][-1]):
+                    args = [a.replace("${CLAUDE_PLUGIN_ROOT}", str(HOOKS.parent)) for a in hook["args"]]
+                    payload = dict(inputs[event], hook_event_name=event, session_id=self.session_id, cwd=str(self.project))
+                    proc = subprocess.run([sys.executable] + args, input=json.dumps(payload), capture_output=True, text=True,
+                                          env=self.env(), timeout=60)
+                    self.assertEqual(proc.returncode, 0, proc.stderr)
+                    if proc.stdout.strip():
+                        json.loads(proc.stdout)
+                    started.add(Path(args[-1]).name)
+        self.assertEqual(started, {p.name for p in HOOKS.glob("*.py")} - {"codex.py"})  # started by codex.json: test_codex.py
+
+
 class TestHooksFile(unittest.TestCase):
     def setUp(self):
         self.config = json.loads((HOOKS / "hooks.json").read_text(encoding="utf-8"))["hooks"]
@@ -1602,19 +1794,18 @@ class TestHooksFile(unittest.TestCase):
         return re.compile(self.config[event][index]["matcher"])
 
     def test_guard_matcher(self):
-        """The matcher holds exactly the tools ``checks.HOSTED_TOOLS`` guards: the brain's writes, the tools
-        ruled on their target, the Custom Agent sessions; never a read or a write left unguarded (comments,
-        attachments, favourites)."""
-        guard = self.matcher("PreToolUse")
+        """The matcher holds exactly the tools ``checks.HOSTED_TOOLS`` guards: the brain's writes, the tools ruled on their
+        target, and those judged for an agent with rights alone (comments, folders, the calendar, Custom Agent sessions); never a
+        read or a write left unguarded (attachments, favourites)."""
+        guard, held = self.matcher("PreToolUse"), checks.GUARDED_TOOLS | checks.RIGHTS_TOOLS
         for tool, (status, _rule) in sorted(checks.HOSTED_TOOLS.items()):
             for server in ("notion-company", "claude_ai_Notion", "plugin_x_notion", "Notion"):
-                self.assertEqual(bool(guard.search("mcp__%s__%s" % (server, tool))), tool in checks.GUARDED_TOOLS, tool)
-            self.assertEqual(tool in checks.GUARDED_TOOLS, status in ("checked", "target"), tool)
+                self.assertEqual(bool(guard.search("mcp__%s__%s" % (server, tool))), tool in held, tool)
+            self.assertEqual(tool in held, status in ("checked", "target", "rights"), tool)
         for name in ("mcp__notion-company__notion-fetch", "Bash", "mcp__x__notion-search", "mcp__x__notion-ai-search",
                      "mcp__x__notion-query-data-sources", "mcp__x__notion-get-comments", "mcp__x__notion-list-pages",
-                     "mcp__x__other-create-pages", "mcp__x__notion-create-comment", "mcp__x__notion-restore-pages",
-                     "mcp__x__notion-restore-version-x", "mcp__x__notion-get-suggested-edit", "mcp__x__notion-spawn-session",
-                     "mcp__x__notion-send-message-to-session"):
+                     "mcp__x__other-create-pages", "mcp__x__notion-create-attachment", "mcp__x__notion-set-comment-reaction",
+                     "mcp__x__notion-restore-version-x", "mcp__x__notion-get-suggested-edit", "mcp__x__notion-stop-session"):
             self.assertFalse(guard.search(name), name)
         self.assertNotIn("SubagentStart", self.config)  # the plugin ships no agent, so no subagent is its own
         handler = self.config["PreToolUse"][0]["hooks"][0]
@@ -1835,7 +2026,7 @@ class TestV3GuardThroughTheHooks(HookCase):
         page = new_id("c7c8")
         text = "Le café est livré. " + "é" * 940                      # 1 character, 2 bytes: 1,901 in all
         self.assertEqual(self.fetch_row(page, "Projects", {"Name": "Example shop"}, "## Compiled truth\n%s\n## ③ Related\n" % text),
-                         "compiled truth: 1,901 of 2,048 bytes")
+                         "compiled truth: 1,901 of 2,048 bytes; a rewrite aims at 1,700 and keeps every exception and condition")
         edit = lambda old, new, **more: dict({"page_id": page, "command": "update_content", "content_updates": [{"old_str": old, "new_str": new}]}, **more)  # noqa: E731
         done = as_mcp_content(json.dumps({"page_id": page}))
         self.assertEqual(self.post(COMPANY, "notion-update-page", edit("Le café est livré.", "Le café est fermé, pour travaux."), done),
@@ -1845,12 +2036,25 @@ class TestV3GuardThroughTheHooks(HookCase):
         outcome, reason = self.guard(COMPANY, "notion-update-page", edit("Le café est fermé, pour travaux.", new))
         self.assertEqual(outcome, "deny")
         self.assertIn("would hold 2116 bytes of text, over its 2048: cut at least 68 bytes", reason)
+        # The refusal gives the aim, so that the second try is not written up to the limit; what must not go to fit is said with it.
+        self.assertIn("Aim at 1700", reason)
+        self.assertIn("an exception or a condition stays", reason)
         self.assertEqual(self.guard(COMPANY, "notion-update-page", edit("Le café est fermé, pour travaux.", new[:-34])), ("allow", ""))
         self.assertEqual(self.guard(COMPANY, "notion-update-page", edit("Le café est fermé, pour travaux.", new[:-33]))[0], "deny")
         # Nothing after an edit elsewhere on the page, nor one that runs in the background.
         self.assertEqual(self.post(COMPANY, "notion-update-page", edit("## ③ Related", "## Related"), done), "")
         self.assertEqual(self.post(COMPANY, "notion-update-page", edit("est fermé", "est ouvert", allow_async=True),
                                    as_mcp_content(json.dumps({"async_task": {"id": new_id("7a5c"), "status": "queued"}}))), "")
+
+    def test_the_aim_is_said_of_a_read_page_over_it_alone(self):
+        """Under the aim, the size alone; at the aim, nothing more; the guard still takes anything up to its limit."""
+        for size, more in ((1699, False), (1700, False), (1701, True), (2048, True), (2300, True)):
+            note = self.fetch_row(new_id("c7c9"), "Projects", {"Name": "Example shop"}, "## Compiled truth\n%s\n## ③ Related\n" % ("x" * size))
+            self.assertTrue(note.startswith("compiled truth: {:,} of 2,048 bytes".format(size)), note)
+            self.assertEqual("aims at 1,700" in note, more, size)
+        skill = " ".join((ROOT / "skills" / "ingest" / "SKILL.md").read_text(encoding="utf-8").split())
+        self.assertIn("Aim at 1,700 bytes", skill)
+        self.assertIn("an exception or a condition stays", skill)
 
     def test_no_room_is_said_of_a_row_or_a_page_without_a_compiled_truth(self):
         text = "## Compiled truth\nThe day rate is 640 EUR."
@@ -1883,7 +2087,9 @@ class TestADecisionJustWritten(HookCase):
 
     def setUp(self):
         super().setUp()
-        self.old, self.new, self.event = new_id("dec0"), new_id("dec1"), new_id("ee01")
+        self.old, self.new, self.event, self.said = new_id("dec0"), new_id("dec1"), new_id("ee01"), new_id("ee00")
+        self.fetch_row(self.said, "Sources", {"Title": "Claude conversation 01-07-2026", "Channel": "Chat"}, "")
+        self.fetch_row(self.event, "Memory", {"Title": "Marlow Bakery's invoices", "Evidence sources": self.link(self.said)}, "")
 
     def link(self, ident):
         return ["https://app.notion.com/p/" + ident.replace("-", "")]
@@ -1891,7 +2097,7 @@ class TestADecisionJustWritten(HookCase):
     def row(self, **over):
         row = {"Title": "Marlow Bakery's invoices go out on the first working day.", "Status": "Accepted", "Scope": "This entity",
                "Why": "The person said so: « from January on ».", "Date": "2026-07-01", "Projects": [PROJECT], "Access": [OWNER], "Sensitive": "None",
-               "Author": [OWNER], "Written by": "Agent"}
+               "Author": [OWNER], "Written by": "Agent", "Decided by": self.link(new_id("de01")), "Evidence": self.link(self.event)}
         return dict(row, **over)
 
     def create(self, ident, **over):
@@ -1910,13 +2116,12 @@ class TestADecisionJustWritten(HookCase):
         self.fetch_row(self.old, "Decisions", self.row(Title="Invoices go out at the end of the month."), "")
         self.create(self.new)
         self.assertEqual(self.fill(self.old, Status="Superseded")[0], "deny")
-        self.assertEqual(self.fill(self.new, Supersedes=self.link(self.old), Evidence=self.link(self.event)), ("allow", ""))
+        self.assertEqual(self.fill(self.new, Supersedes=self.link(self.old)), ("allow", ""))
         self.written(self.new, Supersedes=self.link(self.old))
         self.assertEqual(self.fill(self.old, Status="Superseded"), ("allow", ""))
         outcome, reason = self.fill(self.new, Supersedes=self.link(self.event))     # no longer empty: kept
         self.assertEqual(outcome, "deny")
         self.assertIn("Supersedes does not change", reason)
-        self.assertEqual(self.fill(self.new, Evidence=self.link(self.event)), ("allow", ""))
 
     def test_nothing_else_of_it_changes(self):
         self.create(self.new, Evidence=self.link(self.event))
@@ -1942,6 +2147,179 @@ class TestADecisionJustWritten(HookCase):
         self.assertEqual(self.fill(self.new, Supersedes=self.link(self.old)), ("allow", ""))
         self.fetch_row(self.new, "Decisions", self.row(Status="Superseded"), "")
         self.assertEqual(self.fill(self.new, Supersedes=self.link(self.old))[0], "deny")
+
+
+class TestASensitiveSourceInAWiderRow(HookCase):
+    """A row that cites a Sensitive record is asked before readers who cannot open that record see it; one that cites a source private
+    without being Sensitive (every conversation's) is not."""
+
+    fetch_row = TestV3GuardThroughTheHooks.fetch_row
+
+    def setUp(self):
+        super().setUp()
+        self.pay, self.chat, self.row = new_id("aa01"), new_id("aa02"), new_id("aa03")
+        self.link = "https://app.notion.com/p/%s" % self.pay.replace("-", "")
+        self.fetch_row(self.pay, "Sources", {"Title": "Unpaid invoices of Marlow", "Channel": "Mail", "Sensitive": "Money and legal", "Access": [OWNER]}, "")
+        self.fetch_row(self.chat, "Sources", {"Title": "Claude conversation 24-12-2026", "Channel": "Chat", "Sensitive": "None", "Access": [OWNER]}, "")
+
+    def event(self, sources, access, content="What was said.", mode="default"):
+        row = {"Title": "The shop page waits", "Action": "Fact", "Date": "2026-12-24", "Projects": [PROJECT], "Access": access, "Sensitive": "None",
+               "Author": [OWNER], "Written by": "Agent", "Evidence sources": sources}
+        return self.guard(COMPANY, "notion-create-pages", {"parent": {"data_source_id": self.company["databases"]["Memory"]["data_source_id"]},
+                                                          "pages": [{"properties": row, "content": content}]}, permission_mode=mode)
+
+    def test_created_for_wider_readers_it_is_asked_naming_both(self):
+        outcome, reason = self.event([self.pay], [COMPANY_GROUP])
+        self.assertEqual(outcome, "ask", reason)
+        for words in ("The shop page waits", "Unpaid invoices of Marlow", "Money and legal", "the company group"):
+            self.assertIn(words, reason)
+        self.assertEqual(self.event([self.chat], [COMPANY_GROUP], "See [the mail](%s)." % self.link)[0], "ask")  # linked in the text
+        outcome, reason = self.event([self.pay], [COMPANY_GROUP], mode="bypassPermissions")
+        self.assertEqual(outcome, "deny")  # put to the person through the question tool
+        self.assertIn("AskUserQuestion", reason)
+
+    def test_an_ordinary_row_is_not_asked(self):
+        self.assertEqual(self.event([self.chat], [COMPANY_GROUP]), ("allow", ""))  # private to one person, not Sensitive
+        self.assertEqual(self.event([self.pay], [OWNER]), ("allow", ""))           # the same reader
+        self.assertEqual(self.event([new_id("aa09")], [COMPANY_GROUP])[0], "allow")  # not read: docs/guard.md says so
+
+    def test_shared_or_linked_later_it_is_asked(self):
+        self.fetch_row(self.row, "Projects", {"Name": "Marlow shop", "Access": [OWNER], "Sources": [self.pay]}, "")
+        outcome, reason = self.guard(COMPANY, "notion-update-page", self.update(COMPANY, self.row, {"Access": [COMPANY_GROUP]}))
+        self.assertEqual(outcome, "ask", reason)
+        self.assertIn("Marlow shop", reason)
+        self.assertIn("Unpaid invoices of Marlow", reason)
+        self.fetch_row(self.row, "Projects", {"Name": "Marlow shop", "Access": [COMPANY_GROUP], "Sources": [self.chat]}, "")
+        self.assertEqual(self.guard(COMPANY, "notion-update-page", self.update(COMPANY, self.row, {"Sources": [self.chat, self.pay]}))[0], "ask")
+        self.fetch_row(self.row, "Projects", {"Name": "Marlow shop", "Access": [COMPANY_GROUP], "Sources": [self.pay]}, "")
+        self.assertEqual(self.guard(COMPANY, "notion-update-page", self.update(COMPANY, self.row, {"Aliases": "MS"}))[0], "allow")  # asked once
+
+
+class TestTheDocsSayWhoSettlesADecision(unittest.TestCase):
+    """What a person reads of it: what enters Proposed, what the guard asks and refuses, and what it cannot see."""
+
+    def test_the_pages_say_it(self):
+        for page, told in (("docs/workspace.md", "enters as Proposed, whoever is said to have taken it"),
+                           ("docs/workspace.md", "Until then the earlier decision stays in force"),
+                           ("docs/guard.md", "An accepted decision without `Decided by` or `Evidence`"),
+                           ("docs/guard.md", "accepting a decision that was `Proposed`"),
+                           ("docs/guard.md", "It cannot check that Claude cited the right one"),
+                           ("docs/guard.md", "a sentence retyped with no link"),
+                           ("reference/access.md", "Projects, Deals and Concepts have no such property"),
+                           ("README.md", "Recording as decided what was found in a meeting or a mail")):
+            with self.subTest(page=page, told=told):
+                self.assertIn(told, (ROOT / page).read_text(encoding="utf-8"))
+
+
+class TestWhoSettlesADecision(HookCase):
+    """A decision the person states in the conversation is recorded Accepted. One found elsewhere enters Proposed, whoever is said
+    to have taken it, and is accepted later by the person's yes. The guard judges by the evidence the row cites."""
+
+    fetch_row = TestV3GuardThroughTheHooks.fetch_row
+
+    def setUp(self):
+        super().setUp()
+        self.new, self.event = new_id("dec1"), new_id("ee01")
+        self.chat, self.mail, self.meeting = new_id("ee02"), new_id("ee03"), new_id("ee04")
+        self.fetch_row(self.chat, "Sources", {"Title": "Claude conversation 24-12-2026", "Channel": "Chat"}, "")
+        self.fetch_row(self.mail, "Sources", {"Title": "Mail from Marlow Bakery", "Channel": "Mail"}, "")
+
+    def happened(self, **source):
+        self.fetch_row(self.event, "Memory", dict({"Title": "The shop page opens on 12 January"}, **source), "")
+
+    def record(self, status="Accepted", mode="default", **over):
+        row = dict({"Title": "The shop page opens on 12 January.", "Status": status, "Scope": "This entity", "Why": "The oven arrives on the 10th.",
+                    "Date": "2026-12-24", "Projects": [PROJECT], "Access": [OWNER], "Sensitive": "None", "Author": [OWNER], "Written by": "Agent",
+                    "Decided by": [new_id("de01")], "Evidence": [self.event]}, **over)
+        call = {"parent": {"data_source_id": self.company["databases"]["Decisions"]["data_source_id"]}, "pages": [{"properties": row}]}
+        outcome, reason = self.guard(COMPANY, "notion-create-pages", call, permission_mode=mode)
+        if outcome == "allow":
+            self.post(COMPANY, "notion-create-pages", call, as_mcp_content(json.dumps({"pages": [{"id": self.new}]})))
+        return outcome, reason
+
+    def test_stated_in_the_conversation_it_is_accepted_with_no_question(self):
+        self.happened(**{"Evidence sources": [self.chat]})
+        for mode in ("default", "bypassPermissions"):
+            self.assertEqual(self.record(mode=mode), ("allow", ""))
+
+    def test_the_person_reports_a_call_and_what_was_decided_there(self):
+        self.happened(**{"Evidence meeting": [self.meeting], "Evidence sources": [self.chat]})
+        self.assertEqual(self.record(), ("allow", ""))
+
+    def test_found_in_a_meeting_or_a_mail_it_enters_proposed(self):
+        for source, words in (({"Evidence meeting": [self.meeting]}, "a meeting"), ({"Evidence sources": [self.mail]}, "a source of Channel Mail"),
+                              ({"Source URL": "https://example.org/thread/12"}, "a page or a message outside the conversation")):
+            with self.subTest(words):
+                self.happened(**source)
+                outcome, reason = self.record()
+                self.assertEqual(outcome, "deny")
+                self.assertIn("its evidence comes from %s," % words, reason)
+                self.assertIn("enters Proposed, whoever is said to have taken it", reason)
+                self.assertEqual(self.record("Proposed"), ("allow", ""))
+
+    def test_evidence_this_session_did_not_read_is_fetched_first(self):
+        outcome, reason = self.record()
+        self.assertEqual(outcome, "deny")
+        self.assertIn("this session has not read %s" % self.event.replace("-", ""), reason)
+        self.assertEqual(self.record("Proposed"), ("allow", ""))
+
+    def test_a_source_said_in_the_rows_text_alone_is_let_through(self):
+        self.happened()  # the guard cannot tell; docs/guard.md says so
+        self.assertEqual(self.record(), ("allow", ""))
+
+    def test_accepted_later_by_one_yes(self):
+        self.happened(**{"Evidence meeting": [self.meeting]})
+        self.record("Proposed", Scope="The whole company")
+        accept = self.update(COMPANY, self.new, {"Status": "Accepted"})
+        outcome, reason = self.guard(COMPANY, "notion-update-page", accept)
+        self.assertEqual(outcome, "ask")
+        self.assertIn("The shop page opens on 12 January.", reason)
+        self.assertEqual(reason.count("Confirm only if"), 1)
+        outcome, reason = self.guard(COMPANY, "notion-update-page", accept, permission_mode="bypassPermissions")
+        self.assertEqual(outcome, "deny")
+        question = reason.splitlines()[2]
+        self.asked(question, "Yes, write it")
+        self.assertEqual(self.guard(COMPANY, "notion-update-page", accept, permission_mode="bypassPermissions"), ("allow", ""))
+
+    def asked(self, question, answer):
+        self.run_hook("observe.py", {"hook_event_name": "PostToolUse", "tool_name": "AskUserQuestion", "tool_input": {"questions": []},
+                                     "tool_response": {"questions": [{"question": question}], "answers": {question: answer}}})
+
+    def test_one_yes_accepts_every_decision_the_question_held(self):
+        self.happened(**{"Evidence meeting": [self.meeting]})
+        first, self.new = self.new, new_id("dec2")
+        self.fetch_row(first, "Decisions", {"Title": "The oven stays.", "Status": "Proposed", "Scope": "This question", "Why": "It works.",
+                                            "Decided by": [new_id("de01")], "Evidence": [self.event]}, "")
+        self.record("Proposed", Scope="The whole company")
+        third = new_id("dec3")
+        self.fetch_row(third, "Decisions", {"Title": "The shop closes on Mondays.", "Status": "Proposed", "Scope": "This entity", "Why": "Staff.",
+                                            "Decided by": [new_id("de01")], "Evidence": [self.event]}, "")
+        link = "https://app.notion.com/p/%s"
+        question = ("Deux décisions trouvées dans la réunion de lundi, je les accepte ?\n1. « The oven stays. », Nadia, This question, " + link % first.replace("-", "")
+                    + "\n2. « The shop page opens on 12 January. », Nadia, The whole company, " + link % self.new.replace("-", ""))
+        accept = {i: self.update(COMPANY, i, {"Status": "Accepted"}) for i in (first, self.new, third)}
+        self.asked(question, "Non")
+        self.assertEqual(self.guard(COMPANY, "notion-update-page", accept[first])[0], "ask")
+        self.asked(question, "Oui, les accepter")
+        kept = self.update(COMPANY, first, {"Status": "Accepted", "Why": "It works. Accepted by Sam on 24-12-2026."})
+        self.assertEqual(self.guard(COMPANY, "notion-update-page", self.update(COMPANY, first, {"Status": "Accepted", "Why": "Another reason."}))[0], "ask")
+        self.assertEqual(self.guard(COMPANY, "notion-update-page", self.update(COMPANY, first, {"Status": "Accepted", "Title": "x"}))[0], "ask")
+        self.assertEqual(self.guard(COMPANY, "notion-update-page", kept), ("allow", ""))
+        self.assertEqual(self.guard(COMPANY, "notion-update-page", accept[self.new], permission_mode="bypassPermissions"), ("allow", ""))
+        self.assertEqual(self.guard(COMPANY, "notion-update-page", accept[self.new])[0], "ask")  # a yes serves once
+        self.assertEqual(self.guard(COMPANY, "notion-update-page", accept[third])[0], "ask")     # the question did not hold it
+
+    def test_the_one_it_replaces_stays_in_force_until_then(self):
+        old = new_id("dec0")
+        self.fetch_row(old, "Decisions", {"Title": "The shop page opens in March.", "Status": "Accepted"}, "")
+        self.happened(**{"Evidence meeting": [self.meeting]})
+        self.assertEqual(self.record("Proposed", Supersedes=[old]), ("allow", ""))
+        retire = self.update(COMPANY, old, {"Status": "Superseded"})
+        outcome, reason = self.guard(COMPANY, "notion-update-page", retire)
+        self.assertEqual(outcome, "deny")
+        self.assertIn("stays in force", reason)
+        self.post(COMPANY, "notion-update-page", self.update(COMPANY, self.new, {"Status": "Accepted"}), as_mcp_content(json.dumps({"page_id": self.new})))
+        self.assertEqual(self.guard(COMPANY, "notion-update-page", retire), ("allow", ""))
 
 
 class TestOneTimelineRowThroughTheHooks(HookCase):
@@ -1997,6 +2375,90 @@ class TestOneTimelineRowThroughTheHooks(HookCase):
         self.assertEqual(self.guard(COMPANY, "notion-create-pages", self.create(dict(row, Title="Version 2 is planned for March"))), ("allow", ""))
 
 
+class TestWritesSentTogether(HookCase):
+    """``ingest`` sends in one round the writes that do not wait for each other: their results may be recorded at the same time, and
+    several rows of one database come in one call."""
+
+    def test_two_edits_of_one_page_recorded_at_once_are_both_kept(self):
+        page = new_id("aa71")
+        TestV3GuardThroughTheHooks.fetch_row(self, page, "Projects", {"Name": "Loyalty app", "Status": "Active"}, "")
+        name = "mcp__%s__notion-update-page" % COMPANY
+        values = {"Note %d" % i: "value %d" % i for i in range(12)}
+        running = []
+        for key, value in values.items():
+            proc = subprocess.Popen([sys.executable, "-I", "-B", str(HOOKS / "observe.py")], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                    stderr=subprocess.PIPE, text=True, env=self.env())
+            proc.stdin.write(json.dumps({
+                "hook_event_name": "PostToolUse", "session_id": self.session_id, "cwd": str(self.project), "tool_name": name,
+                "tool_input": {"page_id": page, "command": "update_properties", "properties": {key: value}}, "tool_response": json.dumps({"page_id": page})}))
+            running.append(proc)
+        for proc in running:  # each waits for the end of its input: they go on together
+            proc.stdin.close()
+            proc.stdin = None
+        for proc in running:
+            _out, err = proc.communicate(timeout=60)
+            self.assertEqual(proc.returncode, 0, err)
+        kept = session.known_row(self.session_id, COMPANY, page, self.env())["properties"]
+        self.assertEqual({k: v for k, v in kept.items() if k.startswith("Note")}, values)
+
+    def test_several_rows_of_one_database_in_one_call_are_each_recorded(self):
+        rows = [dict(task(), Name="Book the room"), dict(task(), Name="Send the quote")]
+        create = {"parent": {"data_source_id": self.company["databases"]["Tasks"]["data_source_id"]}, "allow_async": False,
+                  "pages": [{"properties": row} for row in rows]}
+        self.assertEqual(self.guard(COMPANY, "notion-create-pages", create), ("allow", ""))
+        made = [new_id("dd8%d" % i) for i in range(2)]
+        self.post(COMPANY, "notion-create-pages", create, as_mcp_content(json.dumps({"pages": [
+            {"id": i, "url": "https://app.notion.com/p/" + i.replace("-", "")} for i in made]})))
+        known = [session.known_row(self.session_id, COMPANY, i, self.env()) for i in made]
+        self.assertEqual([(k["database"], k["properties"]["Name"]) for k in known], [("Tasks", "Book the room"), ("Tasks", "Send the quote")])
+
+    def sent(self, *calls):
+        """One round: every call is judged before any result is recorded, the hardest order for the guard."""
+        for tool, tool_input, _ids in calls:
+            self.assertEqual(self.guard(COMPANY, tool, tool_input), ("allow", ""), tool_input)
+        for tool, tool_input, ids in calls:
+            made = {"pages": [{"id": i, "url": "https://app.notion.com/p/" + i.replace("-", "")} for i in ids]} if ids else {"page_id": tool_input["page_id"]}
+            self.post(COMPANY, tool, tool_input, as_mcp_content(json.dumps(made)))
+
+    def rows(self, database, ids, *rows):
+        common = {"Projects": [PROJECT], "Access": [OWNER], "Sensitive": "None", "Author": [OWNER], "Written by": "Agent"}
+        return ("notion-create-pages", {"parent": {"data_source_id": self.company["databases"][database]["data_source_id"]}, "allow_async": False,
+                                        "pages": [{"properties": dict(common, **r)} for r in rows]}, ids)
+
+    def test_the_guard_takes_the_writes_of_an_ingest_in_its_rounds(self):
+        """``ingest-rows.md``, "The six rounds": a decision, two values of which one replaces an earlier, and the compiled truth in three
+        rounds of writes after the source row."""
+        fetch = lambda *args: TestV3GuardThroughTheHooks.fetch_row(self, *args)  # noqa: E731
+        page, old, event, chosen, facts = PROJECT, new_id("fa01"), new_id("ee01"), new_id("dd01"), [new_id("fa02"), new_id("fa03")]
+        said = new_id("50aa")  # the conversation's source row, written in the third round
+        fetch(said, "Sources", {"Title": "Claude conversation 10-12-2026 — Example shop", "Channel": "Chat"}, "")
+        value = {"Kind": "Fact", "Status": "Active", "date:Valid from:start": "2026-12-10", "Weight": 1, "Confidence": 1, "Evidence": [event]}
+        fetch(page, "Projects", {"Name": "Example shop", "Status": "Active"}, "## Compiled truth\nThe price is 4,800 EUR.\n## ③ Related\n")
+        fetch(old, "Facts & Beliefs", {"Statement": "The price is 4,800 EUR.", "Status": "Active", "Kind": "Fact"}, "")
+        self.sent(self.rows("Timeline / Evidence", [event], {"Title": "The price and the hosting were settled", "date:Date:start": "2026-12-10",
+                                                             "Action": "Decision", "Evidence sources": [said]}))
+        self.sent(
+            self.rows("Decisions", [chosen], {"Title": "Marlow Bakery hosts the shop.", "Status": "Accepted", "Scope": "This entity",
+                                              "Why": "The person said so: « they host it from now on ».", "date:Date:start": "2026-12-10",
+                                              "Decided by": [new_id("de01")], "Evidence": [event]}),
+            self.rows("Facts & Beliefs", facts, dict(value, Statement="The price is 5,400 EUR.", Supersedes=[old]), dict(value, Statement="Hosting costs 60 EUR a month.")),
+            ("notion-update-page", {"page_id": page, "command": "update_content", "content_updates": [
+                {"old_str": "The price is 4,800 EUR.", "new_str": "The price is 5,400 EUR; Marlow Bakery hosts the shop."}]}, None),
+            ("notion-update-page", self.update(COMPANY, page, {"date:Last reviewed:start": "2026-12-10"}), None))
+        self.sent(("notion-update-page", self.update(COMPANY, event, {"Compiled?": True}), None),
+                  ("notion-update-page", self.update(COMPANY, old, {"Status": "Superseded", "date:Valid to:start": "2026-12-10"}), None))
+        known = session.known_row(self.session_id, COMPANY, page, self.env())
+        self.assertEqual(known["compiled_truth"], "The price is 5,400 EUR; Marlow Bakery hosts the shop.")
+        self.assertIn("2026-12-10", json.dumps(known["properties"]))  # neither edit of the page undid the other
+
+    def test_one_wrong_row_refuses_the_call_and_is_named(self):
+        create = {"parent": {"data_source_id": self.company["databases"]["Tasks"]["data_source_id"]},
+                  "pages": [{"properties": dict(task(), Name="Book the room")}, {"properties": dict(task(), Name="Send the quote", Shade="Blue")}]}
+        outcome, reason = self.guard(COMPANY, "notion-create-pages", create)
+        self.assertEqual(outcome, "deny")
+        self.assertIn("Tasks declares no property 'Shade'", reason)
+
+
 class TestTheReplyHook(HookCase):
     """The Stop hook reads the turn's last message (``last_assistant_message``,
     https://code.claude.com/docs/en/hooks#stop-input) and blocks the stop once when it states a number of rows that the rows it
@@ -2033,9 +2495,11 @@ class TestTheReplyHook(HookCase):
         self.assertIsNone(self.stop("The register holds 5 decisions.", env=env))
         self.assertIsNone(self.stop(""))
 
-    def test_the_hook_is_declared_on_stop(self):
+    def test_the_hooks_are_declared_on_stop(self):
+        """The count holds the end of the turn; the second look runs beside it, in the background."""
         config = json.loads((HOOKS / "hooks.json").read_text(encoding="utf-8"))["hooks"]
-        self.assertEqual([h["args"][-1] for g in config["Stop"] for h in g["hooks"]], ["${CLAUDE_PLUGIN_ROOT}/hooks/reply.py"])
+        self.assertEqual([(h["args"][-1], h.get("asyncRewake", False), "async" in h) for g in config["Stop"] for h in g["hooks"]],
+                         [("${CLAUDE_PLUGIN_ROOT}/hooks/reply.py", False, False), ("${CLAUDE_PLUGIN_ROOT}/hooks/look.py", True, False)])
         self.assertNotIn("matcher", config["Stop"][0])  # Stop takes no matcher
 
 
@@ -2071,7 +2535,9 @@ class TestVerifyBeforeReporting(HookCase):
         self.transcript = base / "transcript.jsonl"
 
     def verifier_env(self, **extra):
-        return dict(self.env(), ABRAIN_VERIFY_COMMAND="%s -I %s %s %s" % (sys.executable, self.script, self.verdict, self.prompts), **extra)
+        """A session nobody attends: the look holds the end of the turn (``TestTheLookInTheBackground`` has the other)."""
+        return dict(dict(self.env(), ABRAIN_VERIFY_COMMAND="%s -I %s %s %s" % (sys.executable, self.script, self.verdict, self.prompts),
+                         ABRAIN_VERIFY="on", CLAUDE_CODE_SESSION_ATTENDED="0"), **extra)
 
     def answer(self, **errors):
         verdict = {k: {"verdict": "ok", "evidence": "checked", "repair": ""} for k in ("i", "ii", "iii", "iv", "v")}
@@ -2140,6 +2606,18 @@ class TestVerifyBeforeReporting(HookCase):
         self.assertEqual(self.calls(), 1)
         self.assertEqual(self.outcomes(), ["passed"])
 
+    def test_an_item_left_unjudged_is_not_a_pass(self):
+        """Five keys with nothing in them used to read as « passed ». An error said beside an unjudged item is still reported."""
+        verify = verify_module()
+        fine = {i: {"verdict": "ok", "evidence": ""} for i in verify.ITEMS}
+        self.assertEqual(verify._json_in(json.dumps(fine)), fine)
+        for left in ({}, None, "ok", {"evidence": "x"}, {"verdict": ""}, {"verdict": "perhaps"}):
+            with self.subTest(left):
+                self.assertIsNone(verify._json_in(json.dumps(dict(fine, iii=left))))
+        self.assertIsNone(verify._json_in(json.dumps({i: {} for i in verify.ITEMS})))
+        partly = dict(fine, i={}, iv={"verdict": "error", "evidence": "a wrong date"})
+        self.assertEqual(verify.flags(verify._json_in(json.dumps(partly))), ["(iv) a wrong date"])
+
     def test_a_second_stop_never_blocks(self):
         self.write_transcript(self.read_decisions())
         self.answer(iv=("a wrong date", "fix it"))
@@ -2169,9 +2647,29 @@ class TestVerifyBeforeReporting(HookCase):
     def test_the_switch_and_the_verifiers_own_session(self):
         self.write_transcript(self.read_decisions())
         self.answer(iv=("a wrong date", "fix it"))
-        self.assertIsNone(self.stop("Le 12 mars.", env=self.verifier_env(ABRAIN_VERIFY="off")))
+        for value in ("off", "", " OFF ", "0", "no"):  # off unless a person turns it on
+            self.assertIsNone(self.stop("Le 12 mars.", env=self.verifier_env(ABRAIN_VERIFY=value)), value)
+        unset = self.verifier_env()
+        unset.pop("ABRAIN_VERIFY")
+        self.assertIsNone(self.stop("Le 12 mars.", env=unset))
         self.assertIsNone(self.stop("The register holds 9 decisions.", env=self.verifier_env(ABRAIN_VERIFYING="1")))
-        self.assertEqual(self.calls(), 0)
+        self.assertEqual((self.calls(), self.outcomes()), (0, []))
+        self.assertIsNotNone(self.stop("Le 12 mars.", env=self.verifier_env(ABRAIN_VERIFY="On")))
+        self.assertEqual(self.calls(), 1)
+
+    def test_off_nothing_of_it_is_loaded_nor_the_transcript_read(self):
+        """The normal use: neither Stop hook imports the look, and the background one imports nothing of the plugin."""
+        payload = json.dumps({"hook_event_name": "Stop", "session_id": self.session_id, "last_assistant_message": "Le 12 mars.",
+                              "transcript_path": str(self.transcript)})  # there is no such file, and nothing says so
+        env = self.verifier_env()
+        env.pop("ABRAIN_VERIFY")
+        for name, absent in (("reply.py", ("verify", "subprocess")), ("look.py", ("verify", "checks", "session", "json", "subprocess"))):
+            proc = subprocess.run([sys.executable, "-I", "-B", "-X", "importtime", str(HOOKS / name)], input=payload, capture_output=True, text=True, env=env)
+            self.assertEqual((proc.returncode, proc.stdout), (0, ""), proc.stderr[-300:])
+            loaded = {line.rsplit("|", 1)[-1].strip() for line in proc.stderr.splitlines() if line.startswith("import time:")}
+            self.assertGreater(len(loaded), 3)
+            self.assertEqual(loaded & set(absent), set(), name)
+        self.assertEqual(self.outcomes(), [])
 
     def test_a_turn_already_flagged_is_not_checked_again(self):
         """Once per turn even when the repair called tools and its stop is not marked as continued (``stop_hook_active`` false)."""
@@ -2240,7 +2738,171 @@ class TestVerifyBeforeReporting(HookCase):
         self.assertEqual(seen["env"][verify.SENTINEL], "1")         # abrain's Stop hook stays out of the verifier's own session
         self.assertEqual(seen["timeout"], verify.TIMEOUT)
         config = json.loads((HOOKS / "hooks.json").read_text(encoding="utf-8"))["hooks"]
-        self.assertGreater(config["Stop"][0]["hooks"][0]["timeout"], verify.TIMEOUT)
+        for hook in config["Stop"][0]["hooks"]:
+            self.assertGreater(hook["timeout"], verify.TIMEOUT)
+
+
+class TestTheLookInTheBackground(TestVerifyBeforeReporting):
+    """In a session a person attends, the reply goes out at once and ``hooks/look.py`` looks at it meanwhile: exit code 2 wakes Claude with
+    the finding on stderr (https://code.claude.com/docs/en/hooks#run-hooks-in-the-background). The entries are written as Claude Code
+    2.1.358 writes them: a finding that wakes an idle session is a user entry, one that arrives during a turn a ``queued_command``."""
+
+    WRONG = "La dernière décision : le **12 mars**, factures le premier jour ouvré du mois."
+
+    def verifier_env(self, **extra):
+        return super().verifier_env(**dict({"CLAUDE_CODE_SESSION_ATTENDED": "1"}, **extra))
+
+    def look(self, message, active=False, env=None):
+        code, out, err = self.run_hook("look.py", {"hook_event_name": "Stop", "stop_hook_active": active, "last_assistant_message": message,
+                                                   "transcript_path": str(self.transcript)}, env or self.verifier_env())
+        self.assertEqual(out, "")
+        self.assertIn(code, (0, 2), err)
+        self.assertEqual(code == 2, bool(err))
+        return err
+
+    def stop(self, message, active=False, env=None):
+        """What the look passes over or skips is the same as in the foreground; the tests below say what differs."""
+        return self.look(message, active, env) or None
+
+    def add(self, *entries):
+        with open(str(self.transcript), "a", encoding="utf-8") as out:
+            out.write("".join(json.dumps(e, ensure_ascii=False) + "\n" for e in entries))
+
+    def woken(self, finding):
+        return {"type": "user", "uuid": "w1", "origin": {"kind": "task-notification"}, "message": {"role": "user", "content": self.wrapped(finding)}}
+
+    def wrapped(self, finding):
+        return ("<task-notification>\n<summary>Stop hook feedback</summary>\n</task-notification>\n<system-reminder>\nStop hook blocking "
+                "error from command \"Stop\": %s\n</system-reminder>" % finding)
+
+    def queued(self, text, kind, uuid):
+        return {"type": "attachment", "uuid": uuid, "attachment": {"type": "queued_command", "prompt": text, "origin": {"kind": kind}}}
+
+    def asked(self, text, uuid):
+        return {"type": "user", "uuid": uuid, "message": {"role": "user", "content": text}}
+
+    def fetched(self, ident):
+        return {"type": "assistant", "message": {"role": "assistant", "content": [
+            {"type": "tool_use", "id": ident, "name": "mcp__%s__notion-fetch" % COMPANY, "input": {"id": "a-page"}}]}}
+
+    def test_a_seeded_wrong_date_blocks_once_with_the_fix(self):
+        """Here: the end of the turn waits for nothing, then the finding names the reply and its request."""
+        self.write_transcript(self.read_decisions())
+        self.answer(iv=("the reply says « Le 12 mars » for the invoicing decision; its fetched row says Date: 2026-03-17", "say « le 17 mars 2026 »"))
+        code, out, err = self.run_hook("reply.py", {"hook_event_name": "Stop", "stop_hook_active": False, "last_assistant_message": self.WRONG,
+                                                    "transcript_path": str(self.transcript)}, self.verifier_env())
+        self.assertEqual((code, out, err, self.calls(), self.outcomes()), (0, "", "", 0, []))
+        finding = self.look(self.WRONG)
+        for words in ("the one that begins « La dernière décision : le 12 mars , factures le premier jour ouvré du mois. »",
+                      "to the request that begins « %s" % self.REQUEST[:30], "The person has it already", "(iv) the reply says « Le 12 mars »",
+                      "Repair proposed: say « le 17 mars 2026 »", "Repair only a real error that no later message of yours has corrected",
+                      "a request under way is finished too", "a short correction that reads alone", "Never send that reply again",
+                      "one line says that the reply stands"):
+            self.assertIn(words, finding)
+        self.assertEqual(self.outcomes(), ["started", "blocked"])
+
+    def test_a_verifier_that_cannot_run_blocks_nothing_and_says_so(self):
+        """Claude Code shows no message of a background hook: the person reads it at their next message, once."""
+        self.write_transcript(self.read_decisions())
+        self.verdict.write_text("EXIT", encoding="utf-8")
+        self.assertEqual(self.look("La dernière décision : le 17 mars 2026."), "")
+        self.assertEqual(self.outcomes(), ["started", "failed"])
+
+        def prompted():
+            code, out, err = self.run_hook("prompt.py", {"hook_event_name": "UserPromptSubmit", "prompt": "And then?"})
+            self.assertEqual(code, 0, err)
+            return json.loads(out)["systemMessage"] if out else None
+        shown = prompted()
+        for words in ("the second look did not run", "ended with code 3", "the reply that begins « La dernière décision : le 17 mars 2026. » is not verified"):
+            self.assertIn(words, shown)
+        self.assertIsNone(prompted())
+
+    def test_a_correct_session_is_not_blocked(self):
+        self.write_transcript(self.read_decisions())
+        self.answer()
+        self.assertEqual(self.look("La dernière décision : le 17 mars 2026."), "")
+        self.assertEqual(self.outcomes(), ["started", "passed"])
+
+    def test_a_turn_already_flagged_is_not_checked_again(self):
+        self.write_transcript(self.read_decisions())
+        self.answer(iv=("a wrong date", "fix it"))
+        self.add(self.woken(self.look("Le 12 mars.")))
+        for active in (True, False):  # the correction, whether or not Claude Code says that a stop hook asked for it
+            self.assertEqual(self.look("Le 17 mars (corrigé).", active), "")
+        self.assertEqual(self.calls(), 1)
+        self.assertEqual(self.outcomes(), ["started", "blocked", "skipped"])
+
+    def test_a_request_made_during_the_correction_has_its_own_look(self):
+        """The person has the reply, so they may write while Claude corrects it: the message that ends that turn answers them too."""
+        self.write_transcript(self.read_decisions())
+        self.answer(iv=("a wrong date", "fix it"))
+        self.add(self.woken(self.look("Le 12 mars.")), self.queued("And who took it?", "human", "q1"), self.fetched("t9"))
+        self.assertIn("(iv) a wrong date", self.look("Le 17 mars. Nadia took it.", active=True))
+        self.assertEqual(self.look("Le 17 mars. Nadia took it, I maintain.", active=True), "")  # once for that request too
+        self.assertEqual(self.calls(), 2)
+
+    def test_a_finding_that_arrives_during_the_next_turn(self):
+        """The next reply has its own look, whose material does not hold the finding: it is no source of a value."""
+        self.write_transcript(self.read_decisions())
+        self.answer(iv=("a wrong date, 12 mars", "fix it"))
+        finding = self.look("Le 12 mars.")
+        self.add(self.asked("Thanks. What is planned next?", "u2"), self.fetched("t9"), self.queued(self.wrapped(finding), "task-notification", "a1"))
+        self.answer()
+        self.assertEqual(self.look("Next: the launch. One correction: le 17 mars."), "")
+        self.assertEqual(self.outcomes(), ["started", "blocked", "started", "passed"])
+        shown = self.prompts.read_text(encoding="utf-8").split("\n=====\n")[1]
+        self.assertIn("What is planned next?", shown)
+        self.assertNotIn("a wrong date, 12 mars", shown)
+        self.assertNotIn("Stop hook feedback", shown)
+
+    def test_the_looks_of_two_replies_at_once_each_report_on_their_own(self):
+        self.answer(iv=("a wrong date", "fix it"))
+        slow = "import sys, time\ntime.sleep(1.0)\n" + self.script.read_text(encoding="utf-8")
+        self.script.write_text(slow, encoding="utf-8")
+        self.write_transcript(self.read_decisions())
+        running = []
+        for uuid, reply in (("u2", "Le 12 mars."), ("u3", "The launch is in May.")):
+            self.add(self.asked("A question, %s" % uuid, uuid), self.fetched("t" + uuid))
+            proc = subprocess.Popen([sys.executable, "-I", "-B", str(HOOKS / "look.py")], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                    stderr=subprocess.PIPE, text=True, env=self.verifier_env())
+            proc.stdin.write(json.dumps({"hook_event_name": "Stop", "session_id": self.session_id, "last_assistant_message": reply,
+                                         "transcript_path": str(self.transcript)}))
+            proc.stdin.close()
+            proc.stdin = None
+            running.append((proc, uuid, reply))
+            deadline = time.time() + 20
+            while self.outcomes().count("started") < len(running) and time.time() < deadline:
+                time.sleep(0.02)
+        self.assertEqual(self.outcomes(), ["started", "started"])  # both under way
+        for proc, uuid, reply in running:
+            _out, err = proc.communicate(timeout=30)
+            self.assertEqual(proc.returncode, 2)
+            self.assertIn("the one that begins « %s », to the request that begins « A question, %s »" % (reply, uuid), err)
+
+    def test_a_session_nobody_attends_is_left_to_the_other_hook(self):
+        self.write_transcript(self.read_decisions())
+        self.answer(iv=("a wrong date", "fix it"))
+        self.assertEqual(self.look("Le 12 mars.", env=self.verifier_env(CLAUDE_CODE_SESSION_ATTENDED="0")), "")
+        self.assertEqual(self.calls(), 0)
+
+    def test_a_count_and_a_flag_make_one_block(self):
+        """Here each on its own: the count at the end of the turn, the flag when the look ends."""
+        rows = [new_id("dd3%d" % i) for i in range(2)]
+        for row in rows:
+            TestV3GuardThroughTheHooks.fetch_row(self, row, "Decisions", {"Title": "A decision", "Status": "Accepted"}, "")
+        self.write_transcript(self.read_decisions())
+        self.answer(iv=("a wrong date", "fix it"))
+        reply = "\n".join(["The register holds 3 decisions:"] + ["- [decision](https://app.notion.com/p/%s)" % r.replace("-", "") for r in rows])
+        code, out, err = self.run_hook("reply.py", {"hook_event_name": "Stop", "last_assistant_message": reply,
+                                                    "transcript_path": str(self.transcript)}, self.verifier_env())
+        self.assertIn("« 3 decisions »", json.loads(out)["reason"])
+        self.assertNotIn("second look", out)
+        self.assertIn("(iv) a wrong date", self.look(reply))
+
+    def test_retiring_a_page_is_no_stale_page_and_a_missing_property_flag_is_wrong_by_default(self):
+        self.write_transcript(self.read_decisions())
+        self.answer(iii=("the Courier pilot page still says the pilot is planned", "confirm the page no longer presents it"))
+        self.assertIn("lists no such property is wrong by default", self.look("Retired the Courier pilot page (Status Archived)."))
 
 
 def verify_module():

@@ -14,12 +14,14 @@ Create a row only for an entity that will come back: a person or organization we
 
 | Database | Fields |
 |---|---|
-| People | Name (full name, or "First name (Organization)" when the surname is unknown), Relationship, Status `Active`, Works at when known. In a company workspace: work identity and work contact only. |
+| People | Name (full name, or "First name (Organization)" when the surname is unknown), Relationship (`Other` when nothing said tells which), Status `Active`, Works at when known. In a company workspace: work identity and work contact only. |
 | Organizations | Name, Status `Active`; company pack: Relationship (one or more), Domain and Website when known; personal pack: Kind. |
 | Projects (company pack) | Name; Kind (`Client project`, `Internal project`, `Product`, `Workstream`, `Standing`); Status; Lead, the person named for it, left empty when no one is named; Parent for a Workstream; Client for a Client project; Last reviewed, today. |
 | Dossiers (personal pack) | Name; Kind; Status; Parent dossier on every sub-dossier (a sub-dossier holds none); Summary; Last reviewed on a top-level dossier. |
 | Products, Tools, Glossary (company pack) | Products: Name, Kind, Status. Tools: Name, Kind, Status; where a secret is kept may be written, never the secret. Glossary: Term, Definition, Language. |
 | Deals (crm module) | `deals.md`, beside this file. |
+
+A People page made only to name who decided holds its properties and nothing else: no text nobody said, no timeline row about its creation.
 
 Every new entity row also carries Written by `Agent` (`writes.md`, "Who wrote it").
 
@@ -27,7 +29,7 @@ In a company workspace an entity row is internal, narrower only for a Sensitive 
 
 ## The new row's page
 
-A new row takes its database's template, which carries the parts of an entity page (« Compiled truth », the Log evidence button and its line, the linked views): pass `template_id`, from the `<templates>` part of the fetch of the database's data source. The template's content arrives a moment after the row is made, so fetch the page before writing its compiled truth, and again when its heading is not there yet. A database with no template gives a page with no headings: the `ingest` skill adds « Compiled truth » (its step 1). An existing entity page is never given the template. This way of applying a template is not yet tried on a run.
+A new row takes its database's template, which carries the parts of an entity page (« Compiled truth », the Log evidence button and its line, the linked views): pass `template_id`, from the `<templates>` part of the fetch of the database itself (a fetch of its data source lists none). The template's content arrives a moment after the row is made, so fetch the page before writing its compiled truth, and again when its heading is not there yet. A database with no template gives a page with no headings: the `ingest` skill adds « Compiled truth » (its step 1). An existing entity page is never given the template. This way of applying a template is not yet tried on a run.
 
 A new entity's first Timeline / Evidence row says its creation (Action Fact), with the source that brought it.
 

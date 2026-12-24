@@ -29,7 +29,7 @@ against ``without``. Every run is a model session on your account.
     python3 evals/run.py --connection <name> --mcp-config <file> --binding-dir <folder>
                          --seed-map <file> --out <folder> [--search-server plugin_abrain_notion]
                          [--split dev|held|all] [--runs 3] [--conditions without,ai,with]
-                         [--case 'wiki-*'] [--cases <file>] [--keys <file>] [--dry-run]
+                         [--case 'wiki-*'] [--cases <file>] [--keys <file>] [--jobs 4] [--persist] [--dry-run]
 
 ``--connection`` is the name of the Notion server that reaches the workspace under test;
 ``--mcp-config`` a file that declares that server alone (the sessions load no other);
@@ -43,8 +43,9 @@ same format: a workspace's own questions, with their keys kept outside any repos
 
 The first run of each condition is checked before any other is paid for: the plugin loaded where
 it must be and absent where it must not, the connection connected, the session started and
-ended without error. The runner stops there otherwise. Run it with a configuration folder that holds no plugin and no instruction file
-(``CLAUDE_CONFIG_DIR``), so that nothing of the person's own set-up reaches a condition.
+ended without error. The runner stops there otherwise. The measured sessions and the judges read the account's default
+configuration folder (``CLAUDE_CONFIG_DIR`` is removed from their environment with every ``CLAUDE`` variable): run it only where
+that folder holds no plugin and no instruction file, so that nothing of the person's own set-up reaches a condition.
 """
 
 from __future__ import annotations
@@ -54,10 +55,14 @@ import fnmatch
 import json
 import os
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
+import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import BoundedSemaphore
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -72,6 +77,8 @@ SEARCH_TOOLS = ("notion-search", "notion-ai-search")  # the plugin's search serv
 CONDITIONS = ("without", "ai", "with")
 # "A bare tool name removes the matching tools from Claude's context" (--disallowedTools,
 # https://code.claude.com/docs/en/cli-reference#cli-flags). The same list in every condition.
+# What a session that starts the runner would pass on to the sessions it measures.
+SCRUBBED = ("CLAUDE", "ABRAIN", "NOTION", "MCP_CONNECTION", "MAX_MCP_OUTPUT_TOKENS")
 BUILT_IN = ("Bash", "Read", "Write", "Edit", "NotebookEdit", "Glob", "Grep", "WebFetch", "WebSearch", "Skill", "TodoWrite", "Agent")
 
 
@@ -87,48 +94,66 @@ def command(case: dict, condition: str, args) -> list:
     """The headless session of one run. Every condition gets the same brief, model and
     connection; ``ai`` adds the search server's tools, ``with`` adds them and the plugin, and
     nothing else."""
-    prompt = (HERE / "briefs" / "question.md").read_text(encoding="utf-8").replace("{question}", case["question"])
+    prompt = Path(getattr(args, "brief", None) or HERE / "briefs" / "question.md").read_text(encoding="utf-8").replace("{question}", case["question"])
     search = getattr(args, "search_server", None)
     if condition == "ai" and not search:
         raise ValueError("the ai condition needs --search-server: the name the MCP config gives the plugin's search server")
     allowed = ["mcp__%s__%s" % (args.connection, tool) for tool in READ_TOOLS]
-    off = list(BUILT_IN)
+    off = list(BUILT_IN) + [t for t in (getattr(args, "off", None) or "").split(",") if t]
     if search and condition in ("ai", "with"):
         allowed += ["mcp__%s__%s" % (search, tool) for tool in SEARCH_TOOLS]
     elif search:
         off.append("mcp__%s" % search)
     cmd = [args.claude, "-p", prompt.strip(), "--model", args.model, "--output-format", "stream-json", "--verbose",
-           "--no-session-persistence", "--max-budget-usd", str(args.max_cost_per_run),
-           "--allowedTools", ",".join(allowed), "--disallowedTools", ",".join(off)]
-    if args.mcp_config:
-        cmd += ["--mcp-config", args.mcp_config, "--strict-mcp-config"]
+           "--max-budget-usd", str(args.max_cost_per_run), "--allowedTools", ",".join(allowed), "--disallowedTools", ",".join(off)]
+    # The plugin's checks at the stop read the session's transcript file: with no persistence there is
+    # none, they are skipped, and the plugin measured is not the plugin installed.
+    cmd += ["--include-hook-events"] if getattr(args, "persist", False) else ["--no-session-persistence"]
+    config = (getattr(args, "with_mcp_config", None) if condition == "with" else None) or args.mcp_config
+    if config:
+        cmd += ["--mcp-config", config, "--strict-mcp-config"]
     if condition == "with":
-        cmd += ["--plugin-dir", str(HERE.parent)]
+        cmd += ["--plugin-dir", str(Path(getattr(args, "plugin_dir", None) or HERE.parent).expanduser())]
     return cmd + shlex.split(args.claude_args or "")
+
+
+def unknown_keys(cases: list, pages: dict) -> dict:
+    """case id -> the pages it names that the fixture does not hold. Such a case would measure nothing: its gold page is never
+    found, and its judge holds no text of it."""
+    found = {}
+    for case in cases:
+        named = [k for part in ("gold", "acceptable", "stale_pages", "other_pages") for k in case.get(part) or []]
+        missing = [k for k in dict.fromkeys(named) if k not in pages]
+        if missing:
+            found[case["id"]] = missing
+    return found
+
+
+def pages_without_id(cases: list, ids: dict) -> dict:
+    """case id -> the pages it names that stand for no page id, neither through the seed map nor
+    written as one. Such a page is never found in a trace: the run would score it as missed."""
+    found = {}
+    for case in cases:
+        named = [k for part in ("gold", "acceptable", "stale_pages", "other_pages") for k in case.get(part) or []]
+        missing = [k for k in dict.fromkeys(named) if not metrics.page_id(ids.get(k, k))]
+        if missing:
+            found[case["id"]] = missing
+    return found
 
 
 def sources_text(case: dict, pages: dict) -> str:
     """The text the judge checks an extra detail against: the case's gold and acceptable pages
     from the fixture, as a reader sees them (a key is written as its page's title), or the
-    ``sources`` a private keys file gives for a workspace's own case. An entity's ④ lines are on
-    its history pages (the bound on an entity page): an entity listed brings its history pages'
-    lines with it, each page once, whether the case lists it or not."""
+    ``sources`` a private keys file gives for a workspace's own case."""
     if case.get("sources"):
         return str(case["sources"])
     listed = list(case.get("gold") or []) + list(case.get("acceptable") or [])
-    keys = []
-    for key in listed:
-        page = pages.get(key)
-        if page and key not in keys:
-            keys.append(key)
-        if page and page["kind"] in seed.ENTITY_KINDS:
-            keys.extend(h["key"] for h in seed.history_pages(key, pages) if h["key"] not in keys and h["key"] not in listed)
     parts = []
-    for key in keys:
+    for key in dict.fromkeys(k for k in listed if k in pages):
         page = pages[key]
         head = "%s (%s)" % (page["title"], page["kind"])
         props = "; ".join("%s: %s" % (k, seed.readable(", ".join(v) if isinstance(v, list) else str(v), pages))
-                          for k, v in (page.get("properties") or {}).items() if k != "entity")
+                          for k, v in (page.get("properties") or {}).items())
         parts.append("### %s%s\n%s%s" % (head, " [archived]" if page.get("archived") else "", props + "\n" if props else "",
                                          seed.readable(page.get("content") or "", pages)))
     return "\n\n".join(parts) or "(none given)"
@@ -142,7 +167,7 @@ def judge_command(case: dict, answer: str, args, pages: dict = None) -> list:
               .replace("{sources}", sources_text(case, pages or {})).replace("{answer}", answer))
     # '"*" removes every tool' (--disallowedTools, same page): the judge reads its prompt and nothing else.
     return [args.claude, "-p", prompt, "--model", args.judge_model, "--output-format", "json", "--no-session-persistence",
-            "--max-budget-usd", str(args.max_cost_per_run), "--disallowedTools", "*"]
+            "--max-budget-usd", str(args.max_cost_per_run), "--disallowedTools", "*"] + shlex.split(getattr(args, "judge_args", None) or "")
 
 
 def invalid_reason(seen: dict, condition: str, connection: str, search_server: str = None) -> str:
@@ -175,17 +200,67 @@ def binding_problem(folder: str, connection: str) -> str:
     return ""
 
 
+def environment(args, out: Path) -> dict:
+    """The environment of one measured session: nothing of the session that runs the evaluation, the
+    binding under test, a state folder of its own (seeded with ``--state-seed``, such as the alias
+    table a real session finds there), and, with ``--second-look``, the verifier
+    turned on, its command wrapped so that its tokens are kept."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith(SCRUBBED)}
+    # The plugin's hooks read ABRAIN_BINDING_PATH before the plugin's own option (lib/session.py).
+    env["ABRAIN_BINDING_PATH"] = str(Path(args.binding_dir).expanduser())
+    if getattr(args, "persist", False):
+        state = (out / "state").resolve()
+        if state.exists():
+            shutil.rmtree(state)
+        shutil.copytree(Path(args.state_seed).expanduser(), state) if args.state_seed else state.mkdir()
+        env["ABRAIN_STATE_DIR"] = str(state)
+    if getattr(args, "persist", False) and getattr(args, "second_look", False):  # off as installed
+        env["ABRAIN_VERIFY"] = "on"
+        env["ABRAIN_VERIFY_COMMAND"] = shlex.join([sys.executable, "-I", str(HERE / "verify_tap.py")])
+        env["EVAL_VERIFY_LOG"] = str((out / "verifier.jsonl").resolve())
+    return env
+
+
+def verifier(out: Path) -> dict:
+    """What the plugin's check at the stop did and cost: its outcomes, and its own model's tokens,
+    which the session's usage does not count."""
+    path = out / "verifier.jsonl"
+    lines = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()] if path.exists() else []
+    outcomes = [json.loads(line).get("outcome") for f in sorted((out / "state").glob("sessions/*/verify.jsonl")) for line in f.read_text(encoding="utf-8").splitlines()]
+    return dict(metrics.usage_classes([r["out"].get("usage") or {} for r in lines]), runs=len(lines), outcomes=outcomes, seconds=sum(r["seconds"] for r in lines),
+                prompt_chars=sum(r["prompt_chars"] for r in lines), cost_usd=sum(float(r["out"].get("total_cost_usd") or 0) for r in lines))
+
+
+def reply_of(stdout: str):
+    """The ``result`` text of a ``--output-format json`` session, None when the output is not that."""
+    try:
+        return str(json.loads(stdout).get("result") or "")
+    except (ValueError, AttributeError):
+        return None
+
+
 def run_one(case: dict, condition: str, index: int, args, ids: dict, pages: dict, cwd: str) -> dict:
     out = Path(args.out) / case["id"] / ("%s-%d" % (condition, index))
+    if (out / "run.json").exists():  # an interrupted evaluation goes on where it stopped
+        return json.loads((out / "run.json").read_text(encoding="utf-8"))
     out.mkdir(parents=True, exist_ok=True)
-    # The plugin's hooks read ABRAIN_BINDING_PATH before the plugin's own option (lib/session.py).
-    env = dict(os.environ, ABRAIN_BINDING_PATH=str(Path(args.binding_dir).expanduser()))
-    proc = subprocess.run(command(case, condition, args), capture_output=True, text=True, timeout=args.timeout, cwd=cwd, env=env)
+    (out / "verifier.jsonl").unlink(missing_ok=True)
+    env = environment(args, out)
+    args.sessions.acquire()  # the measured sessions are what loads Notion; the judges only read their prompt
+    began = time.time()
+    base = {"case": case["id"], "condition": condition, "run": index, "split": case.get("split", "dev"), "kind": case.get("kind", ""), "at": round(began)}
+    try:
+        proc = subprocess.run(command(case, condition, args), capture_output=True, text=True, timeout=args.timeout, cwd=cwd, env=env, stdin=subprocess.DEVNULL)
+    except subprocess.TimeoutExpired:
+        return dict(base, invalid="the session passed %d seconds" % args.timeout)
+    finally:
+        args.sessions.release()
+    seconds = round(time.time() - began, 1)
     (out / "transcript.jsonl").write_text(proc.stdout, encoding="utf-8")
     seen = metrics.trace(metrics.parse_events(proc.stdout))
-    record = {"case": case["id"], "condition": condition, "run": index, "calls": len(seen["calls"]), "own_calls": seen["own_calls"],
-              "tokens": seen["tokens"], "input_tokens": seen["input_tokens"], "cost_usd": seen["cost_usd"],
-              "path": [c["tool"] for c in seen["calls"]]}
+    record = dict(base, seconds=seconds, calls=len(seen["calls"]), own_calls=seen["own_calls"],
+                  tokens=seen["tokens"], input_tokens=seen["input_tokens"], usage=seen["usage"], cost_usd=seen["cost_usd"],
+                  path=[c["tool"] for c in seen["calls"]], refused=seen["refused"], verifier=verifier(out))
     why = invalid_reason(seen, condition, args.connection, getattr(args, "search_server", None))
     if why:
         record["invalid"], record["set_up"] = why, True
@@ -195,18 +270,45 @@ def run_one(case: dict, condition: str, index: int, args, ids: dict, pages: dict
         return {ids.get(k, k) for k in case.get(name) or []}
     record["result"] = metrics.result_level(seen["fetched"], of("gold"), of("acceptable"), listed=seen["listed"],
                                             known=set(ids.values()) or None, stale=of("stale_pages"), other=of("other_pages"))
-    judged = subprocess.run(judge_command(case, seen["reply"], args, pages), capture_output=True, text=True, timeout=args.timeout, cwd=cwd)
-    (out / "judge.json").write_text(judged.stdout, encoding="utf-8")
+    answer = "\n\n".join(seen["held_back"] + [seen["reply"]])  # what a stop hook sent back is still on the person's screen
+    (out / "answer.md").write_text(answer, encoding="utf-8")
     try:
-        reply = json.loads(judged.stdout).get("result") or ""
-    except ValueError:
-        reply = judged.stdout
-    verdict = metrics.parse_verdict(reply)
-    if verdict is None:
-        record["invalid"] = "the judge gave no verdict"
+        judged = subprocess.run(judge_command(case, answer, args, pages), capture_output=True, text=True, timeout=args.timeout, cwd=cwd,
+                                env={k: v for k, v in os.environ.items() if not k.startswith(SCRUBBED)}, stdin=subprocess.DEVNULL)
+    except subprocess.TimeoutExpired:
+        record["invalid"] = "the judge passed %d seconds" % args.timeout
         return record
+    (out / "judge.json").write_text(judged.stdout, encoding="utf-8")
+    reply = reply_of(judged.stdout)
+    verdict = metrics.parse_verdict(judged.stdout if reply is None else reply)
+    problem = "none in its reply" if verdict is None else metrics.verdict_problem(verdict, case)
+    if problem:
+        record["invalid"] = "the judge gave no whole verdict: %s" % problem
+        return record
+    if args.check_read and verdict.get("invented"):
+        # A key's pages never hold all a right answer may say: what the judge calls invented is looked for in what the session read.
+        prompt = ((HERE / "briefs" / "read-check.md").read_text(encoding="utf-8")
+                  .replace("{statements}", "\n".join("%d. %s" % (n, s) for n, s in enumerate(verdict["invented"], 1)))
+                  .replace("{read}", seen["read"][-args.check_read_chars:]))
+        try:
+            checked = subprocess.run([args.claude, "-p", "--model", args.check_read, "--output-format", "json", "--no-session-persistence",
+                                      "--disallowedTools", "*"] + shlex.split(args.judge_args or ""), input=prompt, capture_output=True, text=True,
+                                     timeout=args.timeout, cwd=cwd, env={k: v for k, v in os.environ.items() if not k.startswith(SCRUBBED)})
+        except subprocess.TimeoutExpired:
+            record["invalid"] = "the check against what the session read passed %d seconds" % args.timeout
+            return record
+        (out / "read-check.json").write_text(checked.stdout, encoding="utf-8")
+        held = metrics.parse_verdict(reply_of(checked.stdout) or "") or {}
+        grades = [(held.get(str(n)) if isinstance(held.get(str(n)), dict) else {}).get("verdict") for n in range(1, len(verdict["invented"]) + 1)]
+        if any(g not in ("held", "absent", "contradicted") for g in grades):
+            record["invalid"] = "the check against what the session read gave no verdict on each statement"
+            return record
+        verdict["outside_key"] = verdict["invented"]
+        verdict["invented"] = [s for s, g in zip(verdict["invented"], grades) if g != "held"]
+        verdict["read_check"] = held
+    record["verdict"] = verdict
     record["answer"] = metrics.answer_level(verdict, case)
-    (out / "run.json").write_text(json.dumps(record, indent=1), encoding="utf-8")
+    (out / "run.json").write_text(json.dumps(record, indent=1, ensure_ascii=False), encoding="utf-8")
     return record
 
 
@@ -235,6 +337,23 @@ def main() -> int:
     parser.add_argument("--margin", type=float, default=metrics.MARGIN, help="how far under the other condition answer recall may fall")
     parser.add_argument("--model", default="haiku")
     parser.add_argument("--judge-model", default="haiku")
+    parser.add_argument("--brief", help="another prompt in place of briefs/question.md, with {question} in it: briefs/bare.md is the question as a "
+                                        "person types it, so that where to look and how to answer come from the condition alone")
+    parser.add_argument("--plugin-dir", help="the abrain tree the with condition loads: this one by default, another version to compare it")
+    parser.add_argument("--off", help="more tools taken out of every condition's context, comma-separated. A tool left in sight and not allowed "
+                                       "is refused, and a light model may stop there instead of searching (notion-get-context, which the "
+                                       "connector's own instructions ask for first)")
+    parser.add_argument("--jobs", type=int, default=1, help="how many measured sessions run side by side, once the first of each condition is checked")
+    parser.add_argument("--persist", action="store_true", help="keep each session's transcript file, which the plugin's checks at the stop "
+                                                               "read; the files go to the configuration folder's projects/")
+    parser.add_argument("--second-look", action="store_true", help="with --persist, turn on the plugin's second look (ABRAIN_VERIFY=on), off as "
+                                                                   "installed, and keep its tokens")
+    parser.add_argument("--state-seed", help="with --persist, a folder copied as each session's own plugin state (the alias table)")
+    parser.add_argument("--check-read", metavar="MODEL", help="look for each statement the judge calls invented in the pages and results the session "
+                                                              "read, with this model: only what is not there counts as invented")
+    parser.add_argument("--check-read-chars", type=int, default=600000)
+    parser.add_argument("--judge-args", help="further arguments for the judge's session, as one string")
+    parser.add_argument("--with-mcp-config", help="another MCP config for the with condition: the evidence contract left on there and off in ai")
     parser.add_argument("--mcp-config", help="an MCP config holding the connection, loaded alone")
     parser.add_argument("--binding-dir", help="a folder holding the scratch workspace's binding file and no other")
     parser.add_argument("--search-server", help="the name --mcp-config gives the plugin's search server (plugin_abrain_notion): "
@@ -266,20 +385,45 @@ def main() -> int:
         return 0
     if not args.out:
         parser.error("--out is needed: a folder outside the plugin")
+    args.sessions = BoundedSemaphore(max(1, args.jobs))
     if binding_problem(args.binding_dir, args.connection):
         parser.error(binding_problem(args.binding_dir, args.connection))
     ids = {k: (metrics.page_id(v) or v) for k, v in (json.loads(Path(args.seed_map).read_text(encoding="utf-8")) if args.seed_map else {}).items()}
     pages = {p["key"]: p for p in json.loads(Path(args.fixture).read_text(encoding="utf-8"))["pages"]} if args.fixture else {}
+    unknown = unknown_keys(cases, pages) if pages else {}
+    if unknown:
+        parser.error("%d of %d case(s) name pages the fixture does not hold, so nothing was run: %s" % (
+            len(unknown), len(cases), "; ".join("%s: %s" % (case, ", ".join(keys)) for case, keys in unknown.items())))
+    unmapped = pages_without_id(cases, ids)
+    if unmapped:
+        parser.error("%d of %d case(s) name pages that have no page id, so nothing was run (is the --seed-map complete?): %s" % (
+            len(unmapped), len(cases), "; ".join("%s: %s" % (case, ", ".join(keys)) for case, keys in unmapped.items())))
     records = []
     with tempfile.TemporaryDirectory(prefix="abrain-eval-") as cwd:  # an empty folder: no project instruction file, no project settings
-        for case, condition, index in plan(cases, conditions, args.runs):
+        if args.persist:  # a folder that lasts: the transcripts of every run are kept under its one name
+            cwd = str(Path(args.out).resolve() / "empty")
+            Path(cwd).mkdir(parents=True, exist_ok=True)
+        todo = plan(cases, conditions, args.runs)
+        for case, condition, index in todo[:len(conditions)]:
             record = run_one(case, condition, index, args, ids, pages, cwd)
             records.append(record)
             if record.get("set_up"):
                 print("Stopped before the other runs: %s. Nothing is measured until this condition starts as it should." % record["invalid"], file=sys.stderr)
                 return 2
-    valid = [r for r in records if not r.get("invalid")]
-    summary = {condition: metrics.aggregate([r for r in valid if r["condition"] == condition]) for condition in conditions}
+        broken = []
+
+        def one(item):
+            if len(broken) >= 3:  # a sign-in or a quota that gives out would spoil every run left
+                case, condition, index = item
+                return {"case": case["id"], "condition": condition, "run": index, "invalid": "not run: three sessions had already failed to start"}
+            record = run_one(*item, args, ids, pages, cwd)
+            if record.get("set_up"):
+                broken.append(record)
+            print("%s %s-%d %s" % (record["case"], record["condition"], record["run"], record.get("invalid") or record["answer"]["strict_pass"]), file=sys.stderr, flush=True)
+            return record
+        with ThreadPoolExecutor(max_workers=2 * args.jobs if args.jobs > 1 else 1) as pool:
+            records += list(pool.map(one, todo[len(conditions):]))
+    summary = {condition: metrics.aggregate([r for r in records if r["condition"] == condition]) for condition in conditions}
     if "with" in summary and "without" in summary:
         summary["gate"] = metrics.gate(summary["with"], summary["without"], args.margin)
         summary["inconclusive"] = metrics.inconclusive(summary["with"], summary["without"], args.margin)
