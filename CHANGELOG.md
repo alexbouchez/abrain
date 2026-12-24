@@ -2,7 +2,7 @@
 
 A version of the plugin carries two packs, which have versions of their own. `/abrain:doctor` says whether a workspace was built with an older pack.
 
-## 0.3.3 (unreleased)
+## 0.3.3 (2026-12-24)
 
 On a page you wrote, Claude proposes its change and you accept or refuse it in Notion. The packs do not change: nothing to rebuild.
 
