@@ -231,6 +231,8 @@ CHECKS = {
     "register-link": "A session's write that sets, on a row of any database but the confidential register, a relation pointing to the register: an open row never points to it, the link lives on the register's side; the import (run: import) is not held",
     "decision-scope": "A session's new Decisions row with no Scope or no Why (a placeholder is none): a decision is scoped when it is captured and carries its reason and its reach; a workspace built with a pack before 3.0.5 is asked its Scope only",
     "written-by": "Who wrote a page: a session's new row or entity page whose Written by is not Agent, or which leaves the Agent relation empty when the binding names its registry row; a change of the mark after the create; a wiki page created or replaced without its line « Written by: Agent », or an edit that drops, changes or adds such a line. Person is a person's own mark, which no session writes or changes. The import (run: import) is not held",
+    "own-page": "A person's own page (a page that is no row, whose text says « Written by: Person »): an edit of its text or its title, or a hosted tool that rewrites or trashes it; its change is proposed with notion-create-suggested-edit. A wiki page with no such line, which may be a person's, replaced whole",
+    "suggestion-accept": "A suggested edit accepted by a session, on any page: a person accepts it in Notion, since the guard sees the call and not who chose it",
 }
 
 
@@ -270,7 +272,8 @@ HOSTED_TOOLS = {
     "notion-create-view": ("checked", "a write skill or a schema command loaded; a view holds no ① or ④"),
     "notion-update-view": ("checked", "the same"),
     "notion-restore-version": ("target", "refused on an entity's page, a history page, a database of the brain, the page that holds them, or a page not read: it undoes the ① rewrites and drops the ④ lines written since"),
-    "notion-resolve-suggested-edit": ("target", "accept refused on an entity's page, a history page, a page not read, or an address that names no page: it applies an edit the guard never sees; reject allowed"),
+    "notion-create-suggested-edit": ("checked", "judged as the edit it becomes once accepted, by notion-update-page's checks; the one way to change the text of a person's own page"),
+    "notion-resolve-suggested-edit": ("target", "accept refused on every page: a person accepts, in Notion; reject allowed"),
     "notion-convert-page-to-skill": ("target", "refused on an entity's page, a history page, or a page not read: it changes what the page is, and notion-upload-skill then rewrites a Skill whole"),
     "notion-upload-skill": ("target", "refused on an entity's page, a history page, or a page not read: it replaces the page's title and body"),
     "notion-convert-to-meetings-database": ("target", "refused on a database of the brain, or a view address the binding cannot place: it changes what its rows are and may add properties (live only)"),
@@ -282,7 +285,6 @@ HOSTED_TOOLS = {
     "notion-delete-comment": ("unguarded", "one's own comment, not the page's text"),
     "notion-set-comment-reaction": ("unguarded", "a reaction on a comment"),
     "notion-set-discussion-resolved": ("unguarded", "a discussion's state, not the page's text"),
-    "notion-create-suggested-edit": ("unguarded", "a suggestion changes nothing until it is accepted, and accepting it is ruled"),
     "notion-create-attachment": ("unguarded", "an upload: placing it on a page goes through notion-create-pages or notion-update-page, which are checked"),
     "notion-create-file-upload": ("unguarded", "an upload address for a local file; placing the file is checked as above"),
     "notion-create-folder": ("unguarded", "a page's folder is not inserted in the page's text"),
@@ -2038,6 +2040,9 @@ def check_tool_call(tool_name: str, tool_input: Optional[dict], bindings: Dict[s
         findings.extend(_create_pages(connection, tool_input, binding, bindings, pack, context))
     elif tool == "notion-update-page":
         findings.extend(_update_page(connection, tool_input, binding, pack, context))
+    elif tool == "notion-create-suggested-edit":
+        findings.extend(_secret_findings({}, str(tool_input.get("comment") or ""), None))
+        findings.extend(_update_page(connection, suggested_update(tool_input), binding, pack, dict(context, proposed=True)))
     elif tool == "notion-move-pages":
         parent = tool_input.get("new_parent") or {}
         ident = normalize_id((parent or {}).get("data_source_id") or (parent or {}).get("database_id") or "") if isinstance(parent, dict) else None
@@ -2075,13 +2080,14 @@ def check_tool_call(tool_name: str, tool_input: Optional[dict], bindings: Dict[s
 UNSEEN_TARGET = ("%s was not read in this session, so the guard cannot tell whether it is an entity page or a page kept as written, "
                  "which %s may not touch: fetch it with notion-fetch, then send the same call again")
 _KIND_WORDS = {"entity": "is an entity page", "history": "is an older history page, kept as it is", "database": "is one of the brain's databases",
-               "parent": "holds the brain's databases",
+               "parent": "holds the brain's databases", "person": "is marked « Written by: Person », a person's own page",
                "frozen": "is kept as written (a Timeline / Evidence row, a fact or take of Facts & Beliefs, or a decision of the register once Accepted)"}
 _RESTORE = ("notion-restore-version would put it back to a past time, undoing what was written since with no timeline row saying so. "
             "Restoring it is a person's act in the Notion app; a wrong compiled truth is rewritten with update_content, a wrong "
             "Timeline / Evidence row corrected by a new row (abrain:ingest)")
-_ACCEPT = ("accepting a suggested edit applies a change the guard never sees, with no timeline row saying so. A person accepts it in "
-           "the Notion app, or the change is ingested with abrain:ingest; rejecting it is not refused")
+_ACCEPT = ("a person accepts a suggested edit, in Notion: the guard sees this call, not who chose it. Give them the page's link and say "
+           "what is proposed there; the page stays as it is until they accept. Rejecting is not refused: a suggestion of your own, to "
+           "replace it, or one the person says to reject")
 _SKILL = ("notion-convert-page-to-skill would make it a Notion Skill, which notion-upload-skill then rewrites whole: it stays what it "
           "is; a Skill is made from a page of its own")
 _UPLOAD = ("notion-upload-skill replaces a page's title and body: this page is no Skill's; a Skill is uploaded to a page of its own, and "
@@ -2108,8 +2114,6 @@ def target_ids(tool: str, tool_input: Optional[dict]) -> List[str]:
     raw: List[Any] = []
     if tool == "notion-restore-version":
         raw = [tool_input.get("page")]
-    elif tool == "notion-resolve-suggested-edit" and tool_input.get("action") == "accept":
-        raw = [tool_input.get("suggested_edit_url")]
     elif tool == "notion-convert-page-to-skill":
         raw = [tool_input.get("page_url")]
     elif tool in ("notion-upload-skill", "notion-duplicate-page"):
@@ -2134,7 +2138,7 @@ def _target_kind(ident: Optional[str], binding: dict, pack: dict, context: dict)
     """(kind, label) of a tool's target: "database" (one of the binding's, by its database, data source or
     view id), "parent" (the page the brain's databases were built under), "entity" (a row of an entity
     database the session read, or the catch-all row the binding names), "history" (a history page the
-    session saw), "page" (any other page the session read or the binding names), "unread", "unnamed"."""
+    session saw), "person" (a person's own page), "page" (any other page the session read or the binding names), "unread", "unnamed"."""
     if not ident:
         return "unnamed", "the page"
     name, kind = _target_in_binding(binding, ident)
@@ -2155,6 +2159,8 @@ def _target_kind(ident: Optional[str], binding: dict, pack: dict, context: dict)
         label = _page_named(entry, pack, {"page_id": ident})
         if entry.get("history"):
             return "history", label
+        if persons_page(entry):
+            return "person", label
         db = _database_by_name(pack, entry.get("database")) if entry.get("database") else None
         if db is not None and db["kind"] != "entity" and frozen_target(db, _normalize_properties(entry.get("properties"), db.get("title"))
                                                                        if entry.get("properties") is not None else None, bool(entry.get("complete"))):
@@ -2171,13 +2177,13 @@ def _target_findings(tool: str, tool_input: dict, binding: dict, pack: dict, con
     """The rule HOSTED_TOOLS gives a tool on its target, for the tools it rules so; [] for the others."""
     findings: List[Finding] = []
 
-    def pages(idents: Iterable[Any], consequence: str, refused: Set[str] = frozenset({"entity", "history", "frozen"}),
+    def pages(idents: Iterable[Any], consequence: str, refused: Set[str] = frozenset({"entity", "history", "frozen", "person"}),
               unnamed_ok: bool = False) -> None:
         for raw in idents:
             ident = normalize_id(str(raw or ""))
             kind, label = _target_kind(ident, binding, pack, context)
             if kind in refused:
-                findings.append(Finding(DENY, "entity-target", "%s %s: %s" % (label, _KIND_WORDS[kind], consequence)))
+                findings.append(Finding(DENY, "own-page" if kind == "person" else "entity-target", "%s %s: %s" % (label, _KIND_WORDS[kind], consequence)))
             elif kind == "unread":
                 findings.append(Finding(DENY, "unseen-target", UNSEEN_TARGET % (label, tool)))
             elif kind == "unnamed" and not unnamed_ok:
@@ -2191,10 +2197,10 @@ def _target_findings(tool: str, tool_input: dict, binding: dict, pack: dict, con
                 findings.append(Finding(DENY, "entity-target", "%s %s: %s" % (label, _KIND_WORDS[kind], consequence)))
 
     if tool == "notion-restore-version":
-        pages([tool_input.get("page")], _RESTORE, refused={"entity", "history", "frozen", "database", "parent"})
+        pages([tool_input.get("page")], _RESTORE, refused={"entity", "history", "frozen", "person", "database", "parent"})
     elif tool == "notion-resolve-suggested-edit":
-        if tool_input.get("action") == "accept":
-            pages([tool_input.get("suggested_edit_url")], _ACCEPT)
+        if tool_input.get("action") != "reject":
+            findings.append(Finding(DENY, "suggestion-accept", _ACCEPT))
     elif tool == "notion-convert-page-to-skill":
         pages([tool_input.get("page_url")], _SKILL)
     elif tool == "notion-upload-skill":
@@ -2213,7 +2219,7 @@ def _target_findings(tool: str, tool_input: dict, binding: dict, pack: dict, con
     elif tool == "notion-move-pages":
         moved = [i for i in _as_list(tool_input.get("page_or_database_ids"))
                  if _target_kind(normalize_id(str(i or "")), binding, pack, context)[0] != "database"]  # a database moves with its rows
-        pages(moved, _MOVE)
+        pages(moved, _MOVE, refused={"entity", "history", "frozen"})  # a person's own page keeps its text wherever it goes
         parent = tool_input.get("new_parent")
         if isinstance(parent, dict) and parent.get("page_id"):
             pages([parent["page_id"]], "nothing goes under it; what happened goes to a Timeline / Evidence row linked to the entity (abrain:ingest)", refused={"history"})
@@ -2613,9 +2619,37 @@ WIKI_MARK_KEPT = ("the line \"Written by: ...\" of a wiki page says who made it,
                   "drops, changes nor adds that line. Leave it as it is")
 
 
+# A person's own page is changed by a suggested edit, which they accept or refuse in Notion
+# (https://developers.notion.com/guides/mcp/tools-comments-reference, "Suggest edits"). A page with no mark stays open to a
+# direct edit of the sentence concerned: most of them were written by sessions or an import before the mark existed.
+OWN_PAGE = ("%s is marked « Written by: Person », a person's own page: its change is proposed, and they accept or refuse it in Notion. "
+            "Send each change with notion-create-suggested-edit: the same page_id, old_text copied exactly from the fetch and found once on "
+            "the page, new_text (mode insert_before or insert_after adds it beside old_text; property_name for the title). The last "
+            "message names each suggestion with the page's link. If Notion answers that its plan has no suggestions, put the change in "
+            "a comment (notion-create-comment) and in the last message")
+UNMARKED_WHOLE = ("%s does not say who wrote it, so it may be a person's: change the sentence concerned with update_content, never the "
+                  "whole text")
+
+
 def _wiki_marks(text: Any) -> Set[str]:
     """The values of the « Written by » lines of a wiki page's text."""
     return {value.capitalize() for value in _WIKI_MARK.findall(str(text or ""))}
+
+
+def persons_page(known: dict) -> bool:
+    """Whether a page is a person's own: no row of a pack database, and its text, as its fetch showed it, says so. A row
+    marked Person (an entity page, a task) is the person's too, but one that agents keep up to date."""
+    return known.get("pack_row") is False and "Person" in (known.get("marks") or ())
+
+
+def suggested_update(tool_input: dict) -> dict:
+    """The notion-update-page call a suggested edit becomes once accepted, for the same checks to judge both."""
+    old, new = str(tool_input.get("old_text") or ""), str(tool_input.get("new_text") or "")
+    if tool_input.get("property_name"):
+        return {"page_id": tool_input.get("page_id"), "command": "update_properties", "properties": {str(tool_input["property_name"]): new}}
+    if tool_input.get("mode") in ("insert_before", "insert_after"):
+        new = "\n".join([new, old] if tool_input["mode"] == "insert_before" else [old, new])
+    return {"page_id": tool_input.get("page_id"), "command": "update_content", "content_updates": [{"old_str": old, "new_str": new}]}
 
 
 def _mark_findings(op: str, db: dict, write: Dict[str, Any], binding: dict, context: dict, label: str,
@@ -3342,7 +3376,8 @@ def _update_page(connection: str, tool_input: dict, binding: dict, pack: dict, c
         current = known.get("compiled_truth") if stub.get("read") else None
         if not rewrites_compiled_truth_alone(current, tool_input, pack):
             return [Finding(DENY, "stub-page", (STUB_ENTITY_REASON if current else STUB_REASON) % (_page_named(known, pack, tool_input), stub.get("size") or "over the limit"))]
-    if not known and context.get("page_seen") is False and tool_input.get("command") in CONTENT_COMMANDS:
+    if not known and context.get("page_seen") is False and (
+            tool_input.get("command") in CONTENT_COMMANDS or context.get("proposed") or _page_title(_written_properties(tool_input) or {}) is not None):
         # As for a create under an unread parent: the text of a page the session never
         # read is not rewritten on trust.
         return [Finding(DENY, "unseen-page", UNSEEN_PAGE % tool_input.get("page_id"))]
@@ -3369,9 +3404,14 @@ def _update_page(connection: str, tool_input: dict, binding: dict, pack: dict, c
         parts = [tool_input.get("new_str") or "", tool_input.get("content") or ""]
         parts.extend(str((u or {}).get("new_str") or "") for u in tool_input.get("content_updates") or [])
         findings = _secret_findings(write, "\n".join(p for p in parts if p), None)
+        if persons_page(known) and not context.get("proposed") and context.get("run") != "import" and (
+                tool_input.get("command") in CONTENT_COMMANDS or _page_title(write) is not None or tool_input.get("is_skill") is True):
+            return findings + [Finding(DENY, "own-page", OWN_PAGE % _page_named(known, pack, tool_input))]
         if known.get("history"):
             findings.extend(_history_page_update_findings(tool_input, known, pack))
         elif known.get("wiki"):
+            if known.get("marks") == [] and tool_input.get("command") == "replace_content" and context.get("run") != "import":
+                findings.append(Finding(DENY, "own-page", UNMARKED_WHOLE % _page_named(known, pack, tool_input)))
             findings.extend(_wiki_update_findings(tool_input, pack, context))
             if is_history_title(_page_title(write), pack):  # a rename
                 findings.append(Finding(DENY, "history-title", HISTORY_TITLE_REASON % _page_title(write)))

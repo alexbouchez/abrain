@@ -661,7 +661,8 @@ def _kinds_of(packs: Optional[Dict[str, dict]], binding: Optional[dict], databas
 def _store(session_id: str, connection: str, page_id: str, database: Optional[str], pack_row: bool,
            properties: dict, complete: bool, source: str, env: Optional[Dict[str, str]] = None,
            title: Optional[str] = None, deleted: Optional[bool] = None,
-           kinds: Optional[Dict[str, str]] = None, compiled_truth: Optional[str] = None) -> Optional[dict]:
+           kinds: Optional[Dict[str, str]] = None, compiled_truth: Optional[str] = None,
+           marks: Optional[Iterable[str]] = None) -> Optional[dict]:
     """Keep what a call showed of a row. Only a full read (a fetch) may say a row is no pack
     row, or whether it is in the trash (``deleted``); a partial read keeps the trash state the
     last fetch saw, and never replaces the row of another pack database: a guess about the row
@@ -692,6 +693,8 @@ def _store(session_id: str, connection: str, page_id: str, database: Optional[st
         entry["unsure"] = old["unsure"]
     if same_row and old.get("history"):
         entry.update(history=True, history_lines=old.get("history_lines"))
+    if marks is not None:  # who made a page that is no row, as its fetch showed it: the values of its « Written by » lines
+        entry["marks"] = sorted(marks)
     # An entity page's compiled truth as its fetch read it, so that an edit inside the section is
     # measured against the cap; a partial read keeps what the last fetch saw.
     if compiled_truth is not None:
@@ -801,7 +804,7 @@ def remember_read(session_id: str, connection: str, tool: str, tool_input: dict,
             compiled = checks.compiled_truth_text(found.get("body"), resolved) if db and db["kind"] == "entity" else None
             if _store(session_id, connection, page_id, database, pack_row, found["properties"], True, "fetch", env,
                       _title_of(packs, binding, database), deleted=found.get("deleted"), kinds=_kinds_of(packs, binding, database),
-                      compiled_truth=compiled):
+                      compiled_truth=compiled, marks=None if pack_row else checks._wiki_marks(found.get("body"))):
                 kept.append(page_id)
             if not pack_row and _history_title(resolved, (found.get("properties") or {}).get("title")):
                 mark_history(session_id, connection, page_id, found.get("history_lines"), env)  # its lines, as this fetch showed them
@@ -816,7 +819,7 @@ def remember_read(session_id: str, connection: str, tool: str, tool_input: dict,
                     if _history_title(resolved, titles.get(child)):
                         mark_history(session_id, connection, child, None, env)
                     else:
-                        mark_wiki(session_id, connection, child, env)
+                        mark_wiki(session_id, connection, child, env, unread="listed")  # whose text, and its mark, no fetch showed
     elif tool == "notion-query-data-sources":
         # Only a query of one pack database's data source, or of a view the binding lists among
         # that database's own views, is kept: another view or source says nothing certain about
@@ -1079,7 +1082,7 @@ def known_row(session_id: str, connection: str, page_id: Any, env: Optional[Dict
     if not entry.get("pack_row"):
         return {"pack_row": False, "properties": entry.get("properties") or {}, "deleted": bool(entry.get("deleted")),
                 "wiki": bool(entry.get("wiki")), "history": bool(entry.get("history")), "history_lines": entry.get("history_lines"),
-                "unread": str(entry.get("unread") or "")}
+                "marks": entry.get("marks"), "unread": str(entry.get("unread") or "")}
     known = {"database": entry.get("database"), "properties": entry.get("properties") or {},
              "complete": bool(entry.get("complete")), "deleted": bool(entry.get("deleted")),
              "created": bool(entry.get("created")), "unsure": entry.get("unsure") or []}
@@ -1091,7 +1094,7 @@ def known_row(session_id: str, connection: str, page_id: Any, env: Optional[Dict
 def read_row(session_id: str, connection: str, page_id: Any, tool_input: Optional[dict] = None,
              env: Optional[Dict[str, str]] = None) -> Optional[dict]:
     """``known_row`` for a write to the page itself. A page known by its place alone (``unread``: "created" under a page, or
-    "listed" by a query of its wiki) is None until a fetch: its place serves the pages made under it. The properties of one the
+    "listed" by a query of its wiki or by the page above it) is None until a fetch: its place serves the pages made under it. The properties of one the
     session created are the exception, its Status and Confidence being set after the create."""
     entry = known_row(session_id, connection, page_id, env)
     if entry and entry.get("unread"):

@@ -36,7 +36,7 @@
     ],
     "PreToolUse": [
       {
-        "matcher": "^mcp__.+__notion-(create-pages|update-page|move-pages|duplicate-page|create-database|update-data-source|create-view|update-view|delete-pages|delete-databases|restore-version|resolve-suggested-edit|convert-page-to-skill|convert-to-meetings-database|upload-skill|create-meeting-note)$",
+        "matcher": "^mcp__.+__notion-(create-pages|update-page|move-pages|duplicate-page|create-database|update-data-source|create-view|update-view|delete-pages|delete-databases|restore-version|create-suggested-edit|resolve-suggested-edit|convert-page-to-skill|convert-to-meetings-database|upload-skill|create-meeting-note)$",
         "hooks": [
           {
             "type": "command",

@@ -2,6 +2,24 @@
 
 A version of the plugin carries two packs, which have versions of their own. `/abrain:doctor` says whether a workspace was built with an older pack.
 
+## 0.3.3 (unreleased)
+
+On a page you wrote, Claude proposes its change and you accept or refuse it in Notion. The packs do not change: nothing to rebuild.
+
+**Your own pages**
+
+- A wiki page, or any page outside the databases, whose last line is `Written by: Person` is yours. The guard refuses a direct edit of its text or title, and tells Claude to make a Notion suggested edit instead. The page stays as it is until you accept.
+- Claude's answer says what it proposes, with the page's link. This also holds when you ask for the change yourself.
+- Claude can no longer accept a suggested edit, on any page. You do, in Notion.
+- A suggested edit passes the same checks as a direct one: no secret, a page read first, no change to a past record.
+- Suggested edits need Notion's Business or Enterprise plan. On another plan, Claude leaves a comment on the page and gives the correction in its answer.
+
+**Everything else**
+
+- Entity pages, tasks, meetings and content take direct edits as before, whatever their mark, and so do pages marked `Agent`.
+- A wiki page with no mark takes direct edits, one passage at a time. The guard now refuses to replace it whole. To have changes proposed there, type `Written by: Person` as its last line. [Why](docs/workspace.md#what-is-yours-what-is-claudes).
+- A wiki page that Claude only saw listed under another must be read before it is changed.
+
 ## 0.3.2 (2026-12-24)
 
 Every page can say who made it, a person or an AI. Claude marks each page it creates, and reads such a page as a claim to check, not as your word. Packs: company 3.0.8, personal 3.0.9.

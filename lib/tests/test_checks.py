@@ -1857,12 +1857,13 @@ class TestHostedTools(Base):
             self.assertTrue(rule or status == "read", tool)
         self.assertEqual(checks.WRITE_TOOLS, {"notion-create-pages", "notion-update-page", "notion-move-pages", "notion-duplicate-page",
                                               "notion-create-database", "notion-update-data-source", "notion-create-view",
-                                              "notion-update-view", "notion-delete-pages", "notion-delete-databases"})
+                                              "notion-update-view", "notion-delete-pages", "notion-delete-databases",
+                                              "notion-create-suggested-edit"})
         # The tools that rewrite a page out of the guard's sight, and none that leaves ① and ④ alone.
         for tool in ("notion-restore-version", "notion-resolve-suggested-edit", "notion-convert-page-to-skill", "notion-convert-to-meetings-database"):
             self.assertIn(tool, checks.GUARDED_TOOLS)
-        for tool in ("notion-create-comment", "notion-update-comment", "notion-delete-comment", "notion-create-suggested-edit",
-                     "notion-create-attachment", "notion-create-file-upload", "notion-update-page-favorites"):
+        for tool in ("notion-create-comment", "notion-update-comment", "notion-delete-comment", "notion-create-attachment",
+                     "notion-create-file-upload", "notion-update-page-favorites"):
             self.assertEqual(checks.HOSTED_TOOLS[tool][0], "unguarded", tool)
             self.assertAllowed(call(COMPANY, tool, {"page_id": ROW, "page_urls": [self.url(ROW)]}))
 
@@ -1884,15 +1885,27 @@ class TestHostedTools(Base):
                           "entity-target")  # the catch-all row, read or not
 
     def test_resolve_suggested_edit(self):
+        """A person accepts, on any page: the guard sees the call, not who chose it. A session may take its own suggestion back."""
         def edit(page):
             return "discussion://%s/%s/%s" % (page.replace("-", ""), new_id("b1b1").replace("-", ""), new_id("b2b2").replace("-", ""))
-        for page in (ROW, self.HISTORY):
-            with self.subTest(page):
-                self.assertDenied(self.judge("notion-resolve-suggested-edit", {"suggested_edit_url": edit(page), "action": "accept"}), "entity-target")
-                self.assertAllowed(self.judge("notion-resolve-suggested-edit", {"suggested_edit_url": edit(page), "action": "reject"}))
-        self.assertDenied(self.judge("notion-resolve-suggested-edit", {"suggested_edit_url": edit(self.UNREAD), "action": "accept"}), "unseen-target")
-        self.assertDenied(self.judge("notion-resolve-suggested-edit", {"suggested_edit_url": "discussion://x", "action": "accept"}), "unseen-target")
-        self.assertAllowed(self.judge("notion-resolve-suggested-edit", {"suggested_edit_url": edit(self.KNOWLEDGE), "action": "accept"}))
+        for url in [edit(page) for page in (ROW, self.HISTORY, self.UNREAD, self.KNOWLEDGE)] + ["discussion://x"]:
+            with self.subTest(url):
+                verdict = self.judge("notion-resolve-suggested-edit", {"suggested_edit_url": url, "action": "accept"})
+                self.assertDenied(verdict, "suggestion-accept")
+                self.assertIn("a person accepts a suggested edit, in Notion", verdict.reason)
+                self.assertAllowed(self.judge("notion-resolve-suggested-edit", {"suggested_edit_url": url, "action": "reject"}))
+
+    def test_a_persons_own_page_is_not_rewritten_by_another_tool(self):
+        """What would restore, replace, append to or trash the page is refused as its direct edit is; moving it leaves its text."""
+        own = {self.KNOWLEDGE: {"pack_row": False, "wiki": True, "marks": ["Person"], "properties": {"title": "Billing"}}}
+        page = self.KNOWLEDGE
+        for tool, tool_input in (("notion-restore-version", {"page": page, "time": "2026-12-01T10:00:00Z"}),
+                                 ("notion-upload-skill", {"page_id": page, "action": "complete"}), ("notion-convert-page-to-skill", {"page_url": self.url(page)}),
+                                 ("notion-create-meeting-note", {"parent": {"type": "page", "url": self.url(page)}}), ("notion-delete-pages", {"page_ids": [page]})):
+            with self.subTest(tool):
+                self.assertDenied(self.judge(tool, tool_input, known=own), "own-page")
+        for tool, tool_input in (("notion-move-pages", {"page_or_database_ids": [page], "new_parent": {"page_id": page}}), ("notion-duplicate-page", {"page_id": page})):
+            self.assertAllowed(self.judge(tool, tool_input, known=own))
 
     def test_the_two_skill_tools(self):
         for tool, key, value in (("notion-convert-page-to-skill", "page_url", self.url), ("notion-upload-skill", "page_id", lambda i: i)):

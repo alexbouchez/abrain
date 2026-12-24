@@ -81,7 +81,7 @@ Five habits go with it:
 - An answer links its Notion pages.
 - What was not found is said plainly, with the pages read and whom to ask.
 - When an entity page and a newer row disagree, the answer says so and links both.
-- What an AI wrote is a claim, checked against its source. What you marked as yours is your word. [How a page says which](workspace.md#who-wrote-a-page).
+- What an AI wrote is a claim, checked against its source. What you marked as yours is your word, and Claude [proposes its changes there](workspace.md#what-is-yours-what-is-claudes) instead of making them. [How a page says which](workspace.md#who-wrote-a-page).
 - A decision made for another client is context. If it seems to fit, Claude asks you. It does not apply it.
 
 ## The two search tools

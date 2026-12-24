@@ -483,7 +483,9 @@ class TestGuardHook(HookCase):
         deeper = {"parent": {"page_id": child}, "pages": [{"properties": {"title": "Annex"}, "content": "An annex."}]}
         self.assertEqual(self.guard(COMPANY, "notion-create-pages", deeper)[0], "deny")
         rewrite = {"page_id": child, "command": "replace_content", "new_str": "The page, rewritten with no sources."}
-        self.assertEqual(self.guard(COMPANY, "notion-update-page", rewrite)[0], "deny")
+        self.assertIn("was not read in this session", self.guard(COMPANY, "notion-update-page", rewrite)[1])  # listed: its own text, and its mark, not seen
+        self.post(COMPANY, "notion-fetch", {"id": child}, as_mcp_content(page_envelope(child, "Contract", "Text.\nWritten by: Agent")))
+        self.assertIn("Sources", self.guard(COMPANY, "notion-update-page", rewrite)[1])
         rewrite["new_str"] += "\n## Sources\n- https://example.org/contract\nWritten by: Agent"
         self.assertEqual(self.guard(COMPANY, "notion-update-page", rewrite), ("allow", ""))
         made = new_id("abcd")
@@ -882,6 +884,8 @@ class TestHistoryPagesInTheSession(HookCase):
                 self.assertEqual(self.guard(COMPANY, "notion-delete-pages", {"page_ids": [page]})[0], "deny")
                 self.assertEqual(self.guard(COMPANY, "notion-convert-page-to-skill", {"page_url": "https://app.notion.com/p/%s" % page.replace("-", "")},
                                             loaded=False)[0], "deny")
+        self.assertIn("was not read", self.guard(COMPANY, "notion-restore-version", restore(self.knowledge_id), loaded=False)[1])  # listed alone
+        self.post(COMPANY, "notion-fetch", {"id": self.knowledge_id}, as_mcp_content(page_envelope(self.knowledge_id, "Billing", "Text.")))
         self.assertEqual(self.guard(COMPANY, "notion-restore-version", restore(self.knowledge_id), loaded=False), ("allow", ""))  # a knowledge page
         self.assertEqual(self.guard(COMPANY, "notion-delete-pages", {"page_ids": [self.knowledge_id]}), ("allow", ""))
         outcome, reason = self.guard(COMPANY, "notion-delete-pages", {"page_ids": [self.knowledge_id]}, loaded=False, session_id="a-session-with-no-skill")
@@ -1159,6 +1163,134 @@ class TestAPageSeenOnlyAsAStub(HookCase):
         self.assertIn("History — Example shop (1)", reason)
 
 
+class TestAPersonsOwnPage(HookCase):
+    """On a page a person wrote, a session proposes its change as a Notion suggested edit, which they accept or refuse
+    (https://developers.notion.com/guides/mcp/tools-comments-reference, "Suggest edits"). Every case goes through the hooks: the
+    mark is read from the page's fetch."""
+    PAGE = new_id("5a5a")
+    TEXT = "Deliveries leave on Tuesday.\n## Sources\n- https://example.org/call\n"
+
+    def read(self, mark, page=None, wiki=True, text=None):
+        """The page as its fetch gives it, in the wiki or on its own."""
+        page = page or self.PAGE
+        if wiki:
+            self.fetch(COMPANY, ROW, "Organizations", {"Name": "Marlow Bakery"})
+            session.mark_wiki(self.session_id, COMPANY, page, self.env())
+        self.post(COMPANY, "notion-fetch", {"id": page}, as_mcp_content(page_envelope(page, "Marlow Bakery, my notes", (text or self.TEXT) + mark)))
+        self.assertEqual(bool(session.known_row(self.session_id, COMPANY, page, self.env())["wiki"]), wiki)
+
+    def direct(self, page=None):
+        return {"page_id": page or self.PAGE, "command": "update_content", "content_updates": [{"old_str": "on Tuesday", "new_str": "on Thursday"}]}
+
+    def suggestion(self, **over):
+        return dict({"page_id": self.PAGE, "old_text": "on Tuesday", "new_text": "on Thursday"}, **over)
+
+    def suggest(self, **over):
+        return self.guard(COMPANY, "notion-create-suggested-edit", self.suggestion(**over))
+
+    def test_a_direct_edit_is_refused_and_the_suggestion_it_names_passes(self):
+        for wiki in (True, False):
+            for mark in ("Written by: Person", "**Written by:** Person", "Written by: Person\n<page url=\"https://app.notion.com/p/%s\">Annex</page>" % ("c" * 32)):
+                with self.subTest(wiki=wiki, mark=mark):
+                    page = self.PAGE if wiki else new_id("5e5e")
+                    self.read(mark, page=page, wiki=wiki)
+                    outcome, reason = self.guard(COMPANY, "notion-update-page", self.direct(page))
+                    self.assertEqual(outcome, "deny")
+                    for words in ("Marlow Bakery, my notes", "a person's own page", "notion-create-suggested-edit", "old_text copied exactly from the fetch",
+                                  "new_text", "the page's link", "notion-create-comment"):
+                        self.assertIn(words, reason)
+                    self.assertEqual(self.suggest(page_id=page), ("allow", ""))
+
+    def test_a_clients_page_in_a_recorded_wiki(self):
+        """A page at the top of a wiki, whose fetch names the wiki by its database address or by its data source."""
+        delivery, wiki_page = new_id("d1d1"), new_id("d1d2")
+        self.company = dict(self.company, wikis={"Delivery & Clients": {"page_id": wiki_page, "data_source_id": delivery}})
+        self.write_binding(self.company)
+        for page, parent in ((new_id("d1d4"), '<parent-database url="https://app.notion.com/p/%s"/>' % wiki_page.replace("-", "")),
+                             (new_id("d1d5"), '<parent-data-source url="collection://%s"/>' % delivery)):
+            with self.subTest(parent):
+                fetched = page_envelope(page, "Marlow Bakery", self.TEXT + "Written by: Person").replace(
+                    "<ancestor-path>\\n", "<ancestor-path>\\n" + json.dumps(parent)[1:-1] + "\\n")
+                self.assertIn("parent-data", fetched)
+                self.post(COMPANY, "notion-fetch", {"id": page}, as_mcp_content(fetched))
+                self.assertTrue(session.known_row(self.session_id, COMPANY, page, self.env())["wiki"])
+                self.assertIn("a person's own page", self.guard(COMPANY, "notion-update-page", self.direct(page))[1])
+                self.assertEqual(self.suggest(page_id=page), ("allow", ""))
+
+    def test_every_way_to_change_its_text_or_title_is_refused(self):
+        self.read("Written by: Person")
+        for call in ({"command": "replace_content", "new_str": self.TEXT + "Written by: Agent"}, {"command": "insert_content", "content": "A line."},
+                     {"command": "apply_template", "template_id": new_id("5b5b")}, {"command": "update_properties", "properties": {"title": "Marlow"}},
+                     {"command": "update_properties", "is_skill": True}):
+            with self.subTest(call["command"]):
+                outcome, reason = self.guard(COMPANY, "notion-update-page", dict(call, page_id=self.PAGE))
+                self.assertEqual(outcome, "deny")
+                self.assertIn("notion-create-suggested-edit", reason)
+        # What a suggestion cannot carry stays as it was: a wiki page's select, a verification a person asked for.
+        for call in ({"command": "update_properties", "properties": {"Status": "Archived"}}, {"command": "update_verification", "verification_status": "verified"}):
+            self.assertEqual(self.guard(COMPANY, "notion-update-page", dict(call, page_id=self.PAGE)), ("allow", ""))
+
+    def test_a_suggestion_is_held_to_the_checks_of_a_write(self):
+        outcome, reason = self.suggest()
+        self.assertEqual(outcome, "deny")
+        self.assertIn("was not read in this session", reason)
+        self.assertIn("was not read in this session", self.suggest(property_name="title", old_text="my notes", new_text="notes")[1])
+        self.read("Written by: Person")
+        secret = "password: Zx9!kq27Lm"
+        for over in ({"new_text": secret}, {"comment": "It was " + secret}, {"mode": "insert_after", "new_text": secret},
+                     {"property_name": "title", "old_text": "my notes", "new_text": secret}):
+            with self.subTest(sorted(over)):
+                outcome, reason = self.suggest(**over)
+                self.assertEqual(outcome, "deny")
+                self.assertNotIn("Zx9!kq27Lm", reason)
+        for over in ({"comment": "From the call of 12-12-2026."}, {"mode": "insert_after", "new_text": "They ring first."}, {"new_text": ""},
+                     {"property_name": "title", "old_text": "my notes", "new_text": "notes"}):
+            self.assertEqual(self.suggest(**over), ("allow", ""), over)
+        for over in ({"old_text": "Written by: Person", "new_text": "Written by: Agent"}, {"old_text": "Written by: Person", "new_text": ""}):
+            self.assertIn("says who made it", self.suggest(**over)[1])  # the mark is theirs, in a suggestion as well
+        outcome, reason = self.guard(COMPANY, "notion-create-suggested-edit", self.suggestion(), loaded=False, session_id="a-session-with-no-skill")
+        self.assertIn("write skills", reason)
+
+    def test_a_suggestion_on_a_record_kept_as_written_is_refused(self):
+        """A suggestion is no way round the rules of the agents' own rows."""
+        self.fetch(COMPANY, ROW, "Memory", memory())
+        self.assertEqual(self.suggest(page_id=ROW)[0], "deny")
+
+    def test_a_session_never_accepts(self):
+        self.read("Written by: Person")
+        for action, expected in (("accept", "deny"), ("reject", "allow")):
+            call = {"suggested_edit_url": "discussion://%s/%s/%s" % (self.PAGE, new_id("5c5c"), new_id("5d5d")), "action": action}
+            self.assertEqual(self.guard(COMPANY, "notion-resolve-suggested-edit", call, loaded=False)[0], expected)
+
+    def test_the_other_pages_take_a_direct_edit(self):
+        """An agent's page, an import's, a page with no mark, and the rows a person owns but agents keep up to date."""
+        for mark in ("Written by: Agent", "Written by: Import", "", "Marlow said the label is written by: person or agent, never both."):
+            with self.subTest(mark):
+                self.read(mark)
+                self.assertEqual(self.guard(COMPANY, "notion-update-page", self.direct()), ("allow", ""))
+        self.fetch(COMPANY, ROW, "Organizations", {"Name": "Marlow Bakery", "Relationship": ["Customer"], "Status": "Active", "Written by": "Person",
+                                                   "Sensitive": "None", "Access": json.dumps([OWNER])})
+        self.assertEqual(self.guard(COMPANY, "notion-update-page", self.direct(ROW)), ("allow", ""))
+        row = new_id("5f5f")
+        self.fetch(COMPANY, row, "Tasks", task(**{"Written by": "Person"}))
+        self.assertEqual(self.guard(COMPANY, "notion-update-page", self.update(COMPANY, row, {"Status": "Done", "date:Done on:start": "2026-12-14"})), ("allow", ""))
+
+    def test_a_wiki_page_with_no_mark_is_not_replaced_whole(self):
+        whole = {"page_id": self.PAGE, "command": "replace_content", "new_str": self.TEXT + "Written by: Agent"}
+        self.read("")
+        outcome, reason = self.guard(COMPANY, "notion-update-page", whole)
+        self.assertEqual(outcome, "deny")
+        self.assertIn("may be a person's", reason)
+        self.read("Written by: Agent")
+        self.assertEqual(self.guard(COMPANY, "notion-update-page", whole), ("allow", ""))
+
+    def test_the_latest_fetch_decides(self):
+        self.read("")
+        self.assertEqual(self.guard(COMPANY, "notion-update-page", self.direct()), ("allow", ""))
+        self.read("Written by: Person")
+        self.assertEqual(self.guard(COMPANY, "notion-update-page", self.direct())[0], "deny")
+
+
 class TestStartTexts(HookCase):
     """The start-up text: a map, never an order, of memory model v3 in GBrain's words, within the
     tested bound of 2,700 characters; the detail is the Brain manual's bootstrap page and reference/lookup.md."""
@@ -1231,7 +1363,7 @@ class TestStartTexts(HookCase):
     def test_who_wrote_a_page_decides_how_it_is_read(self):
         """An agent's text is a claim, a person's their word, but for what sessions marked Person before 0.3.2; a missing mark says nothing."""
         self.assertEqual(self.text().count("Written by, or a wiki page's last line: Agent, an AI's claim, checked against its source, no proof of itself; "
-                                           "Person, a person's word (before abrain 0.3.2, as Agent); none, nobody said: neither is rewritten or "
+                                           "Person, a person's word (before abrain 0.3.2, as Agent), their wiki page taking suggestions; none, nobody said: neither is rewritten or "
                                            "contradicted silently."), 1)
 
     def test_brain_first_lookup_as_a_fact_and_the_lookup_table(self):
@@ -1471,7 +1603,7 @@ class TestHooksFile(unittest.TestCase):
 
     def test_guard_matcher(self):
         """The matcher holds exactly the tools ``checks.HOSTED_TOOLS`` guards: the brain's writes, the tools
-        ruled on their target, the Custom Agent sessions; never a read or a write left unguarded (comments, suggestions,
+        ruled on their target, the Custom Agent sessions; never a read or a write left unguarded (comments,
         attachments, favourites)."""
         guard = self.matcher("PreToolUse")
         for tool, (status, _rule) in sorted(checks.HOSTED_TOOLS.items()):
@@ -1481,7 +1613,7 @@ class TestHooksFile(unittest.TestCase):
         for name in ("mcp__notion-company__notion-fetch", "Bash", "mcp__x__notion-search", "mcp__x__notion-ai-search",
                      "mcp__x__notion-query-data-sources", "mcp__x__notion-get-comments", "mcp__x__notion-list-pages",
                      "mcp__x__other-create-pages", "mcp__x__notion-create-comment", "mcp__x__notion-restore-pages",
-                     "mcp__x__notion-restore-version-x", "mcp__x__notion-create-suggested-edit", "mcp__x__notion-spawn-session",
+                     "mcp__x__notion-restore-version-x", "mcp__x__notion-get-suggested-edit", "mcp__x__notion-spawn-session",
                      "mcp__x__notion-send-message-to-session"):
             self.assertFalse(guard.search(name), name)
         self.assertNotIn("SubagentStart", self.config)  # the plugin ships no agent, so no subagent is its own

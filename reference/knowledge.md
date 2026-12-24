@@ -44,6 +44,7 @@ Properties do not inherit inside a wiki: each page carries its own.
 A page states how things are today: how a thing is done, what is signed, who does what, in prose, numbered steps, or a table where one helps. It holds no dated entries: what happened is the entity's timeline (Timeline / Evidence), and when a fact changes the sentence is rewritten to say what is true now, as a compiled truth is. A value that can change (a price, a date, a window) is a row of Facts & Beliefs or Decisions: the page cites that row rather than restating its figure, or restates it with that row in its `Sources`.
 
 - Change the smallest part that makes the page right (`update_content`): the sentence the change concerns, rewritten, or one sentence added where its topic sits. Every other sentence stays word for word.
+- On a page marked `Written by: Person`, that change is proposed as a suggested edit, never made (`writes.md`, "Who wrote it").
 - Mention people, entities and other pages where they are named.
 
 ## Sources
@@ -60,7 +61,7 @@ A fetch gives the page's `verification`. After an edit, say in the reply whether
 
 ## Retiring a page
 
-As `ingest`'s « Retiring a page »: its Status goes to Archived, a Timeline / Evidence row on the entity it documents records it, and the page is never deleted. The update's success confirms the Status: a hosted fetch of a page below a wiki root shows none of its wiki properties, so a fetch that lists none proves nothing missing, and the page's text stays as it was.
+As `ingest`'s « Retiring a page », a page marked `Written by: Person` only when the person asks: its Status goes to Archived, a Timeline / Evidence row on the entity it documents records it, and the page is never deleted. The update's success confirms the Status: a hosted fetch of a page below a wiki root shows none of its wiki properties, so a fetch that lists none proves nothing missing, and the page's text stays as it was.
 
 ## Older pages
 

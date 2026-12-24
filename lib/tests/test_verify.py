@@ -152,6 +152,7 @@ class TestWhatElseItIsShown(unittest.TestCase):
         self.assertIn("(ii) no doubt, hunch or impression, outside a quotation,", verify.CHECKLIST)
         self.assertIn("\"Written by\" is Agent on every page the assistant creates, also for a person's words", verify.INSTRUCTIONS)
         self.assertIn("Person is a mark a person sets, never the assistant", verify.INSTRUCTIONS)
+        self.assertIn("A suggested edit leaves the page as it was until a person accepts it", verify.INSTRUCTIONS)
 
 
 class TestALookThatKeepsFailing(unittest.TestCase):

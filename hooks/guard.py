@@ -89,7 +89,7 @@ def main() -> int:
             stub = session.stub_of(session_id, connection, ident)
             if stub is not None:  # its latest fetch was seen as a stub: no page goes under it
                 context["stubs"] = {ident: stub}
-        if tool == "notion-update-page" and connection in bindings:
+        if tool in ("notion-update-page", "notion-create-suggested-edit") and connection in bindings:
             entry = session.read_row(session_id, connection, tool_input.get("page_id"), tool_input)
             ident = checks.normalize_id(str(tool_input.get("page_id")))
             if entry is not None:

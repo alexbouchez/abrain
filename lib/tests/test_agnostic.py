@@ -255,6 +255,21 @@ class TestWhatLoadsInEverySession(unittest.TestCase):
         meetings = (ROOT / "reference" / "meetings.md").read_text(encoding="utf-8")
         self.assertIn("Author and Written by as `writes.md` says", meetings)
 
+    def test_a_persons_own_page_gets_proposals(self):
+        """What the guard cannot do is said where a session reads it: who asked, who accepts, a plan without suggestions, and the
+        reply that tells the person where a suggestion waits."""
+        read = lambda *path: " ".join(ROOT.joinpath(*path).read_text(encoding="utf-8").split())  # noqa: E731
+        writes = read("reference", "writes.md")
+        for words in ("One `notion-create-suggested-edit` per change", "Also when the person asks for the change in the conversation",
+                      "A session never accepts a suggestion, also when told to", "`suggested_edit_conflict`", "Business or Enterprise plan: one `notion-create-comment`",
+                      "gives the page's link: that is where the person accepts it", "A wiki page that is not marked is edited in the sentence concerned, never replaced whole"):
+            self.assertIn(words, writes)
+        self.assertIn("that change is proposed as a suggested edit, never made", read("reference", "knowledge.md"))
+        self.assertIn("on a wiki page, a change is proposed (`writes.md`)", read("reference", "lookup.md"))
+        ingest = read("skills", "ingest", "SKILL.md")
+        for words in ("A page marked `Written by: Person` takes a suggested edit (`writes.md`)", "it is proposed at once", "each suggestion made,"):
+            self.assertIn(words, ingest)
+
     def test_a_meetings_row_is_linked_to_every_entity_present(self):
         """A meeting's row is linked to every entity present, the project, its client and the people, not only to the one it
         changed; reference/meetings.md says it once, where the row is made."""

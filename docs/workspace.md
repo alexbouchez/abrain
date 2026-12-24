@@ -7,6 +7,7 @@ What `/abrain:build-workspace` makes, and what each part is for.
 - [Databases](#databases)
 - [The rows that hold evidence](#the-rows-that-hold-evidence)
 - [Who wrote a page](#who-wrote-a-page)
+- [What is yours, what is Claude's](#what-is-yours-what-is-claudes)
 - [Wikis](#wikis)
 - [Modules](#modules)
 - [Who sees a row](#who-sees-a-row)
@@ -97,15 +98,33 @@ An AI should not read a page it wrote itself the way it reads yours. So a page c
 | `Written by` | Meaning | How Claude reads it |
 |---|---|---|
 | `Agent` | Claude made it, also when it reports your words. The row's source, `Author`, `Decided by` or `Holder` says whose they are | A claim to check against its source, never proof of itself |
-| `Person` | A person marked it as theirs. Only a person sets it, in Notion | Your word: not rewritten or contradicted silently |
+| `Person` | A person marked it as theirs. Only a person sets it, in Notion | Your word. On a page of your own, Claude [proposes its changes](#what-is-yours-what-is-claudes) |
 | `Import` | The script that brought an earlier system in | History |
-| empty | Nobody said. Since abrain 0.3.2 Claude always marks its pages, so a newer page is a person's. An older one is unknown | Not rewritten or contradicted silently |
+| empty | Nobody said. Since abrain 0.3.2 Claude always marks its pages, so a newer page is a person's. An older one is unknown | Not rewritten or contradicted silently. It still [takes direct edits](#what-is-yours-what-is-claudes) |
 
 **One exception.** Before abrain 0.3.2, Claude itself wrote `Person` on some rows. On a row older than your update, Claude reads `Person` as `Agent`, until a person corrects or confirms it. This never concerns an entity page, Brand Kit or the Confidential register: nothing could write the mark there before. Claude can see when a row was created, but nothing in the workspace records the day you updated. So it takes a row created before 24 December 2026, the day of 0.3.2, as older, and asks you about a later one when it matters. Confirming an older row leaves nothing on it, so tell Claude when it matters.
 
 `Written by` is a property of every database but the Agents registry. On a wiki page it is the last line of the text, `Written by: Agent` or `Written by: Person`, because Notion sets no property of a wiki page when it is created under another page, and shows none when it is read.
 
 The mark says who made the page, not who wrote each sentence since. Notion's version history tells.
+
+## What is yours, what is Claude's
+
+| Kind | Pages | What Claude does |
+|---|---|---|
+| **Claude's records** | Timeline / Evidence, Decisions, Facts & Beliefs, Agent Memory | Writes them, under [the guard's rules](guard.md#on-evidence-decisions-and-facts) |
+| **Yours, kept up to date by Claude** | Entity pages (projects, people, organizations, deals, dossiers, concepts), Tasks, Meetings, Content | Edits them directly, whatever their mark |
+| **Your own pages** | A wiki page, or any page outside the databases, whose last line is `Written by: Person` | Proposes its change. You accept or refuse it |
+
+**To make a page your own**, type `Written by: Person` as its last line. Claude cannot do it for you, and without that line the guard protects nothing: a page you write and leave unmarked can be edited directly.
+
+**How a proposal looks.** Claude makes a [suggested edit](https://developers.notion.com/guides/mcp/tools-comments-reference#suggest-edits): the page stays as it is, and the change waits on it until you accept or refuse it in Notion. Claude's answer says what it proposes, with the page's link. It works the same when you ask for the change yourself, since the guard cannot see who asked. Claude never accepts a suggestion.
+
+Until you accept, other sessions read the old text, and do not see that a change is waiting.
+
+**Suggested edits need Notion's Business or Enterprise plan.** On another plan, Claude leaves its correction as a comment on the page, and gives it in its answer.
+
+**A page with no mark** takes direct edits, one passage at a time: the guard refuses to replace a wiki page whole. Most pages without a mark are older than the mark, and many were written by Claude or an import. A suggestion on each would leave you a queue to clear, and the wiki out of date meanwhile. Claude is told to propose there too when it can tell that the page is yours, and to say what it changed. The guard cannot tell, so mark the pages you want protected.
 
 ## Wikis
 

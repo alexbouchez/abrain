@@ -10,6 +10,7 @@ Reading and searching are never restricted.
 - [On an entity page](#on-an-entity-page)
 - [On evidence, decisions and facts](#on-evidence-decisions-and-facts)
 - [On wiki pages](#on-wiki-pages)
+- [On your own pages](#on-your-own-pages)
 - [On access](#on-access)
 - [On agents](#on-agents)
 - [In any text](#in-any-text)
@@ -41,7 +42,7 @@ A subagent writes with the skills its parent session loaded.
 | Replacing the whole page | Its layout and views would go with it. Only the compiled truth is rewritten |
 | A compiled truth over 2,048 bytes | It has to stay readable at a glance. The refusal says how many bytes to cut, and each read or edit of the section says how much room is left |
 | Moving the page, or sending it to the Trash | Its history would be lost. A page is retired, not deleted |
-| Restoring an old version, accepting a suggested edit, turning the page into a Notion skill | These change the text without passing through the guard |
+| Restoring an old version, turning the page into a Notion skill | These change the text without passing through the guard |
 
 ## On evidence, decisions and facts
 
@@ -65,8 +66,25 @@ A subagent writes with the skills its parent session loaded.
 | Creating or rewriting a page without a `Sources` section that links something | Lasting knowledge has to be checkable |
 | Creating or rewriting a page without the line `Written by: Agent` | It says who wrote the page, where a wiki page can say it |
 | An edit that removes, changes or adds a `Written by` line, or writes `Written by: Person` | The line may be yours |
+| Replacing the whole text of a page that has no `Written by` line | The page may be yours. Claude changes the sentence concerned |
 
 This covers the company's main wiki, the wikis recorded in the binding, and pages under an entity page.
+
+## On your own pages
+
+A page of your own is a wiki page, or any page outside the databases, that says `Written by: Person` when Claude reads it. See [what is yours, what is Claude's](workspace.md#what-is-yours-what-is-claudes).
+
+| Refused | The fix it gives |
+|---|---|
+| Changing its text or its title | Propose the change with `notion-create-suggested-edit`. You accept or refuse it in Notion |
+| Restoring an old version, turning it into a Notion skill, adding a meeting note to it, sending it to the Trash | You do it in Notion |
+
+On any page, whoever wrote it:
+
+| Refused | Why |
+|---|---|
+| Accepting a suggested edit | You accept, in Notion. The guard sees the call, not your choice. In Claude Code's bypass mode, a question from the guard may not reach you either |
+| A suggested edit that would be refused as a direct edit: a secret, a page this session never read, a timeline row, a `Written by` line | Once accepted, it would be the same edit |
 
 ## On access
 
@@ -128,6 +146,8 @@ Two writes are put to you, with the reason:
 - **Edits made in the Notion app.** The guard is in Claude Code.
 - **Other AI tools**, and Claude Code sessions where the plugin is off.
 - **Notion's Custom Agents.** Claude can start one, and that agent then writes inside Notion with its own rights. The guard does not see it.
+- **Who asked.** When you ask Claude to change your own page, the guard still has it proposed. Claude may reject a suggestion; it is told to reject only its own, or one you say to reject.
+- **A page you have not marked**, or marked after Claude last read it in the session.
 - **Comments, attachments, folders, favourites, calendar events.** They do not change a page's text, so they pass.
 - **Who wrote a page outside this structure.** Claude is told to end it with the line `Written by: Agent`; nothing checks it.
 - **Whether a sentence is true.** It checks shape, sources and access. The [second look](how-it-works.md#the-second-look) compares the reply with what was read, and can miss things too.
