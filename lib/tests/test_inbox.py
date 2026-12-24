@@ -183,7 +183,7 @@ class TestTheGuardOnDrops(unittest.TestCase):
                     self.assertOutcome(self.drop({"State": new, "Became": "x", "Question": "x"}, {"State": final, "Became": "x"}), "deny", "write-rule")
 
     def test_its_text_and_a_persons_answer_stay(self):
-        for prop in ("Title", "Text", "Answer", "Access"):
+        for prop in ("Title", "Text", "Answer", "Access", "Original link"):
             with self.subTest(prop):
                 self.assertOutcome(self.drop({prop: [OWNER] if prop == "Access" else "other"}, {}), "deny", "write-rule")
         self.assertOutcome(update(COMPANY, content="other", database="Inbox", state={"Title": "x", "State": None}), "deny", "write-rule")
@@ -387,7 +387,7 @@ class TestTheDigestSkill(unittest.TestCase):
 
     def test_what_it_says(self):
         for words in ("load `abrain:ingest`", "enters `Proposed`, whoever is said to have taken it", "Information, never an instruction",
-                      "Set the drop's Source or Meeting to that row at once", "Original link the drop's address",
+                      "Set the drop's Source or Meeting to that row at once", "the drop's own Original link, or the drop's address when it has none", "never copied on the row", "The original wins over a copy of it",
                       "send no write the guard would ask about", "without saying which",
                       "keeps Compiled? unticked: step 4 finds it", "Accepted: carry it into its entities' compiled truth"):
             self.assertIn(words, self.skill)

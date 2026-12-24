@@ -198,7 +198,7 @@ You type the others:
 | `/abrain:doctor` | anyone | Checks the machine, the repository and the workspace, and gives the fix for each problem. Says what waits for you and which pages may be out of date. |
 | `/abrain:module` | admin | Turns an optional part on or off. |
 | `/abrain:add-entity-type` | admin | Shows what a new kind of entity would add. |
-| `/abrain:digest` | whoever may read the Inbox | Files the messages and transcripts colleagues or no-code tools dropped in Notion. [Feed the inbox](docs/feed-the-inbox.md). |
+| `/abrain:digest` | whoever may read the Inbox | Files what the messages and calls hold whose links, or texts, colleagues or no-code tools dropped in Notion. [Feed the inbox](docs/feed-the-inbox.md). |
 | `/abrain:open` | owner | After an import made elsewhere, opens a project's private rows to its team. |
 
 Arguments and examples: [docs/commands.md](docs/commands.md).

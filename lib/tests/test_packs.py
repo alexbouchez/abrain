@@ -24,10 +24,10 @@ RECORDS = {"Tasks", ARCHIVE, "Meetings", "Sources", "Content"}  # the record dat
 NEW = {"company": {"Decisions", "Facts & Beliefs", "Agent Memory", "Confidential register", "Générations", "Inbox"},
        "personal": {"Decisions", "Facts & Beliefs", "Agent Memory", "Inbox"}}
 HUBS = {"company": {"Projects", "People", "Organizations", "Deals", "Concepts"}, "personal": {"Dossiers", "People", "Organizations"}}
-COMPANY_COUNTS = {"databases": 18, "fields": 422, "relations": 128, "two_way_relations": 56, "inverse_properties": 54,
-                  "closed_selects": 90, "required_fields": 93, "rules": 18, "views": 83}
-PERSONAL_COUNTS = {"databases": 13, "fields": 272, "relations": 72, "two_way_relations": 26, "inverse_properties": 26,
-                   "closed_selects": 57, "required_fields": 54, "rules": 17, "views": 49}
+COMPANY_COUNTS = {"databases": 18, "fields": 423, "relations": 128, "two_way_relations": 56, "inverse_properties": 54,
+                  "closed_selects": 90, "required_fields": 93, "rules": 18, "views": 84}
+PERSONAL_COUNTS = {"databases": 13, "fields": 273, "relations": 72, "two_way_relations": 26, "inverse_properties": 26,
+                   "closed_selects": 57, "required_fields": 54, "rules": 17, "views": 50}
 SENSITIVE_VALUES = ["None", "HR and pay", "Health", "Personal data", "Money and legal", "Client confidence"]
 # GBrain's base pack link types at 555ccfb (src/core/schema-pack/base/gbrain-base-v2.yaml L425-L467) and its takes kinds (L50-L54).
 GBRAIN_LINK_TYPES = ["partner_of", "relates_to", "mentions", "discusses", "owes_to", "awaiting_reply_from", "founded", "works_at",
@@ -50,7 +50,7 @@ def resolved_with_structure(name, modules=None, as_declared=True):
     return workspace.resolved_pack(name, modules, PACKS, as_declared=as_declared)
 
 
-VERSIONS = {"company": "3.0.9", "personal": "3.0.10"}
+VERSIONS = {"company": "3.0.10", "personal": "3.0.11"}
 MARKED_SINCE = {"company": "3.0.8", "personal": "3.0.9"}  # the packs that gave « Written by » to the entity databases
 
 

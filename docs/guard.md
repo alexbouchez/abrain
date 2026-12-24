@@ -71,7 +71,7 @@ A subagent writes with the skills its parent session loaded.
 | Refused | Why |
 |---|---|
 | Creating a drop | People and tools drop texts. Claude ingests what it knows |
-| Changing a drop's title, text, files or `Answer` | It stays as it was dropped, and the answer is yours |
+| Changing a drop's title, link, text, files or `Answer` | It stays as it was dropped, and the answer is yours |
 | Taking a drop already `Digested` or `Nothing to keep` | Each is digested once |
 | Closing a drop without saying what it became, or setting it aside without a question | You could not follow it up |
 | In a session that ran the digest or read a drop: a new decision that is not `Proposed` | [A dropped text decides nothing](feed-the-inbox.md#what-the-digest-does) |

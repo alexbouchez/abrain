@@ -2401,7 +2401,7 @@ WRITE_RULES = {
                       "knows (abrain:ingest)"),
         "frozen": "always", "editable": ("State", "Question", "Source", "Meeting", "Became"),
         "transitions": {"State": {"None": ("Question", "Digested", "Nothing to keep"), "Question": ("Digested", "Nothing to keep")}},
-        "what": "a drop of the Inbox, kept as it was dropped and digested once",
+        "what": "a drop of the Inbox, never rewritten and digested once",
         "fix": ("the digest writes State, Question, Source, Meeting and Became alone; Answer is a person's, and a drop already Digested or "
                 "Nothing to keep is not taken again: something new is a new drop"),
     },

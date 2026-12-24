@@ -268,7 +268,7 @@ class TestFormulasAndRollupsByStatement(unittest.TestCase):
         self.assertIn("made by a statement", found["Free"]["detail"])
         company = workspace.resolved_pack("company", workspace.default_modules("company", PACKS), PACKS)
         steps = workspace.hand_steps(company["databases"]["Projects"])
-        self.assertTrue(any(s.startswith("Projects.Open tasks: the rollup") and "made in the app" in s for s in steps))
+        self.assertTrue(any(s.startswith("Projects.Open tasks: the rollup") and "in the app" in s for s in steps))
 
 
 class TestSkillsReadFreeAndKeepWindows(unittest.TestCase):

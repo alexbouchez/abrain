@@ -2039,7 +2039,7 @@ def _plan_summary(resolved: dict, full_views: bool = True, places: Optional[Dict
                  "none)." % _icon_summary(resolved, databases=False))
     elsewhere = [n for n in order if workspace.placed_elsewhere(resolved, n)]
     if elsewhere:
-        lines.append("Placed outside the parent page by the pack, so never built under it: %s%s." % ("; ".join(
+        lines.append("Outside the parent page: %s%s." % ("; ".join(
             "%s, %s: %s" % (n, workspace.placed_elsewhere(resolved, n), ("built under %s (--place)" % workspace.dashed((places or {})[n]))
                            if n in (places or {}) else "not built in this run") for n in elsewhere),
             " (the admin makes its page in the app, then --place \"<database>=<page>\" builds it)" if _unplaced(resolved, order, places) else ""))
@@ -2194,7 +2194,7 @@ def _inbox_acts(state: dict, new: List[str]) -> List[str]:
     No hosted tool sets a database's sharing (https://www.notion.com/help/sharing-and-permissions)."""
     if inbox.INBOX not in new or not state["resolved"]["levels"].get("access_property"):
         return []
-    return ["the Inbox's rights, before anyone drops a text there: its access restricted (Notion applies the highest right a person has, "
+    return ["the Inbox's rights, before the first drop: its access restricted (Notion applies the highest right a person has, "
             "so one inherited from Hubs would open every drop), full access for the people who digest, « Can only create » for the company "
             "group, and, on a Business or Enterprise plan, a page-level rule on Dropped by and one on Access (docs/feed-the-inbox.md)"]
 
@@ -2621,6 +2621,39 @@ def _views_todo(state: dict, name: str) -> List[Tuple[dict, Optional[dict], List
     return out
 
 
+def _views_added(state: dict, name: str) -> List[dict]:
+    """The views a pack newer than the workspace's adds (their ``since``) to a database it already has, and that no view there is
+    named after. Its other views are left as they are, one a person deleted included: they are theirs."""
+    built = checks._version(state["settings"].get("pack_version"))
+    present = {_view_key(v.get("name")) for v in state["journal"].get("viewnames-" + name) or []}
+    refused = _view_refusals(state["journal"], name)
+    return [v for v in workspace.view_specs(state["resolved"]["databases"][name], state["resolved"])
+            if v.get("since") and built and built < checks._version(v["since"]) and _view_key(v["name"]) not in present
+            and not (refused.get(_view_key(v["name"])) or {}).get("not_made")]
+
+
+def _added_views_step(state: dict) -> Optional[str]:
+    """Those views, asked once for each database, whose fetch is then asked again for its views' ids."""
+    book, conn = state["journal"], state["connection"]
+    for name in workspace.build_order(state["resolved"]):
+        entry = state["ids"].get(name) or {}
+        if entry.get("new") or book.get("views-" + name) is None or book.get("viewsadded-" + name):
+            continue
+        added = _views_added(state, name)
+        if added:
+            book.put("viewsadded-" + name, True)
+            for key in ("views-", "viewbodies-"):
+                book.put(key + name, None)
+            return "\n".join(
+                ["This pack adds to %s the views below, each made with notion-create-view through %s (database_id %s and data_source_id "
+                 "collection://%s), named exactly as listed, of the type given, with the configure given sent exactly as written. The "
+                 "views already there are not touched:" % (name, conn, workspace.dashed(entry["database_id"]), workspace.dashed(entry["data_source_id"]))]
+                + [workspace.view_line(name, view) for view in added]
+                + ["Next, once they are made: notion-fetch %s (%s), so that the settings page records its views." % (
+                    workspace.dashed(entry["database_id"]), name)])
+    return None
+
+
 def _views_step(state: dict, store: Store, env: Optional[dict]) -> str:
     """The views, one database at a time: its note gives each view's exact configure; a fetch of
     the database then shows what Notion holds, which the plan compares with the pack. A view
@@ -2670,7 +2703,7 @@ def _views_step(state: dict, store: Store, env: Optional[dict]) -> str:
         return ("Next, once the views are made: notion-fetch of each database by its database id, so that the settings page records "
                 "its views (a query of a view the binding lists is read as a query of its database): %s." % "; ".join(
                     "%s (%s)" % (workspace.dashed(state["ids"][n]["database_id"]), n) for n in unread))
-    return labels.step(state) or pagetemplates.step(state) or _pages_step(state, store, env)
+    return _added_views_step(state) or labels.step(state) or pagetemplates.step(state) or _pages_step(state, store, env)
 
 
 def _views_left(state: dict) -> List[str]:
@@ -2680,6 +2713,8 @@ def _views_left(state: dict) -> List[str]:
     book = state["journal"]
     for name in workspace.build_order(state["resolved"]):
         if not (state["ids"].get(name) or {}).get("new") or book.get("viewbodies-" + name) is None:
+            out += ["%s, %s: not made: make it in the app, configured as the pack says (%s)" % (name, v["name"], v["dsl"] or "no configure")
+                    for v in (_views_added(state, name) if book.get("viewsadded-" + name) else [])]
             continue
         for view, present, found in _views_todo(state, name):
             out.append("%s, %s: %s" % (name, view["name"], "not made: make it in the app, configured as the pack says (%s)" % (view["dsl"] or "no configure")

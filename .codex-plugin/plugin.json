@@ -1,6 +1,6 @@
 {
   "name": "abrain",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "Turns a Notion workspace into the shared brain of a company, or of one person, and its Claude Code agents: one page per client, project or person that says what is true now, with the decisions and the evidence behind it. Skills record what changes while you work, each session starts with a map of the workspace, and a guard refuses a write of the wrong shape. The knowledge stays in Notion.",
   "homepage": "https://github.com/alexbouchez/abrain",
   "repository": "https://github.com/alexbouchez/abrain",

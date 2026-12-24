@@ -48,8 +48,8 @@ class TestThePacksIcons(unittest.TestCase):
                     self.assertEqual(row["icon"], ROWS[row["row"]])
         personal = resolved("personal")
         self.assertEqual([r["row"] for r in personal["starting_rows"]], ["Administrative"])
-        self.assertEqual(PACKS["personal"]["version"], "3.0.10")
-        self.assertEqual(PACKS["company"]["version"], "3.0.9")
+        self.assertEqual(PACKS["personal"]["version"], "3.0.11")
+        self.assertEqual(PACKS["company"]["version"], "3.0.10")
 
     def test_one_emoji_and_never_twice(self):
         pack = resolved("personal")
@@ -257,6 +257,13 @@ class TestTheCheckboxFilter(unittest.TestCase):
         self.assertEqual(viewdsl.differences('FILTER "Processed" != TRUE', self.ECHO), [])
         self.assertTrue(viewdsl.differences('FILTER "Processed" = TRUE', self.ECHO))
         self.assertTrue(viewdsl.differences('FILTER "Processed" IS EMPTY', self.ECHO))
+        # A relation's page: sent as its id, returned as its address (24-12-2026).
+        page, other = "44022d67-0000-81e2-ae4f-fbad69d93250", "44022d67-0000-81e2-ae4f-fbad69d93251"
+        linked = {"advancedFilter": {"type": "group", "operator": "and", "filters": [{
+            "type": "property", "property": "Dossiers", "propertyType": "relation", "operator": "relation_contains",
+            "value": {"type": "exact", "value": "https://app.notion.com/p/" + page.replace("-", "")}}]}}
+        self.assertEqual(viewdsl.differences('FILTER "Dossiers" = "%s"' % page, linked), [])
+        self.assertTrue(viewdsl.differences('FILTER "Dossiers" = "%s"' % other, linked))
 
     def test_a_select_named_like_a_boolean_is_not_folded(self):
         echo = {"advancedFilter": {"type": "group", "operator": "and", "filters": [

@@ -164,7 +164,7 @@ Saves a note to your own Notion memory. Say what to keep, in the same message or
 /abrain:digest [--connection <name>] [--since <days>] [--edits] [--dry-run]
 ```
 
-Takes each text waiting in the Inbox, files what it holds, and closes it. A decision found in one enters as `Proposed`. [The guide](feed-the-inbox.md) says how texts get there and who may read them.
+Takes each link or text waiting in the Inbox, reads the original, files what it holds, and closes the drop. A decision found in one enters as `Proposed`. [The guide](feed-the-inbox.md) says how texts get there and who may read them.
 
 | Argument | What it does |
 |---|---|

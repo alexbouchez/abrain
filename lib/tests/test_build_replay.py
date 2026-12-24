@@ -214,6 +214,9 @@ class Replay(unittest.TestCase):
         if re.search(r"^Views of .+ \(\d+ of \d+ databases with views\)", note, re.MULTILINE) or re.search(r"^These views of .+ are not as the pack gives them", note, re.MULTILINE):
             self.make_views(note)
             return self.fetch_views(note)
+        if re.search(r"^This pack adds to .+ the views below", note, re.MULTILINE):
+            self.make_views(note)
+            return self.call("notion-fetch", {"id": re.search(r"notion-fetch ([0-9a-f-]{36})", note.rsplit("Next, ", 1)[1]).group(1)})
         if "Next, once these views are made" in note or "Next, once the views are made" in note:
             return self.fetch_views(note)
         starts = [m.start() for m in re.finditer(r"(?m)^Next", note)]  # a line that starts with "Next" (a DDL may name "Next step")
@@ -908,6 +911,29 @@ class TestIcons(Replay):
         self.assertNotIn("this plugin carries", text)
 
 
+    def test_a_newer_packs_view_joins_a_database_that_exists(self):
+        """A view with a ``since``: made once on the Inbox an older pack built, and nothing else of its views is sent. Typed again
+        at the same version, a view a person deleted is not made again."""
+        self.build(self.typed("build-workspace", self.build_args()))
+        view = next(v for v in self.resolved["databases"]["Inbox"]["views"] if v.get("since"))
+        entry = next(e for e in self.notion.schemas.values() if e["name"] == "Inbox")
+        settings_row = next(r for r in self.notion.rows.values() if r.get("title") == workspace.SETTINGS_TITLE)
+
+        def drop():
+            entry["views"] = [v for v in entry["views"] if v["name"] != view["name"]]
+        drop()
+        settings_row["content"] = settings_row["content"].replace('"pack_version":"%s"' % self.resolved["version"], '"pack_version":"3.0.0"')
+        for version, made in (("older", 1), ("same", 0)):
+            self.calls, self.session_id = [], "replay-view-%s-" % version + os.urandom(4).hex()
+            self.connect()
+            self.calls = []
+            self.build(self.typed("build-workspace", self.build_args()))
+            sent = [a for t, a in self.calls if t in ("notion-create-view", "notion-update-view")]
+            self.assertEqual([(a["name"], a["configure"]) for a in sent], [(view["name"], view["dsl"])] * made)
+            settings = notionread.parse_settings(settings_row["content"])
+            self.assertEqual(len(settings["databases"]["Inbox"]["view_ids"]), len(entry["views"]))
+            drop()
+
     def test_an_older_packs_database_in_the_trash_leaves_the_settings_page_and_the_binding(self):
         """The settings page still lists two databases of an earlier pack, one of them in Notion's trash: its fetch reads
         ``<database url="..." inline="false" deleted icon="📋">`` (24-12-2026). The binding, then the build typed again, drop that one,
@@ -1035,7 +1061,7 @@ class InboxJoins(Replay):
         self.assertEqual({n for n in shape if after[n] != shape[n]}, {"Agents registry"})  # May write offers one more value: no agent holds it yet
         self.assertEqual({n: s["type"] for n, s in after["Inbox"].items()}, {n: s["type"] for n, s in inbox["schema"].items()})
         self.assertEqual(after["Inbox"]["Dropped on"]["type"], "created_time")
-        (self.assertIn if self.pack == "company" else self.assertNotIn)("the Inbox's rights, before anyone drops a text there", note)
+        (self.assertIn if self.pack == "company" else self.assertNotIn)("the Inbox's rights, before the first drop", note)
         self.assertIn("Dropped by: the created_by", note)  # Notion's DDL has no such type: the admin's, in the app
         self.assertIn("Inbox", notionread.parse_settings(settings_row["content"])["databases"])
         # Typed once more, there is nothing left to make.

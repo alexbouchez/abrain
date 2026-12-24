@@ -10,7 +10,7 @@ With several workspaces bound, the meeting follows its main entity; a part that 
 
 ## The page
 
-In this order: our analysis; attendees; key decisions; action items; connections to projects and people; then the full transcript inside a toggle. A recorder's summary is someone's account: check it against the transcript before relying on it.
+In this order: our analysis; attendees; key decisions; action items; connections to projects and people; then the passages the page relies on, quoted exactly. The full transcript stays with the recorder, behind Recording; it goes on the page, inside a toggle, only when it has no link of its own. A recorder's summary is someone's account: check it against the transcript before relying on it.
 
 ## What came out of it
 

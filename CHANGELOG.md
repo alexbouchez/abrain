@@ -2,6 +2,17 @@
 
 A version of the plugin carries two packs, which have versions of their own. `/abrain:doctor` says whether a workspace was built with an older pack.
 
+## 0.4.1 (2026-12-24)
+
+In the Inbox, the original now stays where it was made. Packs: company 3.0.10, personal 3.0.11.
+
+- **A drop is first a link.** The Inbox has a new property, `Original link`: the message, the mail, the recording or the file, in its own tool. `/abrain:digest` reads it there, through a connection you have, and only reads. A text is pasted only when it has no link, or one Claude cannot open. In 0.4.0, the whole text was copied into Notion and kept there. [The guide](docs/feed-the-inbox.md#ways-to-drop).
+- **Evidence rows link the original**, with a summary and the exact passages the brain relies on. This holds for every Sources and Meetings row, not only the digest's: the whole text goes on the row only when it exists nowhere else. Rows already written stay as they are.
+- **A new view, « Kept elsewhere »**, lists the digested drops that have a link. Claude's reply says whose original it opened: a person can delete those. Claude deletes none.
+- **Fixed: a false alarm in `/abrain:build-workspace`.** It said that Notion had not kept the filters of the page templates' lists, when Notion had only written the page's address in place of its id.
+
+If your workspace already has an Inbox, its admin types `/abrain:build-workspace` with the usual arguments, then everyone types `/abrain:connect`. It adds the property and the view, and touches no other view. Coming from an older version, follow [the steps of 0.4.0](#if-your-workspace-already-exists).
+
 ## 0.4.0 (2026-12-24)
 
 Same answers for less, and more of the work finished alone. Packs: company 3.0.9, personal 3.0.10; [what to do on a workspace that exists](#if-your-workspace-already-exists).

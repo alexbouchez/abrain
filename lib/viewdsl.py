@@ -138,7 +138,7 @@ class _Filter:
     def value(self):
         tok = self.take()
         if tok[0] in ("str", "num"):
-            return str(tok[1])
+            return _page(str(tok[1]))
         if tok in (("word", "TRUE"), ("word", "FALSE")):
             return "true" if tok[1] == "TRUE" else "false"
         raise DSLError("unexpected value %r" % (tok[1],))
@@ -229,7 +229,16 @@ def _echo_value(value: Any) -> Optional[str]:
         inner = inner.get("start_date") or inner.get("start")
     if isinstance(inner, bool):
         return "true" if inner else "false"
-    return None if inner is None else str(inner)
+    return None if inner is None else _page(str(inner))
+
+
+_PAGE = re.compile(r"^(?:https://(?:app|www)\.notion\.(?:com|so)/\S*?)?([0-9a-f]{8}-?(?:[0-9a-f]{4}-?){3}[0-9a-f]{12})(?:\?\S*)?$")
+
+
+def _page(value: str) -> str:
+    """A relation's page in one form, its bare id: the DSL is sent the id, and Notion returns the page's address (seen on 24-12-2026)."""
+    found = _PAGE.match(value)
+    return found.group(1).replace("-", "") if found else value
 
 
 def _echo_tree(node: Any):

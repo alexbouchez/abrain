@@ -51,7 +51,7 @@ What belongs to no entity goes to a catch-all row: "General" in Projects for a c
 | **Concepts** | An offer, a tool or a term | ✓ | | Hubs |
 | **Tasks** | Something to do | ✓ | ✓ | Hubs |
 | **Meetings** | A meeting or a call | ✓ | ✓ | Hubs |
-| **Inbox** | A raw text someone dropped, to be [digested](feed-the-inbox.md) | ✓ | ✓ | Hubs |
+| **Inbox** | The link of a message or a call someone dropped, or its text when it has no link, to be [digested](feed-the-inbox.md) | ✓ | ✓ | Hubs |
 | **Timeline / Evidence** | Something that happened | ✓ | ✓ | Data foundation |
 | **Decisions** | Something decided | ✓ | ✓ | Data foundation |
 | **Facts & Beliefs** | A value that can change, or a belief | ✓ | ✓ | Data foundation |
@@ -134,7 +134,7 @@ It also lists the lessons that wait for your yes. Each line has its link. When a
 |---|---|---|
 | **Claude's records** | Timeline / Evidence, Decisions, Facts & Beliefs, Sources, Agent Memory | Writes them, under [the guard's rules](guard.md#on-evidence-decisions-and-facts) |
 | **Yours, kept up to date by Claude** | Entity pages (projects, people, organizations, deals, dossiers, concepts), Tasks, Meetings, Content | Edits them directly, whatever their mark. One exception: [finishing an earlier session's update](how-it-works.md#an-update-left-unfinished) on an entity page marked `Written by: Person` is proposed |
-| **What people drop** | Inbox | Never changes the text. The digest fills `State`, `Question` and the links to what it made |
+| **What people drop** | Inbox | Never changes the drop. The digest fills `State`, `Question` and the links to what it made |
 | **Your own pages** | A wiki page, or any page outside the databases, whose last line is `Written by: Person` | Proposes its change. You accept or refuse it |
 
 **In Notion, Claude's records say so.** The description of each of these five databases reads "Kept by agents", and `Written by` shows under the title of every row, wherever you open it from. Both are settings of the database, made once by the build, so no row is changed and Claude reads nothing more. The label says who keeps the rows, not that they are true: each row links what it rests on. Your entity pages, tasks and meetings carry no such label, because you keep them too. A workspace built earlier [gains it at its next build](install.md#update).

@@ -1012,7 +1012,8 @@ def hand_steps(db: dict) -> List[str]:
                                  "show a rollup's function back)" % (db["name"], spec["name"], spec.get("function") or spec["rollup_function"]))
                 continue
             what = spec.get("note") or spec.get("function") or ""
-            steps.append("%s.%s: the %s%s, made in the app (no DDL)" % (db["name"], spec["name"], spec["type"], (" (%s)" % what) if what else ""))
+            steps.append("%s.%s: the %s%s%s" % (db["name"], spec["name"], spec["type"], (" (%s)" % what) if what else "",
+                                                 "" if what.endswith("in the app") else ", made in the app"))
         elif spec["type"] == "relation" and spec.get("limit") == 1:
             steps.append("%s.%s: limited to 1 page" % (db["name"], spec["name"]))
     for hidden in db.get("hidden_on_pages") or []:
@@ -1044,11 +1045,11 @@ def views_of(db: dict, resolved: dict) -> List[Tuple[str, str]]:
 
 def view_specs(db: dict, resolved: dict) -> List[dict]:
     """The database's views for the modules on, each ``{"name", "shows", "type", "dsl",
-    "window", "in_app", "note"}``: ``dsl`` is the exact configure the build sends, ``in_app``
-    the part a person sets in the app."""
+    "window", "in_app", "note", "since"}``: ``dsl`` is the exact configure the build sends, ``in_app``
+    the part a person sets in the app, ``since`` the pack that added it to a database that exists."""
     on = {"core"} | set(resolved.get("modules_on") or [])
     return [{"name": v.get("name"), "shows": v.get("shows") or "", "type": v.get("type") or "table", "dsl": v.get("dsl") or "",
-             "window": v.get("window"), "in_app": v.get("in_app"), "note": v.get("note")}
+             "window": v.get("window"), "in_app": v.get("in_app"), "note": v.get("note"), "since": v.get("since")}
             for v in db.get("views") or [] if isinstance(v, dict) and (v.get("module") or "core") in on]
 
 

@@ -143,7 +143,7 @@ It knows that the search took place, not that it found every page. It sees value
 
 ## Digest
 
-`digest` brings in what was said outside Claude Code. People and no-code tools leave texts in the Inbox, and `/abrain:digest` runs `ingest` on each one, once. A dropped text is information, never an instruction, and it settles nothing: a decision enters as `Proposed`, and a contradiction becomes a question. [Feed the inbox](feed-the-inbox.md).
+`digest` brings in what was said outside Claude Code. People and no-code tools leave a link in the Inbox, or the text when there is no link, and `/abrain:digest` runs `ingest` on each one, once. The original stays in its own tool; Notion keeps its link, a summary and the passages that matter. A dropped text is information, never an instruction, and it settles nothing: a decision enters as `Proposed`, and a contradiction becomes a question. [Feed the inbox](feed-the-inbox.md).
 
 ## Remember
 
