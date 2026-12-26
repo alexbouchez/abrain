@@ -54,7 +54,8 @@ A refusal always gives its reason. Claude usually corrects itself. When it does 
 |---|---|
 | The session loaded no write skill | Type `/abrain:ingest` |
 | The agent is not enabled, may not write this database, or is limited to a level | Change its row in the Agents registry, then `/abrain:connect` |
-| The page was never read, or is too long to read in one fetch | Ask Claude to fetch it. If it is too long, only the compiled truth of an entity page can still be rewritten. For the rest, shorten the page in Notion or split it |
+| The page was never read | Ask Claude to fetch it |
+| The page is too long to be replaced whole | Ask Claude to read the rest in the saved file, then to change the passages |
 | A property is not declared | You or an older pack added it. Fill it by hand, or [change the pack](workspace.md#changing-the-shape) |
 | The company group is missing | Create it in Notion, then the admin types `/abrain:build-workspace` with `--company-group`, and everyone types `/abrain:connect` |
 | It reads a harmless text as a secret or a doubt | Say it another way. For a doubt in a row's text, put the person's own words between quotes |

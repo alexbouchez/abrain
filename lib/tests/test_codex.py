@@ -475,8 +475,8 @@ class TestTheAdapter(AdapterCase):
         self.assertIn("a person must confirm", reason)
         self.assertIn("who makes it in Notion", reason)
 
-    def test_a_page_codex_shortened_takes_no_edit(self):
-        """Codex shows its model 10,000 tokens of a result: a longer page was not read whole."""
+    def test_a_page_codex_shortened_is_marked(self):
+        """Codex shows its model 10,000 tokens of a result: a longer page is marked, and not replaced whole."""
         ds = self.company["databases"]["Projects"]["data_source_id"]
         self.prompted("$abrain:ingest")
         for index, (letter, size, stub) in enumerate((("a", 1000, False), ("a", 38000, False), ("a", 45000, True), ("\u00e9", 25000, True))):

@@ -1138,7 +1138,7 @@ class TestHistoryPagesInTheSession(HookCase):
 
 class TestAPageSeenOnlyAsAStub(HookCase):
     """A fetch the model saw as a stub: its page is marked
-    ``stub`` until a fetch returns it whole, and the guard refuses an edit of its text. A PostToolUse
+    ``stub`` until a fetch returns it whole, and the guard refuses to replace it whole. A PostToolUse
     hook gets the tool's own output (https://code.claude.com/docs/en/hooks#posttoolbatch-input): the
     token-limit wording as text, the "Output too large" one as the whole result, over 50,000
     characters. Reading the saved file back feeds the
@@ -1191,16 +1191,15 @@ class TestAPageSeenOnlyAsAStub(HookCase):
         self.assertEqual(self.guard(COMPANY, "notion-update-page", self.EDIT), ("allow", ""))
         self.post_fetch(ROW, self.token_limit(self.saved(self.entity())))
         self.assertEqual(self.stub()["wording"], "token-limit")
-        outcome, reason = self.guard(COMPANY, "notion-update-page", self.EDIT)
-        self.assertEqual(outcome, "deny")
-        self.assertIn("too long to read in one fetch", reason)
-        self.assertIn("57,182 characters", reason)
+        self.assertEqual(self.guard(COMPANY, "notion-update-page", self.EDIT), ("allow", ""))
         known = session.known_row(self.session_id, COMPANY, ROW, self.env())
         self.assertEqual(known["database"], "Projects")                       # what the file holds, for the other checks
         under = {"parent": {"page_id": ROW}, "pages": [{"properties": {"title": self.TITLE}, "content": HISTORY_LINE}]}
-        outcome, reason = self.guard(COMPANY, "notion-create-pages", under)  # nor a page under it: it lands in its text
-        self.assertEqual(outcome, "deny")
-        self.assertIn("too long to read in one fetch", reason)
+        whole = session.known_row(self.session_id, COMPANY, ROW, self.env())
+        stubbed = self.guard(COMPANY, "notion-create-pages", under)
+        self.post_fetch(ROW, as_mcp_content(self.entity()))
+        self.assertEqual(stubbed, self.guard(COMPANY, "notion-create-pages", under))  # a page under it: as under any other
+        self.assertEqual(whole["database"], "Projects")
         self.assertEqual(self.guard(COMPANY, "notion-update-page", {"page_id": ROW, "command": "update_properties",
                                                                      "properties": {"Status": "Done"}}), ("allow", ""))
 
@@ -1210,9 +1209,7 @@ class TestAPageSeenOnlyAsAStub(HookCase):
         self.assertGreater(len(big), 50000)
         self.post_fetch(ROW, big)
         self.assertEqual(self.stub()["wording"], "over-limit")
-        outcome, reason = self.guard(COMPANY, "notion-update-page", self.EDIT)
-        self.assertEqual(outcome, "deny")
-        self.assertIn("too long to read in one fetch", reason)
+        self.assertEqual(self.guard(COMPANY, "notion-update-page", self.EDIT), ("allow", ""))
         self.post_fetch(ROW, self.entity(size=30000))
         self.assertIsNone(self.stub())
         self.assertEqual(self.guard(COMPANY, "notion-update-page", self.EDIT), ("allow", ""))
@@ -1220,21 +1217,17 @@ class TestAPageSeenOnlyAsAStub(HookCase):
     def test_the_too_large_wording_as_text_is_a_stub_too(self):
         self.post_fetch(ROW, self.too_large(self.saved(self.entity()), self.entity()))
         self.assertEqual(self.stub()["wording"], "too-large")
-        self.assertEqual(self.guard(COMPANY, "notion-update-page", self.EDIT)[0], "deny")
+        self.assertEqual(self.guard(COMPANY, "notion-update-page", self.EDIT), ("allow", ""))
 
-    def test_an_unreadable_file_still_marks_the_page_read_whole_before(self):
-        """The latest fetch decides: a whole read earlier in the session does not open the page."""
+    def test_a_file_the_hook_cannot_read(self):
+        """Known from an earlier read, the page takes an edit; never read back, nothing is known of it."""
         self.post_fetch(ROW, as_mcp_content(self.entity()))
         self.post_fetch(ROW, self.token_limit(self.results / "gone.txt"))
         self.assertIsNotNone(self.stub())
-        outcome, reason = self.guard(COMPANY, "notion-update-page", self.EDIT)
-        self.assertEqual(outcome, "deny")
-        self.assertIn("too long to read in one fetch", reason)
+        self.assertEqual(self.guard(COMPANY, "notion-update-page", self.EDIT), ("allow", ""))
         never = new_id("5a5a")
         self.post_fetch(never, self.token_limit(self.results / "gone-too.txt"))
-        outcome, reason = self.guard(COMPANY, "notion-update-page", dict(self.EDIT, page_id=never))
-        self.assertEqual(outcome, "deny")
-        self.assertIn("too long to read in one fetch", reason)              # not "fetch it first": a fetch gives the stub again
+        self.assertEqual(self.guard(COMPANY, "notion-update-page", dict(self.EDIT, page_id=never))[0], "deny")
 
     def rewrite(self, old="## ① Current state\nSigned.", new="## ① Current state\nDelivered on 3 July 2026.", **update):
         return {"page_id": ROW, "command": "update_content", "content_updates": [dict({"old_str": old, "new_str": new}, **update)]}
@@ -1246,44 +1239,19 @@ class TestAPageSeenOnlyAsAStub(HookCase):
                 self.post_fetch(ROW, response)
                 self.assertIsNotNone(self.stub())
                 self.assertEqual(self.guard(COMPANY, "notion-update-page", self.rewrite()), ("allow", ""))
-                self.assertEqual(self.guard(COMPANY, "notion-update-page", self.EDIT)[0], "deny")
         self.post(COMPANY, "notion-update-page", self.rewrite(), as_mcp_content(json.dumps({"page_id": ROW})))
-        self.assertEqual(self.guard(COMPANY, "notion-update-page", self.rewrite())[0], "deny")      # no longer the text it holds
         self.assertEqual(self.guard(COMPANY, "notion-update-page", self.rewrite(
             old="## ① Current state\nDelivered on 3 July 2026.", new="## ① Current state\nInvoiced.")), ("allow", ""))
 
-    def test_nothing_else_of_a_page_too_long_is_written(self):
+    def test_the_other_rules_hold_on_a_page_too_long(self):
         self.post_fetch(ROW, self.token_limit(self.saved(self.entity())))
         head = "## ① Current state\n"
-        two = self.rewrite()
-        two["content_updates"].append({"old_str": "Old text.", "new_str": "New text."})
-        for name, call in (("a part of it", self.rewrite(old="Signed.", new="Delivered.")),
-                           ("its heading alone", self.rewrite(old=head)),
-                           ("another text", self.rewrite(old=head + "Signed and paid.")),
-                           ("past its end", self.rewrite(old=head + "Signed.\n## ② Knowledge", new=head + "Delivered.\n## ② Knowledge")),
-                           ("before its start", self.rewrite(old="A line.\n" + head + "Signed.")),
-                           ("a new section with it", self.rewrite(new=head + "Delivered.\n## Notes\nMore.")),
-                           ("a block with it", self.rewrite(new=head + "Delivered.\n<database url=\"x\"></database>")),
-                           ("text before it", self.rewrite(new="A line.\n" + head + "Delivered.")),
-                           ("its heading dropped", self.rewrite(new="Delivered.")),
-                           ("everywhere it stands", self.rewrite(replace_all_matches=True)),
-                           ("a second edit", two),
-                           ("an insert", {"page_id": ROW, "command": "insert_content", "content": "More."}),
-                           ("the whole page", {"page_id": ROW, "command": "replace_content", "new_str": head + "Delivered."})):
-            with self.subTest(name):
-                outcome, reason = self.guard(COMPANY, "notion-update-page", call)
-                self.assertEqual(outcome, "deny")
-                self.assertIn("Its compiled truth alone may be rewritten", reason)
-        outcome, reason = self.guard(COMPANY, "notion-update-page", self.rewrite(new=head + "x" * 2100))  # the other rules hold
+        outcome, reason = self.guard(COMPANY, "notion-update-page", self.rewrite(new=head + "x" * 2100))
         self.assertEqual(outcome, "deny")
         self.assertIn("cut at least 52 bytes", reason)
-
-    def test_a_file_that_was_not_read_back_opens_nothing(self):
-        self.post_fetch(ROW, as_mcp_content(self.entity()))
-        self.post_fetch(ROW, self.token_limit(self.results / "gone.txt"))
-        outcome, reason = self.guard(COMPANY, "notion-update-page", self.rewrite())   # the text of an earlier read
+        outcome, reason = self.guard(COMPANY, "notion-update-page", {"page_id": ROW, "command": "replace_content", "new_str": head + "Delivered."})
         self.assertEqual(outcome, "deny")
-        self.assertNotIn("may be rewritten", reason)
+        self.assertIn("replace_content would erase", reason)
 
     def test_the_preview_is_never_a_read(self):
         """The 2 KB preview of a short history page holds its head and a few lines: they are never
@@ -1296,9 +1264,8 @@ class TestAPageSeenOnlyAsAStub(HookCase):
         insert = {"page_id": page, "command": "insert_content", "content": HISTORY_LINE, "position": {"type": "end"}}
         outcome, reason = self.guard(COMPANY, "notion-update-page", insert)
         self.assertEqual(outcome, "deny")
-        self.assertIn("too long to read in one fetch", reason)
 
-    def test_a_stubbed_history_page_takes_no_line(self):
+    def test_a_stubbed_history_page_takes_a_line(self):
         page = new_id("5c5c")
         self.post_fetch(ROW, as_mcp_content(fetch_envelope(ROW, self.ds, self.PROJECT, content='<page url="https://app.notion.com/p/%s">%s</page>' % (
             page.replace("-", ""), self.TITLE))))  # its entity lists it: it is in no wiki
@@ -1308,9 +1275,7 @@ class TestAPageSeenOnlyAsAStub(HookCase):
         self.post_fetch(page, self.token_limit(self.saved(page_envelope(page, self.TITLE, "\n\n".join([HISTORY_LINE] * 10)), "h.txt")))
         known = session.known_row(self.session_id, COMPANY, page, self.env())
         self.assertEqual((known["history"], known["history_lines"]), (True, 10))  # the file feeds the cap's count
-        outcome, reason = self.guard(COMPANY, "notion-update-page", insert)
-        self.assertEqual(outcome, "deny")
-        self.assertIn("History — Example shop (1)", reason)
+        self.assertEqual(self.guard(COMPANY, "notion-update-page", insert), ("allow", ""))
 
 
 class TestAPersonsOwnPage(HookCase):

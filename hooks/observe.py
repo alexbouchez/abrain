@@ -139,7 +139,7 @@ def main() -> int:
         # A result over Claude Code's output limit reaches this hook as a "saved to a file" text:
         # read from that file, or else nothing is recorded (never "no rows"), so the guard asks for
         # a fetch. What the file holds feeds the guard's checks; a fetch the model
-        # saw as a stub still marks its page, whose text then takes no edit.
+        # saw as a stub still marks its page, which then takes no whole rewrite.
         response, _problem = notionread.full_result(hook_input.get("tool_response"), hook_input.get("transcript_path"))
         if tool == "notion-fetch":
             session.remember_fetch_seen(session_id, connection, tool_input, hook_input.get("tool_response"), response,

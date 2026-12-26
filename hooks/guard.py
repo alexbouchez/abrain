@@ -117,7 +117,7 @@ def main() -> int:
             ident = checks.normalize_id(str(parent["page_id"]))
             context["parent_seen"] = entry is not None or ident in named or (bool(ident) and ident == named_parent)
             stub = session.stub_of(session_id, connection, ident)
-            if stub is not None:  # its latest fetch was seen as a stub: no page goes under it
+            if stub is not None:  # its latest fetch was seen as a stub
                 context["stubs"] = {ident: stub}
         if tool in ("notion-update-page", "notion-create-suggested-edit") and connection in bindings:
             entry = session.read_row(session_id, connection, tool_input.get("page_id"), tool_input)
@@ -129,7 +129,7 @@ def main() -> int:
                     context["superseded_by"] = {ident: successors}
             context["page_seen"] = entry is not None or ident in named or (bool(ident) and ident == named_parent)
             stub = session.stub_of(session_id, connection, ident)
-            if stub is not None:  # its latest fetch was seen as a stub: its text takes no edit
+            if stub is not None:  # its latest fetch was seen as a stub: no whole rewrite
                 context["stubs"] = {ident: stub}
         if tool == "notion-update-page" and connection in bindings and tool_input.get("command") == "update_content":
             import settle  # loaded for the text edits alone

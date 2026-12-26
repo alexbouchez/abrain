@@ -1782,10 +1782,9 @@ class TestHistoryPages(Base):
 
 
 class TestAPageSeenOnlyAsAStub(Base):
-    """The bound on an entity page: a page whose
-    latest notion-fetch came back saved to a file was seen as a preview, not read. Its text takes no
-    edit until a fetch returns it whole (``context["stubs"]``, kept by the session's hooks); what
-    the saved file says may still feed the other checks."""
+    """A page whose latest notion-fetch came back saved to a file can be read there: its text takes any edit but a
+    whole rewrite, which would erase what was not read. One given back short by /abrain:doctor's hook
+    was not shown: it takes no edit until it is fetched again (``context["stubs"]``)."""
 
     STUB = {"wording": "token-limit", "size": "57,182 characters"}
     SUBJECT = {"database": "Projects", "properties": project(), "complete": True}
@@ -1799,46 +1798,43 @@ class TestAPageSeenOnlyAsAStub(Base):
             context["stubs"] = {checks.normalize_id(ROW): stub}
         return call(COMPANY, "notion-update-page", dict(tool_input, page_id=ROW), context)
 
-    def test_no_content_edit_of_a_stubbed_page(self):
+    def test_a_long_page_is_edited_like_any_other(self):
+        for tool_input in self.EDITS[:2]:
+            for stub in (None, self.STUB, {"wording": "too-large", "size": "57.8KB", "read": True}):
+                with self.subTest(tool_input["command"], stub=stub):
+                    self.assertAllowed(self.edit(self.SUBJECT, stub=stub, **tool_input))
+        history = {"pack_row": False, "outside": IN_NO_WIKI, "history": True, "history_lines": 12, "properties": {"title": "History — Website redesign (1)"}}
+        self.assertAllowed(self.edit(history, command="insert_content", content=TestHistoryPages.LINE, position={"type": "end"}))
+
+    def test_a_long_page_is_not_replaced_whole(self):
+        verdict = self.edit(self.SUBJECT, **self.EDITS[2])
+        self.assertDenied(verdict, "stub-page")
+        self.assertEqual(set(verdict.checks), {"stub-page"})
+        for said in ("57,182 characters", "Website redesign", "update_content", "the file the fetch names"):
+            self.assertIn(said, verdict.reason)
+
+    def test_a_long_page_keeps_every_other_rule(self):
+        unread = self.edit(None, extra={"page_seen": False}, **self.EDITS[0])      # its file was not read back: nothing is known of it
+        self.assertDenied(unread, "unseen-page")
+        history = {"pack_row": False, "outside": IN_NO_WIKI, "history": True, "history_lines": 50, "properties": {"title": "History — Website redesign (1)"}}
+        self.assertDenied(self.edit(history, command="insert_content", content=TestHistoryPages.LINE, position={"type": "end"}), "history-page-full")
+
+    def test_a_page_given_back_short_takes_no_edit(self):
+        short = {"wording": "shortened", "size": "12,000 characters"}
         for tool_input in self.EDITS:
             with self.subTest(tool_input["command"]):
-                verdict = self.edit(self.SUBJECT, **tool_input)
+                verdict = self.edit(self.SUBJECT, stub=short, **tool_input)
                 self.assertDenied(verdict, "stub-page")
-                self.assertEqual(set(verdict.checks), {"stub-page"})
-                self.assertIn("too long to read in one fetch", verdict.reason)
-                self.assertIn("saved to a file", verdict.reason)
-                self.assertIn("57,182 characters", verdict.reason)
-                self.assertIn("Website redesign", verdict.reason)             # the page, by its name
-                self.assertIn("not written", verdict.reason)                  # what the last message says of it
-        self.assertAllowed(self.edit(self.SUBJECT, stub=None, **self.EDITS[0]))     # read whole, the same edit passes
-        self.assertAllowed(self.edit(self.SUBJECT, stub=None, **self.EDITS[1]))
+                self.assertIn("Fetch it again", verdict.reason)
 
-    def test_whatever_the_page_and_whatever_was_read_of_it(self):
-        """A history page, a page the saved file could not be read from (no entry, not named by the
-        binding): the stub is the reason given, not the cap or an unread page."""
-        history = {"pack_row": False, "outside": IN_NO_WIKI, "history": True, "history_lines": 12, "properties": {"title": "History — Website redesign (1)"}}
-        verdict = self.edit(history, command="insert_content", content=TestHistoryPages.LINE, position={"type": "end"})
-        self.assertDenied(verdict, "stub-page")
-        self.assertIn("History — Website redesign (1)", verdict.reason)
-        unread = self.edit(None, extra={"page_seen": False}, **self.EDITS[0])
-        self.assertDenied(unread, "stub-page")
-        self.assertNotIn("unseen-page", unread.checks)
-        self.assertIn(checks.normalize_id(ROW), unread.reason.replace("-", ""))  # named by its id when nothing else names it
-        too_large = self.edit(self.SUBJECT, stub={"wording": "too-large", "size": "57.8KB"}, **self.EDITS[1])
-        self.assertIn("57.8KB", too_large.reason)
-
-    def test_no_page_is_created_under_it(self):
-        """A page created under it lands in its text, at its end: under a stubbed entity, neither a
-        history page (which one is the latest is not known) nor a knowledge page."""
-        stubs = {"stubs": {checks.normalize_id(ROW): self.STUB}}
+    def test_a_page_is_created_under_it_as_under_any_other(self):
         for title, content in (("History — Website redesign (1)", TestHistoryPages.LINE), ("Billing", TestHistoryPages.LEAF)):
             with self.subTest(title):
                 tool_input = {"parent": {"type": "page_id", "page_id": ROW}, "pages": [{"properties": {"title": title}, "content": content}]}
-                verdict = call(COMPANY, "notion-create-pages", tool_input, dict(stubs, parent_page=self.SUBJECT, parent_seen=True))
-                self.assertDenied(verdict, "stub-page")
-                self.assertIn("too long to read in one fetch", verdict.reason)
-                self.assertIn("Website redesign", verdict.reason)
-                self.assertAllowed(call(COMPANY, "notion-create-pages", tool_input, {"parent_page": self.SUBJECT, "parent_seen": True}))
+                known = {"parent_page": self.SUBJECT, "parent_seen": True}
+                self.assertAllowed(call(COMPANY, "notion-create-pages", tool_input, dict(known, stubs={checks.normalize_id(ROW): self.STUB})))
+                short = dict(known, stubs={checks.normalize_id(ROW): {"wording": "shortened", "size": "12,000 characters"}})
+                self.assertDenied(call(COMPANY, "notion-create-pages", tool_input, short), "stub-page")
 
     def test_its_properties_are_judged_as_before(self):
         """Only its text is held: a property update goes to the row checks, on what the file showed."""
@@ -2655,7 +2651,7 @@ class TestRefusalsGiveTheirFix(Base):
             with self.subTest(verdict.reason[:60]):
                 self.assertEqual(verdict.outcome, DENY, verdict.reason)
                 self.assertNotRegex(verdict.reason, self.LABEL)
-        for text in (checks.MEMORY_ARCHIVE_REASON, checks.STUB_PARENT_REASON, checks.UNSEEN_TARGET, checks._DUPLICATE):
+        for text in (checks.MEMORY_ARCHIVE_REASON, checks.STUB_REPLACE_REASON, checks.UNSEEN_TARGET, checks._DUPLICATE):
             self.assertNotRegex(text, self.LABEL)
             for label in ("④", "history page is its latest"):
                 self.assertNotIn(label, text)

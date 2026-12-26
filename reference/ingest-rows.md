@@ -32,7 +32,7 @@ The rows of one database go in one `notion-create-pages` call: `pages` takes up 
   ```
 
   A `Correction` whose Source URL is this page quotes a person's change here: the new text keeps it, unless a newer row says otherwise. A row left unticked is an earlier session's unfinished update: read `unfinished.md`, beside this file.
-- **A page too long for one fetch.** Its fetch was saved to a file, a JSON object whose `text` holds the page. Read the section there, from its heading to the next heading or block, then send the same edit, as one update: `old_str` the heading and the whole text, character for character.
+- **A page too long for one fetch.** Its fetch was saved to a file (`writes.md`, rule 9). For its compiled truth, read that section there, from its heading to the next heading or block, then send the same edit, as one update: `old_str` the heading and the whole text, character for character.
 - **Compiled? (step 7).** `update_properties`, `Compiled?` true.
 
 ## The conversation's Sources row (step 2)

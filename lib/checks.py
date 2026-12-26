@@ -69,9 +69,9 @@ Memory database (check ``memory-archive``) and rewrite an entity's page whole (`
 ``history-line-edit``); a session's own calls never carry it.
 
 ``context["stubs"]`` maps a page id to ``{"wording", "size", "read"}`` when the session's latest fetch of that
-page came back as Claude Code's "saved to a file" stub (``lib/session.py``): only a preview was
-read, so an edit of its text, and a page created under it, are refused (check ``stub-page``); its
-properties are judged as before.
+page came back cut (``lib/session.py``). Saved to a file, the rest can be read there: its text takes any
+edit but ``replace_content``, which would erase what was not read. Given back short by /abrain:doctor's
+hook, it takes no edit until it is fetched again (check ``stub-page``).
 
 ``context["pages"]`` is the known present state of a row: the hook's per-session cache of what
 ``notion-fetch`` and the queries returned (``lib/session.py``), or the import's ledger. An entry
@@ -229,7 +229,7 @@ CHECKS = {
     "history-page": "A history page (titled by the pack's history_page, « History — {entity} ({n}) », under an entity's row) created with a title of another form or with anything but ④ lines, written with anything but insert_content of ④ lines at its end, or given a page under it",
     "history-page-full": "An insert that would take a history page past its pack's max_lines, or on a history page whose lines the session has not read: the next history page is opened, or the page fetched first",
     "history-title": "A knowledge or wiki page created or renamed with the pack's history title",
-    "stub-page": "An edit of the text of a page whose latest notion-fetch the session saw as a stub, saved to a file over Claude Code's output limit or given back short by /abrain:doctor's hook, or a page created under it: only a preview was read, so the page is too long to read in one fetch and nothing is written to it or under it until a fetch returns it whole",
+    "stub-page": "replace_content on a page whose latest notion-fetch came back cut, too long for one result: it would erase what was not read; or any edit of the text of a page, or a page created under it, that /abrain:doctor's hook gave back short",
     "person-form": "A person in a people property written in a form other than user:// and the id with its dashes, or a group other than space_permission_group-<id>",
     "entity-target": "A hosted write tool that can remove or falsify an entity's ① or ④ without a trace, aimed at an entity's page, a history page, one of the brain's databases or the page that holds them, as HOSTED_TOOLS rules it per tool; on notion-update-page, apply_template, is_skill or allow_deleting_content on an entity's page",
     "unseen-target": "Such a tool aimed at a page the session never read and the binding does not name, or at no page the guard can tell: refused until the page is fetched (fail closed, as unseen-page)",
@@ -2297,19 +2297,9 @@ UNSEEN_PARENT = ("the page %s, under which this page would go, was not read in t
                  "the abrain:ingest skill; an agent's run report is written nowhere in Notion")
 UNSEEN_PAGE = ("the page %s was not read in this session, so the guard cannot tell whether its text is a knowledge or wiki page's: "
                "fetch it with notion-fetch, then send the same edit again")
-STUB_REASON = ("%s is too long to read in one fetch: this session's latest notion-fetch of it came back saved to a file (%s, over Claude "
-               "Code's output limit), so only a preview of it was read, and an edit copies its exact text from a read. Nothing is written to "
-               "it in this turn: the last message names it, with its link, as not written. A later fetch that returns it whole lifts this")
-STUB_ENTITY_REASON = ("%s is too long to read in one fetch: this session's latest notion-fetch of it came back saved to a file (%s, over "
-                      "Claude Code's output limit), so only a preview of it was read. Its compiled truth alone may be rewritten: read that "
-                      "section in the file the fetch names (JSON whose text key holds the page), then send one update_content with one update, "
-                      "old_str its heading and its whole text exactly as the page has them, new_str the same heading and the new text. "
-                      "Nothing else of its text is written in this turn. When the section cannot be read, the last message names the page, "
-                      "with its link, as not written")
-STUB_PARENT_REASON = ("%s is too long to read in one fetch: this session's latest notion-fetch of it came back saved to a file (%s, over Claude "
-                      "Code's output limit), so only a preview of it was read, and a page created under it lands in its text unseen (what "
-                      "it holds is not known). Nothing is written to it or under it in this "
-                      "turn: the last message names it, with its link, as not written. A later fetch that returns it whole lifts this")
+STUB_REPLACE_REASON = ("%s is too long for one fetch: this session's latest notion-fetch of it came back cut (%s, over the host's output limit), "
+                       "and replace_content would erase whatever was not read. Read the rest in the file the fetch names (JSON whose text key "
+                       "holds the page), then send update_content on the passages that change, each old_str copied from it")
 STUB_SHORT_REASON = ("/abrain:doctor's hook gave this session's latest notion-fetch of %s back short (%s), so its text was not shown, and an "
                      "edit copies its exact text from a read. Fetch it again, which returns it whole, then send the edit")
 CONTENT_COMMANDS = ("replace_content", "update_content", "insert_content", "apply_template")  # apply_template appends another page's text
@@ -3238,19 +3228,6 @@ def apply_to_compiled_truth(current: Optional[str], tool_input: dict, pack: Opti
     return result if changed else None
 
 
-def rewrites_compiled_truth_alone(current: Any, tool_input: dict, pack: Optional[dict] = None) -> bool:
-    """Whether an update_content is one update from the compiled truth's heading and whole text, exactly as ``current`` has it, to
-    the same heading and a new text: whoever sends it has read the section, and nothing else of the page changes."""
-    updates = tool_input.get("content_updates")
-    if tool_input.get("command") != "update_content" or not isinstance(updates, list) or len(updates) != 1 or not isinstance(updates[0], dict):
-        return False
-    if not isinstance(current, str) or not current.strip() or updates[0].get("replace_all_matches"):
-        return False
-    old, new = (str(updates[0].get(k) or "").strip().split("\n", 1) for k in ("old_str", "new_str"))
-    return (len(old) == 2 and len(new) == 2 and old[0] == new[0] and old[1].strip() == current.strip()
-            and all(compiled_truth_text("\n".join(side), pack) == side[1].strip() for side in (old, new)))
-
-
 def _compiled_truth_findings(tool_input: dict, pack: dict, known: Optional[dict], label: str, content: Optional[str] = None) -> List[Finding]:
     spec = pack.get("compiled_truth")
     if not spec:
@@ -3526,8 +3503,8 @@ def _create_pages(connection: str, tool_input: dict, binding: dict, bindings: Di
     db = None
     if isinstance(parent, dict) and parent.get("page_id"):
         stub = _stub_seen(context, normalize_id(str(parent["page_id"])))
-        if stub is not None:  # a page made under it lands in its text, which the session saw as a preview only
-            return [Finding(DENY, "stub-page", (STUB_SHORT_REASON if stub.get("wording") == "shortened" else STUB_PARENT_REASON) % (
+        if stub is not None and stub.get("wording") == "shortened":  # a page made under it lands in its text, which was not shown
+            return [Finding(DENY, "stub-page", STUB_SHORT_REASON % (
                 _page_named(context.get("parent_page") or {}, pack, {"page_id": parent["page_id"]}), stub.get("size") or "over the limit"))]
     if parent == "memory":
         # The tool's own parent "memory" ("Pass "memory" to save a personal memory"; Notion's guidance
@@ -3975,12 +3952,10 @@ def _update_page(connection: str, tool_input: dict, binding: dict, pack: dict, c
                 break
     stub = _stub_seen(context, page_id)
     if stub is not None and tool_input.get("command") in CONTENT_COMMANDS:
-        # Seen as a stub: a preview was read, not the page. Its properties stay judged below, and so is a rewrite of its compiled
-        # truth that quotes it whole, as the saved file holds it (the hook read it back at that fetch).
-        current = known.get("compiled_truth") if stub.get("read") else None
-        if not rewrites_compiled_truth_alone(current, tool_input, pack):
-            return [Finding(DENY, "stub-page", (
-                STUB_SHORT_REASON if stub.get("wording") == "shortened" else STUB_ENTITY_REASON if current else STUB_REASON) % (_page_named(known, pack, tool_input), stub.get("size") or "over the limit"))]
+        # Saved to a file, the rest of the page can be read there, and every edit but a whole rewrite quotes or keeps its text.
+        reason = STUB_SHORT_REASON if stub.get("wording") == "shortened" else STUB_REPLACE_REASON if tool_input["command"] == "replace_content" else None
+        if reason:
+            return [Finding(DENY, "stub-page", reason % (_page_named(known, pack, tool_input), stub.get("size") or "over the limit"))]
     if not known and context.get("page_seen") is False and (
             tool_input.get("command") in CONTENT_COMMANDS or context.get("proposed") or _page_title(_written_properties(tool_input) or {}) is not None):
         # As for a create under an unread parent: the text of a page the session never

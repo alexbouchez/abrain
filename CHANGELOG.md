@@ -2,6 +2,10 @@
 
 A version of the plugin carries two packs, which have versions of their own. `/abrain:doctor` says whether a workspace was built with an older pack.
 
+## 0.5.2 (2026-12-26)
+
+- **Claude can edit a very long page.** Past 50,000 characters, Claude Code saves a page to a file instead of showing it, and abrain then forbade any change to its text. Claude now reads the rest in that file and changes the passages like on any other page. Only one thing is still refused: replacing the whole text of such a page at once, which would erase what was not read.
+
 ## 0.5.1 (2026-12-26)
 
 - **You can turn the guard off.** With `ABRAIN_GUARD=off`, no Notion write is refused or put to you, in Claude Code and in Codex. The skills, the start-up map and the search stay. The rules are then only instructions, and a model can miss one. The guard stays on by default. [Where to set it](docs/troubleshooting.md#switches).
