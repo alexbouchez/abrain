@@ -19,7 +19,7 @@ import unittest
 from pathlib import Path
 
 from fixtures import (  # noqa: F401  (fixtures puts lib/ on the path)
-    AGENT_OK, COLLEAGUE, COMPANY, COMPANY_GROUP, EMPLOYEE, OWNER, PERSON, PERSONAL, PROJECT, ROW, bindings, checks,
+    AGENT_OK, BEFORE_THE_FIELDS, COLLEAGUE, COMPANY, COMPANY_GROUP, EMPLOYEE, OWNER, PERSON, PERSONAL, PROJECT, ROW, bindings, checks,
     company_binding, company_record, decision, fact, memory, new_id, personal_binding, personal_record, sent_input, task,
 )
 
@@ -336,7 +336,7 @@ class TestGuardHook(HookCase):
         values = lambda page: self.update(COMPANY, page, {"Status": "Active", "Confidence": "Confirmed"})  # noqa: E731
         page = new_id("abce")
         self.post(COMPANY, "notion-create-pages", under(new_id("7777")), made(page))
-        self.assertEqual(self.guard(COMPANY, "notion-update-page", values(page)), ("allow", ""))
+        self.assertEqual(self.guard(COMPANY, "notion-update-page", self.update(COMPANY, page, {"Status": "Draft", "Confidence": "Confirmed"})), ("allow", ""))
         for case, tool_input, response, ident in (
                 ("a database's address", under(self.company["databases"]["Facts & Beliefs"]["database_id"]), made, new_id("abc1")),
                 ("a database the binding does not list", {"parent": {"data_source_id": new_id("7776")}, "pages": [{"properties": {"Name": "x"}}]}, made, new_id("abc4")),
@@ -354,11 +354,11 @@ class TestGuardHook(HookCase):
         self.post(COMPANY, "notion-fetch", {"id": top}, as_mcp_content(page_envelope(top, "Marlow Bakery", "The root.")))
         parent = top
         for name in ("Billing", "Late invoices"):
-            create = {"parent": {"page_id": parent}, "pages": [{"properties": {"title": name}, "content": "Text.\n## Sources\n- https://example.org/x\nWritten by: Agent"}]}
+            create = {"parent": {"page_id": parent}, "pages": [{"properties": {"title": name}, "content": "Text.\n## Sources\n- https://example.org/x"}]}
             self.assertEqual(self.guard(COMPANY, "notion-create-pages", create), ("allow", ""))
             parent = new_id("abc5")
             self.post(COMPANY, "notion-create-pages", create, as_mcp_content(json.dumps({"pages": [{"id": parent}]})))
-            self.assertEqual(self.guard(COMPANY, "notion-update-page", self.update(COMPANY, parent, {"Status": "Active", "Confidence": "Confirmed"})),
+            self.assertEqual(self.guard(COMPANY, "notion-update-page", self.update(COMPANY, parent, {"Status": "To validate", "Confidence": "Confirmed"})),
                              ("allow", ""))
         stranger = self.update(COMPANY, new_id("9a9a"), {"Status": "Active", "Confidence": "Confirmed"})
         self.assertEqual(self.guard(COMPANY, "notion-update-page", stranger)[0], "deny")
@@ -478,6 +478,8 @@ class TestGuardHook(HookCase):
             self.assertEqual((code, out), (0, ""), err)
 
     def test_a_wiki_page_under_a_row_the_session_fetched_needs_its_sources(self):
+        """In a workspace not rebuilt since such a page is refused (``test_wiki_fields``)."""
+        self.write_binding(dict(self.company, pack_version=BEFORE_THE_FIELDS["company"]))
         self.fetch(COMPANY, ROW, "Organizations", {"Name": "Example Corp", "Relationship": ["Customer"], "Status": "Active",
                                                    "Sensitive": "None", "Access": json.dumps([OWNER])})
         page = {"parent": {"page_id": ROW}, "pages": [{"properties": {"title": "What is signed"}, "content": "The contract runs to June."}]}
@@ -498,7 +500,7 @@ class TestGuardHook(HookCase):
         self.fetch(COMPANY, ROW, "Projects", {"Name": "Example shop", "Kind": "Client project", "Status": "Active", "Access": json.dumps([OWNER])})
         outcome, reason = self.guard(COMPANY, "notion-create-pages", report)
         self.assertEqual(outcome, "deny")
-        self.assertIn("Sources", reason)  # judged as a page of the project's wiki
+        self.assertIn("a page is written in a wiki, a draft too", reason)  # judged as a page under a project
         # The same for the text of a page never read; a page the binding names is known without a fetch.
         unread = new_id("9a9a")
         rewrite = {"page_id": unread, "command": "replace_content", "new_str": "Anything."}
@@ -549,7 +551,7 @@ class TestGuardHook(HookCase):
         create = {"parent": {"page_id": root}, "pages": [{"properties": {"title": "Billing"}, "content": "Invoices.\n## Sources\n- https://example.org/x"}]}
         self.assertEqual(self.guard(COMPANY, "notion-create-pages", create), ("allow", ""))
         self.post(COMPANY, "notion-create-pages", create, json.dumps({"pages": [{"id": made, "url": "https://app.notion.com/p/" + made.replace("-", "")}]}))
-        values = {"page_id": made, "command": "update_properties", "properties": {"Status": "Active", "Confidence": "Confirmed"}}
+        values = {"page_id": made, "command": "update_properties", "properties": {"Status": "To validate", "Confidence": "Confirmed"}}
         self.assertEqual(self.guard(COMPANY, "notion-update-page", values), ("allow", ""))
         # Nothing else is widened: a page the session neither made nor read under a wiki is still unknown, and the text of a wiki page is
         # still held to its sources section.
@@ -1482,8 +1484,8 @@ class TestStartTexts(HookCase):
 
     def test_who_wrote_a_page_decides_how_it_is_read(self):
         """An agent's text is a claim, a person's their word, but for what sessions marked Person before 0.3.2; a missing mark says nothing."""
-        self.assertEqual(self.text().count("Written by (query it on a wiki) or last line: Agent, an AI's claim, checked against its source, no proof of itself; "
-                                           "Person, a person's word (before abrain 0.3.2, as Agent), their wiki page taking suggestions; none, nobody said: neither is rewritten or "
+        self.assertEqual(self.text().count("Written by and Status (on a wiki, query them; not Active: say so) or last line: Agent, an AI's claim, to check at its source; "
+                                           "Person, a person's word (before abrain 0.3.2, as Agent), whose wiki page takes suggestions; none, nobody said: not rewritten or "
                                            "contradicted silently."), 1)
 
     def test_brain_first_lookup_as_a_fact_and_the_lookup_table(self):

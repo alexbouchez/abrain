@@ -253,7 +253,7 @@ class TestWhatLoadsInEverySession(unittest.TestCase):
         self.assertIn('"Source URL", "Written by"]', writes)  # the timeline query returns the mark
         self.assertIn("its wiki's property, never a line of its text", writes)
         knowledge = (ROOT / "reference" / "knowledge.md").read_text(encoding="utf-8")
-        for words in ("## Who wrote it", 'filter_properties` `["Written by"]`', "SQL is refused on a wiki", "the property set to `Agent` first", "before 3.0.11 (company) or 3.0.12 (personal)"):
+        for words in ("## Who wrote it", 'filter_properties` `["Written by", "Status"]`', "SQL is refused on a wiki", "the property set to `Agent` first", "3.0.11 (company) or 3.0.12 (personal)", "before 3.0.12 (company) or 3.0.13 (personal)"):
             self.assertIn(words, knowledge)
         ingest = (ROOT / "skills" / "ingest" / "SKILL.md").read_text(encoding="utf-8")
         self.assertIn("Read `${CLAUDE_PLUGIN_ROOT}/reference/writes.md` before the first write of the session, for Access, Sensitive, Author, Written by and Agent", ingest)
@@ -598,7 +598,7 @@ class TestTheV3KnowledgeReferences(unittest.TestCase):
     def test_the_wikis_and_their_properties(self):
         knowledge = self.flat["knowledge.md"]
         for words in ("Delivery & Clients", "Direction, HR & Legal", "the main wiki", "the Brain manual",
-                      "Status: Active, Draft or Archived", "Confidence: Confirmed, Reported or To verify",
+                      "Status: Draft, To validate, Active or Archived", "never Active", "where Status says how finished the page is", "Confidence: Confirmed, Reported or To verify",
                       "Confirmed only for a signed document or the person's own words",
                       "only a root carries Organization, Project or Concept",
                       "created by the wiki's data source (its id is in the start-up text), then given its title and its properties",

@@ -22,7 +22,7 @@ class TestTheLookupTable(unittest.TestCase):
         self.text = LOOKUP.read_text(encoding="utf-8")
 
     def test_it_exists_under_its_size_and_cites_gbrains_table(self):
-        self.assertLess(len(self.text), 6450)            # nothing of it loads at start-up
+        self.assertLess(len(self.text), 6850)            # nothing of it loads at start-up
         sources = (ROOT / "docs" / "gbrain.md").read_text(encoding="utf-8")
         self.assertIn("Which gbrain call for which lookup", sources)
         self.assertIn("https://github.com/garrytan/gbrain/blob/555ccfb/skills/conventions/brain-first.md?plain=1#L8-L29", sources)

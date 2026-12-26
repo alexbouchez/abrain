@@ -18,6 +18,7 @@ COMPANY = "notion-company-test"
 PERSONAL = "notion-personal-test"
 UNBOUND = "Notion"
 
+BEFORE_THE_FIELDS = {"company": "3.0.11", "personal": "3.0.12"}  # the last packs that take a page under an entity's row, and whose wikis have no Author
 BEFORE_THE_MARK = {"company": "3.0.10", "personal": "3.0.11"}  # the last packs whose wiki pages say who wrote them in their text
 
 _counter = [0]

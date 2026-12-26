@@ -724,8 +724,9 @@ def _kinds_of(packs: Optional[Dict[str, dict]], binding: Optional[dict], databas
 # (``checks.marked_wikis``): ``wiki_source``, the wiki it is in; ``outside``, the wikis it is in none of, a list, since a wiki may be
 # recorded later; ``under``, the place in words that the page listing it gives it, when that page alone says so (``_placed``);
 # ``alone``, that what is known of its place says nothing of the pages below it; ``path``, its place in words as its own fetch gives it; ``author``,
-# that property ("" when it was read empty); ``seen``, when the page was first read there.
-PLACE_KEYS = ("wiki", "wiki_source", "outside", "under", "alone", "path", "author", "seen")
+# that property ("" when it was read empty); ``fields``, the wiki's Status, Author and Agent as a query showed them or this session set
+# them (``checks.fields_in_wikis``); ``seen``, when the page was first read there.
+PLACE_KEYS = ("wiki", "wiki_source", "outside", "under", "alone", "path", "author", "fields", "seen")
 UNPLACED = "?"  # a knowledge or wiki page, of which the session does not know in which wiki it is, if any
 
 
@@ -852,7 +853,9 @@ def place_page(session_id: str, connection: str, page_id: Any, marked: Iterable[
             old.update({"wiki_source": source} if source else {"outside": marked}, **({"under": under} if under is not None else {}))
             if not source and under is None:
                 old.pop("author", None)
-        old.update(known)
+                old.pop("fields", None)
+        shown = known.pop("fields", None) or {}
+        old.update(known, **({"fields": dict(old.get("fields") or {}, **shown)} if shown else {}))
     if marked:
         _on_page(session_id, connection, page_id, env, change, unread, "listed under a page")
 
@@ -863,7 +866,7 @@ def _reread(session_id: str, connection: str, page_id: str, env: Optional[Dict[s
     list of the pages above it proved is known no more when a fetch does not show that list."""
     def change(old):
         if "path" in old and old["path"] != path:
-            for key in ("outside", "under", "alone", "seen") + (() if old.get("created") else ("wiki_source", "author")):
+            for key in ("outside", "under", "alone", "seen") + (() if old.get("created") else ("wiki_source", "author", "fields")):
                 old.pop(key, None)
         elif not chain and "under" not in old:
             old.pop("outside", None)
@@ -925,16 +928,36 @@ def _says_who_wrote(session_id: str, connection: str, source: Optional[str], nam
         _write_json(path, dict(held, **{connection: list(held.get(connection) or []) + [source]}))
 
 
-def unmarked_pages(session_id: str, connection: str, env: Optional[Dict[str, str]] = None, only: Optional[Iterable[str]] = None) -> List[str]:
-    """The pages this session made in a wiki that says who wrote them in its property Written by, and that do not say it yet."""
+def wiki_fields(write: dict) -> Dict[str, str]:
+    """The Status, Author and Agent a write or a row of a wiki gives, as ``fields`` keeps them."""
+    return {n: str(checks._first(write[n]) or "") for n in checks.WIKI_FIELDS if n != checks.WRITTEN_BY and n in write}
+
+
+def unmarked_pages(session_id: str, connection: str, env: Optional[Dict[str, str]] = None, only: Optional[Iterable[str]] = None,
+                   wanted: Iterable[str] = ()) -> Dict[str, List[str]]:
+    """The pages this session made in a wiki, each with the properties it does not say yet: Written by, and the others of ``wanted``
+    (``checks.wiki_field_values``)."""
     folder = session_dir(session_id, env) / "pages"
-    found = []
+    found: Dict[str, List[str]] = {}
     for path in sorted(folder.glob("*.json")) if folder.is_dir() else []:
         entry = _read_json(path)
         if (isinstance(entry, dict) and entry.get("connection") == connection and entry.get("created") and entry.get("wiki_source")
-                and not entry.get("deleted") and not entry.get("author") and (only is None or path.stem in only)):
-            found.append(path.stem)
+                and not entry.get("deleted") and (only is None or path.stem in only)):
+            said = dict(entry.get("fields") or {}, **{checks.WRITTEN_BY: entry.get("author")})
+            missing = [n for n in list(wanted) or [checks.WRITTEN_BY] if not said.get(n)]
+            if missing:
+                found[path.stem] = missing
     return found
+
+
+def unmarked_of(session_id: str, connection: str, binding: dict, packs: Optional[Dict[str, dict]], agent_id: Any = None,
+                only: Optional[Iterable[str]] = None, env: Optional[Dict[str, str]] = None) -> Tuple[List[str], Dict[str, str]]:
+    """(the pages ``unmarked_pages`` names in this workspace, {property: its value in words} of what they lack; empty when the
+    workspace was built before ``checks.fields_in_wikis``: Written by alone is asked there)."""
+    resolved = _resolved_of(packs, binding)
+    values = checks.wiki_field_values(binding, agent_id) if resolved and checks.fields_in_wikis(binding, resolved) else {}
+    found = unmarked_pages(session_id, connection, env, only, values)
+    return list(found), {n: v for n, v in values.items() if any(n in missing for missing in found.values())}
 
 
 def author_note(session_id: str, connection: str, binding: dict, packs: Optional[Dict[str, dict]], page_id: Any = None, env: Optional[Dict[str, str]] = None) -> str:
@@ -972,8 +995,14 @@ UNMARKED = ("abrain: %s, made in a wiki by this session, %s not say who wrote %s
             "\"Written by\": \"Agent\" among its properties (its Status goes in the same call)")
 
 
-def unmarked_note(pages: List[str]) -> str:
+UNSAID = ("abrain: %s, made in a wiki by this session, %s not say all its wiki asks yet: send notion-update-page on %s, command update_properties, with, "
+          "among its properties, %s (its Confidence goes in the same call)")
+
+
+def unmarked_note(pages: List[str], values: Optional[Dict[str, str]] = None) -> str:
     many = len(pages) > 1
+    if pages and values:
+        return UNSAID % (", ".join("https://app.notion.com/p/" + i for i in pages), "do" if many else "does", "each" if many else "it", "; ".join(values.values()))
     return UNMARKED % (", ".join("https://app.notion.com/p/" + i for i in pages), "do" if many else "does", "them" if many else "it",
                        "each" if many else "it") if pages else ""
 
@@ -1112,6 +1141,7 @@ def remember_read(session_id: str, connection: str, tool: str, tool_input: dict,
                 mark_wiki(session_id, connection, page_id, env, unread="listed")
                 if wiki:
                     said = {"author": str(checks._first(row.get(checks.WRITTEN_BY)) or "")} if shows or checks.WRITTEN_BY in row else {}
+                    said["fields"] = wiki_fields(row)
                     place_page(session_id, connection, page_id, marked, env, source=wiki, unread="listed", **said)
             if wiki and ds:
                 _follow_reading(session_id, connection, wiki, data, result, len(listed) == len(result.get("results") or []), env)
@@ -1150,10 +1180,11 @@ def remember_read(session_id: str, connection: str, tool: str, tool_input: dict,
                     mark_history(session_id, connection, page_id, checks.history_line_count(page.get("content")), env, unread=unread)
                 elif where is not None:
                     mark_wiki(session_id, connection, page_id, env)
-                _on_page(session_id, connection, page_id, env, lambda old: old.update(created=True, **({"properties": {"title": title}} if title and where is None else {})), unread, "create")
+                _on_page(session_id, connection, page_id, env, lambda old: old.update(created=True, **({"properties": {"title": title}} if title and (where is None or source) else {})), unread, "create")
                 if source or outside:
                     said = str(checks._first((page.get("properties") or {}).get(checks.WRITTEN_BY)) or "")
-                    place_page(session_id, connection, page_id, marked, env, source, **({"author": said} if said and source else {}))
+                    place_page(session_id, connection, page_id, marked, env, source, **(
+                        dict({"author": said} if said else {}, fields=wiki_fields(page.get("properties") or {})) if source else {}))
             return ids
         title, kinds = _title_of(packs, binding, database), _kinds_of(packs, binding, database)
         for page_id, page in zip(ids, pages):
@@ -1196,6 +1227,9 @@ def remember_write(session_id: str, connection: str, tool_input: dict, packs: Op
         old.pop("author", None)
         if not waits:
             old["author"] = str(checks._first(written[checks.WRITTEN_BY]) or "")
+    if not old.get("pack_row"):  # what a page of a wiki says of itself, set by this session; unknown again when the write may still fail
+        fields = {n: v for n, v in (old.get("fields") or {}).items() if n not in written}
+        old["fields"] = fields if waits else dict(fields, **wiki_fields(written))
     if waits:
         for name in written:
             props.pop(name, None)
@@ -1464,7 +1498,8 @@ def known_row(session_id: str, connection: str, page_id: Any, env: Optional[Dict
                 "wiki": bool(entry.get("wiki")), "history": bool(entry.get("history")), "history_lines": entry.get("history_lines"),
                 "marks": entry.get("marks"), "unread": str(entry.get("unread") or ""), "wiki_source": str(entry.get("wiki_source") or ""),
                 "outside": entry.get("outside") if isinstance(entry.get("outside"), list) else None, "path": str(entry.get("path") or ""),
-                "author": entry.get("author"), "created": bool(entry.get("created")), "exact": str(entry.get("exact") or ""),
+                "author": entry.get("author"), "fields": entry.get("fields") or {}, "alone": bool(entry.get("alone")), "row_of": entry.get("row_of"),
+                "created": bool(entry.get("created")), "exact": str(entry.get("exact") or ""),
                 "seen": entry.get("seen") or _moment(entry.get("at")), "fetched": entry.get("fetched"),
                 "row_says": bool(entry.get("row_of")) and entry["row_of"] in ((_read_json(_marking_file(session_id, env)) or {}).get(connection) or [])}
     known = {"database": entry.get("database"), "properties": entry.get("properties") or {},

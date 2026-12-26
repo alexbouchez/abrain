@@ -1489,7 +1489,7 @@ class TestCompanyBuildReplay(Replay):
         settings = notionread.parse_settings(next(r for r in self.notion.rows.values() if r.get("title") == workspace.SETTINGS_TITLE)["content"])
         self.assertEqual(settings["wikis"]["Delivery & Clients"], {"page_id": wid, "data_source_id": checks.normalize_id(ds), "title": "Delivery & Clients", "title_property": "Page"})
         added = [a for t, a in self.calls if t == "notion-update-data-source" and checks.normalize_id(str(a["data_source_id"])) == checks.normalize_id(ds)]
-        self.assertEqual([a["statements"] for a in added], ["ADD COLUMN \"Written by\" SELECT('Person':default, 'Agent':default, 'Import':default)"])
+        self.assertEqual([[s.split('"')[1] for s in a["statements"].split("; ")] for a in added], [["Status", "Written by", "Created", "Author", "Agent"]])
         self.assertIn("Written by", self.notion.schemas[workspace.dashed(ds)]["schema"])
         order = [t for t, a in self.calls if a in added or (t in ("notion-update-page", "notion-create-pages") and "abrain_settings" in json.dumps(a))]
         self.assertEqual(order, ["notion-update-data-source", "notion-update-page"])  # the settings page names the pack once the property is there

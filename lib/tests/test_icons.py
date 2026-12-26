@@ -48,8 +48,8 @@ class TestThePacksIcons(unittest.TestCase):
                     self.assertEqual(row["icon"], ROWS[row["row"]])
         personal = resolved("personal")
         self.assertEqual([r["row"] for r in personal["starting_rows"]], ["Administrative"])
-        self.assertEqual(PACKS["personal"]["version"], "3.0.12")
-        self.assertEqual(PACKS["company"]["version"], "3.0.11")
+        self.assertEqual(PACKS["personal"]["version"], "3.0.13")
+        self.assertEqual(PACKS["company"]["version"], "3.0.12")
 
     def test_one_emoji_and_never_twice(self):
         pack = resolved("personal")

@@ -2936,12 +2936,12 @@ def _wiki_columns_step(state: dict, store: Store) -> Optional[str]:
             continue  # an earlier run settled them: a module's switch reads no wiki again
         live = store.get("wikischema-" + source)
         if live is None:
-            return ("Next: notion-fetch collection://%s, the data source of the wiki %s, for its properties: this pack adds one to every wiki." % (
+            return ("Next: notion-fetch collection://%s, the data source of the wiki %s, for its properties: this pack adds some to every wiki." % (
                 workspace.dashed(source), name))
-        statements, blocked = workspace.wiki_columns(state["resolved"], name, live)
+        statements, blocked = workspace.wiki_columns(state["resolved"], name, live, state["ids"])
         if blocked:
             return ("The wiki %s cannot take a property of the pack: %s. The build stops here, and the settings page keeps its earlier pack: "
-                    "a person renames that property in the app, then the command is typed again." % (name, "; ".join(blocked)))
+                    "once that is settled, the command is typed again." % (name, "; ".join(blocked)))
         left = [s for s in statements if _statement_key(s) not in (store.get("wikisent-" + source) or [])]
         if left:
             return "Next: notion-update-data-source through %s on the wiki %s (data_source_id collection://%s) with the statements:\n%s" % (

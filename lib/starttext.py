@@ -79,8 +79,8 @@ _KEEP = (
 )
 # Who wrote a page decides how it is read (GBrain's agent_written: https://github.com/garrytan/gbrain/blob/555ccfb/docs/guides/memory-trust.md).
 _WHO = (
-    "Written by (query it on a wiki) or last line: Agent, an AI's claim, checked against its source, no proof of itself; Person, a person's "
-    "word (before abrain 0.3.2, as Agent), their wiki page taking suggestions; none, nobody said: neither is rewritten or contradicted silently.\n"
+    "Written by and Status (on a wiki, query them; not Active: say so) or last line: Agent, an AI's claim, to check at its source; Person, a "
+    "person's word (before abrain 0.3.2, as Agent), whose wiki page takes suggestions; none, nobody said: not rewritten or contradicted silently.\n"
 )
 _SESSION_ORDERS = _LAYOUT + _SCOPED + _WHO + _WHERE + _TOOLS + _KEEP
 

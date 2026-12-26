@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 
 from fixtures import (  # noqa: F401  (fixtures puts lib/ on the path)
-    AGENT_DISABLED, AGENT_OK, AGENT_PRIVATE_ONLY, AGENT_UNKNOWN, BEFORE_THE_MARK, COLLEAGUE, COMPANY, COMPANY_GROUP,
+    AGENT_DISABLED, AGENT_OK, AGENT_PRIVATE_ONLY, AGENT_UNKNOWN, BEFORE_THE_FIELDS, BEFORE_THE_MARK, COLLEAGUE, COMPANY, COMPANY_GROUP,
     COMPANY_PROJECT_ROW, COMPANY_SETTINGS, COMPANY_WIKI_DS, DECISION, DOSSIER, DOSSIER_2, EMPLOYEE, MEMORY, ORG,
     OWNER, PACKS, PERSON, SOURCE, PERSONAL, PERSONAL_DOSSIER_ROW, PERSONAL_SETTINGS, PROJECT, PROJECT_2, PROJECT_GROUP,
     REGISTRY_ROW, ROW, TASK, UNBOUND, as_sent, bindings, call, checks, company_binding, company_record, create, decision,
@@ -23,6 +23,14 @@ ALLOW, ASK, DENY = checks.ALLOW, checks.ASK, checks.DENY
 IMPORT = {"run": "import"}
 # What a session keeps of a page it knows to be in no wiki, such as one listed by an entity's row (``session.place_page``).
 IN_NO_WIKI = [checks.normalize_id(COMPANY_WIKI_DS)]
+WRITER = [checks.person_value(OWNER)]
+
+
+def older_bindings():
+    """A company workspace not rebuilt since a page under an entity's row was refused: its text still says who wrote it."""
+    return bindings(company=company_binding(pack_version=BEFORE_THE_FIELDS["company"]))
+
+
 # The name the company pack gives the old Memory database now; the
 # bindings still key it "Memory", and the pack keeps that name under ``formerly``.
 MEMORY_NAME = next(d["name"] for d in PACKS["company"]["databases"] if "Memory" in (d.get("formerly") or []) or d["name"] == "Memory")
@@ -93,7 +101,7 @@ class TestWrongConnection(Base):
             self.assertAllowed(call(COMPANY, "notion-create-pages", {"parent": parent, "pages": [{"properties": memory()}]}, context=IMPORT))
 
     def test_wiki_data_source_is_bound(self):
-        page = {"properties": {"title": "Voice", "Written by": "Agent"}, "content": "Our voice.\n## Sources\n- https://example.org/brand-workshop"}
+        page = {"properties": {"title": "Voice", "Written by": "Agent", "Status": "Draft", "Author": WRITER}, "content": "Our voice.\n## Sources\n- https://example.org/brand-workshop"}
         self.assertAllowed(call(COMPANY, "notion-create-pages", {"parent": {"data_source_id": COMPANY_WIKI_DS}, "pages": [page]}))
 
 
@@ -699,7 +707,7 @@ class TestPagesOfThePack(Base):
         return checks.check_page_write(COMPANY, "wiki", dict({"title": "Voice"}, **(values or {})), content, bindings(company=binding or company_binding()), PACKS, **kw)
 
     def test_wiki_page(self):
-        page, by = "Our voice is plain.\n## Sources\n%s" % self.MENTION, {"Written by": "Agent"}
+        page, by = "Our voice is plain.\n## Sources\n%s" % self.MENTION, {"Written by": "Agent", "Status": "To validate", "Author": WRITER}
         self.assertAllowed(self.write(page, values=by))
         self.assertDenied(self.write(page + "\nWritten by: Agent", values=by), "written-by")
         self.assertDenied(self.write("Our voice is plain.", values=by), "wiki-sources")
@@ -986,7 +994,7 @@ class TestWhoWroteIt(Base):
         self.assertAllowed(self.under("The pages beneath.\n## Sources\nNone: this page lists the pages beneath it.\n" + self.LINE))
 
     def edit(self, **tool_input):
-        return call(COMPANY, "notion-update-page", dict(tool_input, page_id=ROW), {"pages": {ROW: self.WIKI}})
+        return call(COMPANY, "notion-update-page", dict(tool_input, page_id=ROW), {"pages": {ROW: self.WIKI}}, all_bindings=older_bindings())
 
     def test_an_edit_neither_drops_nor_adds_the_line(self):
         text = "Invoices go out on the first working day.\n## Sources\n- https://example.org/contract.pdf"
@@ -1166,7 +1174,8 @@ class TestValuesReadBack(Base):
         self.assertDenied(call(COMPANY, "notion-create-pages", page, {"parent_seen": False}), "unseen-parent")
         self.assertEqual(call(COMPANY, "notion-create-pages", page, {"parent_seen": True}).outcome, checks.ALLOW)  # read, and no part of a wiki
         row = {"parent_seen": True, "parent_page": {"database": "Projects", "properties": {}}}
-        self.assertDenied(call(COMPANY, "notion-create-pages", page, row), "wiki-sources")  # read, and an entity's row
+        self.assertDenied(call(COMPANY, "notion-create-pages", page, row), "plain-page")  # read, and an entity's row
+        self.assertDenied(call(COMPANY, "notion-create-pages", page, row, all_bindings=older_bindings()), "wiki-sources")
         for command in checks.CONTENT_COMMANDS:
             edit = {"page_id": ROW, "command": command, "new_str": "x", "content": "x", "content_updates": [{"old_str": "a", "new_str": "b"}]}
             self.assertDenied(call(COMPANY, "notion-update-page", edit, {"page_seen": False}), "unseen-page")
@@ -1254,8 +1263,9 @@ class TestWikiSources(Base):
     LEAF = "## How we invoice\nInvoices go out on the first working day.\n## Sources\n- <mention-page url=\"https://app.notion.com/p/abc\"/>\nWritten by: Agent"
 
     def under(self, parent, content, context=None):
+        """In a workspace whose pack takes a page under an entity's row (``BEFORE_THE_FIELDS``)."""
         tool_input = {"parent": {"type": "page_id", "page_id": parent}, "pages": [{"properties": {"title": "Invoicing"}, "content": content}]}
-        return call(COMPANY, "notion-create-pages", tool_input, context or {})
+        return call(COMPANY, "notion-create-pages", tool_input, context or {}, all_bindings=older_bindings())
 
     def test_under_the_wiki_root(self):
         all_bindings = bindings()
@@ -1277,7 +1287,8 @@ class TestWikiSources(Base):
         source = all_bindings[COMPANY]["pages"]["wiki"]["data_source_id"]
         tool = lambda content: checks.check_tool_call(  # noqa: E731
             "mcp__%s__notion-create-pages" % COMPANY,
-            {"parent": {"type": "data_source_id", "data_source_id": source}, "pages": [{"properties": {"title": "Invoicing", "Written by": "Agent"}, "content": content}]},
+            {"parent": {"type": "data_source_id", "data_source_id": source}, "pages": [
+                {"properties": {"title": "Invoicing", "Written by": "Agent", "Status": "Draft", "Author": WRITER}, "content": content}]},
             all_bindings, PACKS, {})
         self.assertDenied(tool("Invoices go out on the first working day."), "wiki-sources")
         self.assertAllowed(tool(self.IN_A_WIKI))
@@ -1295,7 +1306,7 @@ class TestWikiSources(Base):
             return checks.check_tool_call(
                 "mcp__%s__notion-create-pages" % connection,
                 {"parent": {"type": "data_source_id", "data_source_id": where or delivery},
-                 "pages": [{"properties": {"title": "How the shop works", "Written by": "Agent"}, "content": content}]}, all_bindings, PACKS, {})
+                 "pages": [{"properties": {"title": "How the shop works", "Written by": "Agent", "Status": "Draft", "Author": WRITER}, "content": content}]}, all_bindings, PACKS, {})
         self.assertAllowed(tool(self.IN_A_WIKI))
         self.assertDenied(tool("Orders are paid at the counter."), "wiki-sources")
         self.assertDenied(tool(self.LEAF, connection=PERSONAL), "wrong-connection")
@@ -1320,7 +1331,7 @@ class TestWikiSources(Base):
         self.assertAllowed(self.under(TASK, "A page under a task is no wiki page.", {"parent_page": {"database": "Tasks", "properties": {}}}))
 
     def edit(self, known, **tool_input):
-        return call(COMPANY, "notion-update-page", dict(tool_input, page_id=ROW), {"pages": {ROW: known}})
+        return call(COMPANY, "notion-update-page", dict(tool_input, page_id=ROW), {"pages": {ROW: known}}, all_bindings=older_bindings())
 
     def test_an_edit_of_a_known_wiki_page_keeps_its_sources(self):
         wiki = {"pack_row": False, "outside": IN_NO_WIKI, "wiki": True, "properties": {}}
@@ -1635,7 +1646,7 @@ class TestHistoryPages(Base):
             for title in ("Historique — Website redesign (2)", "historique - Website redesign (2)"):
                 with self.subTest((name, title)):
                     self.assertFalse(checks.is_history_title(title, pack))
-        french = self.create("Historique — Website redesign (2)", self.LINE, self.SUBJECT)
+        french = self.create("Historique — Website redesign (2)", self.LINE, self.SUBJECT, all_bindings=older_bindings())
         self.assertNotIn("history-page", french.checks)
         self.assertNotIn("history-title", french.checks)
         self.assertDenied(french, "wiki-sources")  # a knowledge page under the entity ends with its Sources
@@ -1662,10 +1673,10 @@ class TestHistoryPages(Base):
                     self.assertFalse(checks.is_history_title(title, pack))
         for title in ("History — early days", "History - early days"):
             with self.subTest(title):
-                knowledge = self.create(title, self.LEAF, self.SUBJECT)                    # a knowledge page under the entity
+                knowledge = self.create(title, self.LEAF, self.SUBJECT, all_bindings=older_bindings())  # a knowledge page under the entity
                 self.assertAllowed(knowledge)
                 wiki = {"pack_row": False, "outside": IN_NO_WIKI, "wiki": True, "properties": {}}
-                self.assertAllowed(self.create(title, self.LEAF, wiki))                     # under a knowledge or wiki page
+                self.assertAllowed(self.create(title, self.LEAF, wiki, all_bindings=older_bindings()))  # under a knowledge or wiki page
                 self.assertAllowed(self.edit(wiki, command="update_properties", properties={"title": title}))  # a rename
                 self.assertNotIn("history-page", self.create(title, self.LINE, self.SUBJECT).checks)
         for title in ("History — Website redesign (2)", "History—Website redesign (2)"):
@@ -1702,7 +1713,7 @@ class TestHistoryPages(Base):
                 self.assertNotIn("[the entity's name]", verdict.reason)
         for title in ("History — Website redesign", "History - Website redesign (2)", "History — (2)"):
             with self.subTest(title):
-                verdict = self.create(title, self.LINE, self.SUBJECT)
+                verdict = self.create(title, self.LINE, self.SUBJECT, all_bindings=older_bindings())
                 self.assertNotIn("history-page", verdict.checks)
                 self.assertDenied(verdict, "wiki-sources")
 
@@ -1723,7 +1734,7 @@ class TestHistoryPages(Base):
         renamed = self.edit(wiki, command="update_properties", properties={"title": self.TITLE})
         self.assertDenied(renamed, "history-title")
         self.assertAllowed(self.edit(wiki, command="update_properties", properties={"title": "Billing"}))
-        self.assertAllowed(self.create("Billing", self.LEAF, self.SUBJECT))  # a knowledge page under the entity, as before
+        self.assertAllowed(self.create("Billing", self.LEAF, self.SUBJECT, all_bindings=older_bindings()))  # a knowledge page under the entity, in a workspace not rebuilt yet
 
     def test_nothing_goes_under_a_history_page(self):
         verdict = self.create("Notes", self.LEAF, self.history())
@@ -1832,7 +1843,7 @@ class TestAPageSeenOnlyAsAStub(Base):
             with self.subTest(title):
                 tool_input = {"parent": {"type": "page_id", "page_id": ROW}, "pages": [{"properties": {"title": title}, "content": content}]}
                 known = {"parent_page": self.SUBJECT, "parent_seen": True}
-                self.assertAllowed(call(COMPANY, "notion-create-pages", tool_input, dict(known, stubs={checks.normalize_id(ROW): self.STUB})))
+                self.assertAllowed(call(COMPANY, "notion-create-pages", tool_input, dict(known, stubs={checks.normalize_id(ROW): self.STUB}), all_bindings=older_bindings()))
                 short = dict(known, stubs={checks.normalize_id(ROW): {"wording": "shortened", "size": "12,000 characters"}})
                 self.assertDenied(call(COMPANY, "notion-create-pages", tool_input, short), "stub-page")
 

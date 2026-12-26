@@ -108,7 +108,7 @@ An AI should not read a page it wrote itself the way it reads yours. So a page c
 | `Agent` | Claude made it, also when it reports your words. The row's source, `Author`, `Decided by` or `Holder` says whose they are | A claim to check against its source, never proof of itself |
 | `Person` | A person marked it as theirs. Only a person sets it, in Notion | Your word. On a page of your own, Claude [proposes its changes](#what-is-yours-what-is-claudes) |
 | `Import` | The script that brought an earlier system in | History |
-| empty | Nobody said. Since abrain 0.3.2 Claude always marks its pages, so a newer page is a person's. An older one is unknown | Not rewritten or contradicted silently. It still [takes direct edits](#what-is-yours-what-is-claudes) |
+| empty | Nobody said. Since abrain 0.3.2 Claude marks every row and wiki page it makes, so a newer one is a person's. An older one is unknown, and so is a page outside the wikis and databases | Not rewritten or contradicted silently. It still [takes direct edits](#what-is-yours-what-is-claudes) |
 
 **One exception.** Before abrain 0.3.2, Claude itself wrote `Person` on some rows. On a row older than your update, Claude reads `Person` as `Agent`, until a person corrects or confirms it. This never concerns an entity page, Brand Kit or the Confidential register: nothing could write the mark there before. Claude can see when a row was created, but nothing in the workspace records the day you updated. So it takes a row created before 24 December 2026, the day of 0.3.2, as older, and asks you about a later one when it matters. Confirming an older row leaves nothing on it, so tell Claude when it matters.
 
@@ -116,7 +116,9 @@ An AI should not read a page it wrote itself the way it reads yours. So a page c
 
 **On a wiki page**, Notion's tools do not take the property when a page is made under another page, nor show it when they read one page. So Claude sets it just after making the page, and looks it up in the wiki's list of pages before its first edit of a page it did not make.
 
-**In a page's text**, the last line `Written by: Agent` remains only where a page has no such property: under a project's or a client's page, or outside the wikis and databases. Until abrain 0.5.0 it stood on every wiki page. [How the old lines leave](install.md#take-the-old-lines-out-of-the-wiki-pages).
+**A wiki page also says for whom and when.** `Author` is the person Claude wrote it for, `Agent` the registered agent that wrote it, if there is one, and `Created` its date, which Notion fills by itself. The rows of the databases already had them. [What each wiki needs](#wikis).
+
+**Nothing is written about it in the text any more.** Until abrain 0.6.0, a page under a project's or a client's page, or outside the wikis and databases, ended with the line `Written by: Agent`. Now a page about a project or a client goes [in a wiki](#wikis), where it has the properties. A page that is in no wiki and no database says nothing. The old lines still count, and Claude leaves them where they are. [How they leave the wiki pages](install.md#take-the-old-lines-out-of-the-wiki-pages).
 
 The mark says who made the page, not who wrote each sentence since. Notion's version history tells.
 
@@ -153,7 +155,7 @@ Until you accept, other sessions read the old text, and do not see that a change
 
 **Suggested edits need Notion's Business or Enterprise plan.** On another plan, Claude leaves its correction as a comment on the page, and gives it in its answer.
 
-**A page with no mark** takes direct edits, one passage at a time: the guard refuses to replace a wiki page whole. Most pages without a mark are older than the mark, and many were written by Claude or an import. A suggestion on each would leave you a queue to clear, and the wiki out of date meanwhile. Claude is told to propose there too when it can tell that the page is yours, and to say what it changed. The guard cannot tell, so mark the pages you want protected.
+**A page with no mark** takes direct edits, one passage at a time: the guard refuses to replace it whole, unless the same session made it. Most pages without a mark are older than the mark, and many were written by Claude or an import. A suggestion on each would leave you a queue to clear, and the wiki out of date meanwhile. Claude is told to propose there too when it can tell that the page is yours, and to say what it changed. The guard cannot tell, so mark the pages you want protected.
 
 ## Wikis
 
@@ -168,19 +170,43 @@ An entity page says where things stand. A wiki says how things are done, and has
 
 For a company, the build makes the main wiki's page. You make the other wikis in the Notion app and record them with [`--wiki`](install.md#what-the-build-leaves-to-you). The name must be the one in the table. For a personal workspace, you make and record both.
 
-**Properties to add to a wiki:**
+**The properties of a wiki:**
 
 | Property | Type | Where |
 |---|---|---|
-| `Status` | Select: Active, Draft, Archived | every wiki |
+| `Status` | Select: Draft, To validate, Active, Archived | every wiki, added by the build |
+| [`Written by`, `Author`, `Agent`, `Created`](#who-wrote-a-page) | Select, person, relation to the Agents registry, date | every wiki, added by the build |
 | `Confidence` | Select: Confirmed, Reported, To verify | all but the Brain manual |
 | `Organization`, `Project`, `Concept` | Relations to those databases | Delivery & Clients |
 | `Decisions` | Relation to Decisions | Delivery & Clients |
 | `Dossier` | Relation to Dossiers | the personal main wiki |
 
-The build adds one more by itself, [`Written by`](#who-wrote-a-page), to every wiki it knows.
+You add those the table does not give to the build. If a wiki already has a `Status`, its values and the pages that hold them stay as they are, and the missing values are added.
+
+**A page about a project or a client is written in a wiki, a draft too.** A plain page under the project's own page has no properties, so nothing could say who wrote it or whether it is finished. The guard refuses to make one there, and tells Claude which wiki takes it. The pages already there stay, and Claude still edits them. You can move them into a wiki in the Notion app.
+
+### Is a page finished?
+
+`Status` says it:
+
+| `Status` | Meaning |
+|---|---|
+| `Draft` | Being written. Something may be missing |
+| `To validate` | Complete for whoever wrote it. Waiting for a person's yes |
+| `Active` | A person agreed. It is in force |
+| `Archived` | Out of date, kept for its history |
+
+A page Claude makes enters as `Draft` or `To validate`, never `Active`. At the end of its turn, Claude is told to ask you once about all the pages that wait, with their links. On your yes they become `Active`. Otherwise they stay `To validate`, and you can set `Active` yourself in Notion.
+
+A later correction leaves the page `Active`, if it comes from a certain source. When an answer rests on a page that is not `Active`, Claude is told to say so.
+
+`Confidence` answers another question: how sure the content is. A draft can hold confirmed facts, and an active page a fact that was only reported.
+
+Pages that were `Active` before abrain 0.6.0 stay `Active`, though nobody may have been asked about them.
 
 A client's page tree is found through its `Organization` or `Project` relation, so set it on the first page of the tree.
+
+### What every page holds
 
 Every wiki page ends with a `Sources` section, and the guard refuses a page without it. A page Claude makes says [who wrote it](#who-wrote-a-page) in its properties. Claude is told to set a page that is out of date to `Archived`, and not to delete it. That is an instruction: the guard lets Claude move to the Trash a wiki page it has read, unless the page is marked `Written by: Person`. You can restore it from there.
 

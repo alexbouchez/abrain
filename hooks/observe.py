@@ -23,8 +23,8 @@
   the section's size is used (``session.compiled_truth_room``;
   https://code.claude.com/docs/en/hooks#add-context-for-claude).
 
-- After a page is made in a wiki that says who wrote its pages in a property, one line gives the update that sets it: a page made
-  under a page takes no property at its create (``session.unmarked_note``).
+- After a page is made in a wiki, one line gives the update that sets what it does not say yet (its Status, Written by, its Author and
+  Agent): a page made under a page takes no property at its create (``session.unmarked_note``).
 
 - After a query of Agent Memory, one line says that each row's page holds its lesson, which a query does not return
   (``session.text_in_page``).
@@ -168,7 +168,7 @@ def main() -> int:
     if tool == "notion-fetch" and page and not note and checks.WRITE_MARKER in session.markers(session_id):
         note = session.author_note(session_id, connection, bindings[connection], packs, page)
     if tool == "notion-create-pages" and kept:
-        note = session.unmarked_note(session.unmarked_pages(session_id, connection, only=kept))
+        note = session.unmarked_note(*session.unmarked_of(session_id, connection, bindings[connection], packs, agent.get("agent_id"), only=kept))
     if tool == "notion-query-data-sources":
         note = session.text_in_page(session_id, connection, kept, tool_input)
     if note:

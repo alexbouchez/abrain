@@ -13,7 +13,7 @@
 
 api_version: abrain-pack-v1
 name: personal
-version: 3.0.12
+version: 3.0.13
 description: What a person's own workspace holds - hubs (dossiers and sub-dossiers, the people and organizations of their life and work) each read in thirty seconds from its properties and a compiled truth under 2 KB, with its knowledge in the main wiki and its decisions, facts and timeline as views; the back office of evidence in a container page; Agent Memory and a Brain manual; tasks; one member, no levels.
 
 modules:
@@ -67,9 +67,12 @@ zones:
 teamspaces: []
 
 wiki_properties:
-  - {name: Status, type: select, values: ["Active", "Draft", "Archived"], colors: {Active: blue, Draft: yellow, Archived: gray}, note: "on every wiki"}
+  - {name: Status, type: select, values: ["Draft", "To validate", "Active", "Archived"], since: "3.0.13", colors: {Draft: purple, "To validate": yellow, Active: blue, Archived: gray}, note: "on every wiki, how finished the page is: Draft, being written; To validate, complete for its writer and waiting for a person's yes; Active, a person agreed; Archived. A session's page enters as Draft or To validate"}
   - {name: AI summary, type: rich_text, ai_autofill: summary, note: "one sentence; its autofill is switched on in the app"}
-  - {name: Written by, type: select, values: ["Person", "Agent", "Import"], since: "3.0.12", filled_by: [agent, person, import], note: "on every wiki, added by the build: Agent on every page a session creates; Person when a person marks the page theirs, no session writes it; empty: nobody said. It replaces the last line of the text (« Written by: Agent »), kept only where no property exists"}
+  - {name: Written by, type: select, values: ["Person", "Agent", "Import"], since: "3.0.12", filled_by: [agent, person, import], note: "on every wiki, added by the build: Agent on every page a session creates; Person when a person marks the page theirs, no session writes it; empty: nobody said. It replaces the last line of the text (« Written by: Agent »), still read on older pages"}
+  - {name: Created, type: created_time, since: "3.0.13", note: "on every wiki, added by the build: when the page was made, filled by Notion"}
+  - {name: Author, type: people, since: "3.0.13", note: "on every wiki, added by the build: the person the page was written for, as on the record rows; Written by says whether a person or an agent wrote it"}
+  - {name: Agent, type: relation, to: Agents registry, meaning: written_by_agent, since: "3.0.13", note: "on every wiki, added by the build: the repository's row in the registry, empty when it has none; one-way"}
 
 wikis:
   - name: Brain manual
@@ -87,7 +90,7 @@ wikis:
   - name: Main wiki
     fate: kept
     icon: "📚"
-    gbrain: {types: "concept, analysis and note (https://github.com/garrytan/gbrain/blob/555ccfb/src/core/schema-pack/base/gbrain-base-v2.yaml?plain=1#L206-L219)", status: "Status (Active, Draft, Archived): GBrain's draft and archived", tier: "Confidence (Confirmed, Reported, To verify) beside Notion's verification: https://github.com/garrytan/gbrain/blob/555ccfb/docs/guides/memory-trust.md?plain=1#L14-L21", readable_by: "the page's own access, native", related: "a root's Dossier (about), GBrain's related_to: https://github.com/garrytan/gbrain/blob/555ccfb/src/core/link-extraction.ts?plain=1#L1664"}
+    gbrain: {types: "concept, analysis and note (https://github.com/garrytan/gbrain/blob/555ccfb/src/core/schema-pack/base/gbrain-base-v2.yaml?plain=1#L206-L219)", status: "Status (Draft, To validate, Active, Archived): GBrain's draft and archived", tier: "Confidence (Confirmed, Reported, To verify) beside Notion's verification: https://github.com/garrytan/gbrain/blob/555ccfb/docs/guides/memory-trust.md?plain=1#L14-L21", readable_by: "the page's own access, native", related: "a root's Dossier (about), GBrain's related_to: https://github.com/garrytan/gbrain/blob/555ccfb/src/core/link-extraction.ts?plain=1#L1664"}
     teamspace: "the workspace's own"
     verification: {days: 180}
     note: "the person's wiki: the knowledge of each dossier under one root, and a « Delivery & Clients » root for client work; a private root is restricted before it is moved in"

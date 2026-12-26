@@ -15,11 +15,13 @@ The start-up text gives each wiki's data source and the Brain manual's bootstrap
 
 ## Certain only
 
-A wiki page holds what a person said, a signed or sent document shows, or a meeting decided. A guess, an inference, a raw note or an impression stays out; a fact still to confirm waits until it is confirmed, or enters as To verify (below).
+A wiki page holds what a person said, a signed or sent document shows, or a meeting decided. A guess, an inference, a raw note or an impression stays out; a fact still to confirm waits until it is confirmed, or enters as To verify (below). A draft may be incomplete, never unsure: it holds what is certain so far and says what is missing.
 
 ## The place
 
 One question: of which entities is this true? Of one project: that project's root (Delivery & Clients in a company workspace, the dossier's root in the main wiki in a personal one). Of a client as a whole: the client's root. Of every client, or of how the company works: Business playbooks or the main wiki. A Sensitive matter, or one fewer people may read than the wiki's readers: Direction, HR & Legal. An information is written once, at the lowest place where it is true for everything beneath.
+
+It is a wiki page from its first draft, never a page under the entity's own page: there no property can say who wrote it, for whom or how finished it is. The guard refuses that page and names the wiki.
 
 A page in a shared wiki is read by everyone who reads that wiki, whatever the Access of the entity it documents, and the guard cannot see a page's sharing: this is the writer's check, never a refusal. A private or Sensitive matter goes to Direction, HR & Legal, never to a shared wiki; a page that must be narrower than its wiki is restricted by a person in the app first (the connector cannot restrict a page).
 
@@ -28,16 +30,23 @@ A page in a shared wiki is read by everyone who reads that wiki, whatever the Ac
 One topic has one page.
 
 1. A client's or a project's page: its root is the row of the wiki's data source (its id is in the start-up text) whose Organization or Project relation (Dossier in a personal workspace) holds the entity page, found by a rows query of the wiki's data source filtered on that relation, `relation_contains` with the entity page's address as its fetch gave it (the relation's name as a fetch of the data source gives it); then fetch the root, which lists the pages below it. The relation is one-way, so the entity page's fetch does not list its wiki pages, and its « Wiki pages » view shows them in the app only. Any other topic: `notion-search` with `page_url` set to the wiki's page. A search that returns nothing is no proof that a page is missing: the rows query decides. The page that covers the topic is fetched.
-2. No page covers it: create one. A root, a row of the wiki itself, is created by the wiki's data source (its id is in the start-up text), then given its title and its properties, Written by `Agent` going in the create already: a wiki's property names, its title's among them, follow the workspace's language, so they are read by type from a fetch of the data source. A page below a root is created under the page it details (`page_id`), a page of that wiki this session has fetched; it comes with every wiki property empty, so its Status, its Confidence and Written by `Agent` are set by one `update_properties` right after.
+2. No page covers it: create one. A root, a row of the wiki itself, is created by the wiki's data source (its id is in the start-up text), then given its title and its properties, its Status, Author, Written by and Agent going in the create already: a wiki's property names, its title's among them, follow the workspace's language, so they are read by type from a fetch of the data source. A page below a root is created under the page it details (`page_id`), a page of that wiki this session has fetched; it comes with every wiki property empty, so they are all set, its Confidence among them, by one `update_properties` right after.
 
 ## The properties
 
 Properties do not inherit inside a wiki: each page carries its own.
 
-- **Status: Active, Draft or Archived.** A new page is Active; a retired page is Archived (`ingest`, « Retiring a page »).
-- **Confidence: Confirmed, Reported or To verify**: how firmly the page is held, beside Notion's verification. Confirmed only for a signed document or the person's own words; Reported for what someone reported (a meeting's account, a mail); To verify for what is still to check.
+- **Status: Draft, To validate, Active or Archived**: how finished the page is. `Draft`, being written; `To validate`, complete for its writer, waiting for a person's yes; `Active`, a person agreed and it is in force; `Archived`, retired (`ingest`, « Retiring a page »). A page a session makes enters as Draft or To validate, never Active. A correction to an Active page, from a certain source, leaves its Status out of the write: it stays Active.
+- **Confidence: Confirmed, Reported or To verify**: how sure what the page says is, where Status says how finished the page is (a draft can hold confirmed facts, an Active page a reported one). Confirmed only for a signed document or the person's own words; Reported for what someone reported (a meeting's account, a mail); To verify for what is still to check.
 - **Relations: only a root carries Organization, Project or Concept** (Delivery & Clients; Dossier in the personal main wiki), the entities it documents, so that their « Wiki pages » view finds it; the pages below a root carry no relation of their own. Delivery & Clients' Decisions links the decisions a page rests on.
+- **Author**: the person the page is written for, most often the person writing. **Written by**: `Agent`. **Agent**: this repository's row in the Agents registry, left out when it has none. Created is filled by Notion.
 - AI summary is Notion's autofill: a session does not write it.
+
+## A page that waits for a yes
+
+- **Asked once, together**, at the end of the turn: every page it made or finished that is To validate, in one `AskUserQuestion` question, in the person's language: does each become Active? The word `Active`, then a line for each with its title word for word and its link. The options: `Yes, accept them` (or `Oui, les accepter`), and one that leaves them waiting. A Draft is not asked about: the last message gives its link and what it lacks.
+- **On that yes**, one `update_properties` a page: Status `Active`, alone. The guard finds the title and the link in the question, so it does not ask again.
+- **On any other answer, or none, or with nobody there** (a scheduled run, `claude -p`, a subagent, an app without that tool, such as Codex), they stay To validate, and the last message says so with each link: the person can set Active in Notion.
 
 ## Write for a person who was not there
 
@@ -53,12 +62,11 @@ The last section, titled `Sources`, lists each row the page rests on (Meetings, 
 
 ## Who wrote it
 
-A wiki page says it in its property Written by, never in its text.
+A wiki page says it in its property Written by, never in its text; a page in no wiki and no database says nothing.
 
-- **A page this session makes**: `Agent`, with its Status and Confidence, in the `update_properties` right after the create, or in the create when the parent is the wiki's data source.
-- **A page it did not make**, before the first edit: its fetch does not show the property, a query of the wiki does. `notion-query-data-sources`, `"mode": "rows"` (SQL is refused on a wiki), `data_source_url` the wiki's, `filter_properties` `["Written by"]`, filtered on the title; a note after the fetch, or the guard's refusal, gives the whole call. A row without the column is empty. `Person`: `person-pages.md`.
+- **A page it did not make**, before the first edit: its fetch does not show the property, a query of the wiki does. `notion-query-data-sources`, `"mode": "rows"` (SQL is refused on a wiki), `data_source_url` the wiki's, `filter_properties` `["Written by", "Status"]`, filtered on the title; a note after the fetch, or the guard's refusal, gives the whole call. A row without the column is empty. `Person`: `person-pages.md`.
 - **An old last line `Written by: Agent`** leaves the text when the person asks for it, page by page: the property set to `Agent` first (`update_properties`), then the line removed (`update_content`). A line `Written by: Person` stays: the last message says that the person can set the property and delete the line.
-- **A workspace whose binding names a pack before 3.0.11 (company) or 3.0.12 (personal)** has no such property on its wikis: there a page ends with the line `Written by: Agent`, under its `Sources`, and an edit leaves that line as it is.
+- **A workspace whose binding names a pack before 3.0.12 (company) or 3.0.13 (personal)** has no Author, Agent or `To validate` on its wikis yet: a new page there is Active, or Draft while it is written, with Written by `Agent`. Before 3.0.11 (company) or 3.0.12 (personal), no Written by either: a page ends with the line `Written by: Agent`, under its `Sources`, and an edit leaves that line as it is.
 
 ## Agents and tools
 
@@ -74,4 +82,4 @@ As `ingest`'s « Retiring a page », a page marked `Written by: Person` only whe
 
 ## Older pages
 
-An entity page made before v3 may hold its old knowledge pages nested under it until they move into a wiki: such a page is edited where it is, held to its `Sources` section the same way, and the leftover « ② Knowledge » and « ④ History » headings of an older entity page stay as they are: nothing is written under them.
+An entity page may hold older knowledge pages nested under it until a person moves them into a wiki: such a page is edited where it is, keeps its last line `Written by: Agent` and its `Sources` section, and takes no new page beneath it; the leftover « ② Knowledge » and « ④ History » headings of an older entity page stay as they are: nothing is written under them.

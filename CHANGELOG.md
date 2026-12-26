@@ -2,6 +2,25 @@
 
 A version of the plugin carries two packs, which have versions of their own. `/abrain:doctor` says whether a workspace was built with an older pack.
 
+## 0.6.0 (2026-12-26)
+
+Every page Claude writes about your work says who wrote it, for whom, when, and whether it is finished, in its properties. Packs: company 3.0.12, personal 3.0.13.
+
+- **You can see whether a wiki page is finished.** `Status` now has four values: `Draft`, `To validate`, `Active`, `Archived`. A page Claude makes enters as `Draft` or `To validate`, never `Active`. [What each one means](docs/workspace.md#is-a-page-finished).
+- **You say yes once.** At the end of its turn, Claude is told to ask you about all the pages that wait, in one question, with their links. On a yes they become `Active`. With nobody there to answer, and in Codex, they stay `To validate`: set `Active` yourself in Notion.
+- **An answer says when its page is not agreed.** Claude is told to say so when what it reports comes from a page that is not `Active`.
+- **Three new properties on every wiki**: `Author` (the person the page was written for), `Agent` (the registered agent that wrote it) and `Created` (its date, filled by Notion).
+- **A page about a project or a client goes in a wiki, a draft too.** Claude no longer makes a plain page under the project's own page, where nothing can hold a property. The guard refuses it and names the wiki. The pages already there stay, and Claude still edits them.
+- **The line « Written by: Agent » is gone from every new page.** Old lines still count and stay where they are. A page in no wiki and no database says nothing, so Claude does not replace such a page whole unless the same session made it.
+
+If your workspace already exists:
+
+1. Update abrain on every Mac.
+2. The admin types `/abrain:build-workspace` with the usual arguments, and a `--wiki` for each wiki not recorded yet. It adds the properties and the missing values of `Status`. The values you have, and the pages that hold them, stay as they are: a page that is `Active` stays `Active`. It edits none of your views, but Notion may show the new columns in a wiki's tables: hide them where you do not want them.
+3. Everyone types `/abrain:connect`, on every Mac. Until then, a session on that Mac works as in 0.5.2.
+
+If a wiki already has one of these properties under another type, for example a `Status` of Notion's own « Status » type, the build stops and names it. Rename yours in the app, then type the command again.
+
 ## 0.5.2 (2026-12-26)
 
 - **Claude can edit a very long page.** Past 50,000 characters, Claude Code saves a page to a file instead of showing it, and abrain then forbade any change to its text. Claude now reads the rest in that file and changes the passages like on any other page. Only one thing is still refused: replacing the whole text of such a page at once, which would erase what was not read.

@@ -193,15 +193,25 @@ def _resolve_wikis(pack: dict) -> List[dict]:
     return out
 
 
-def wiki_columns(resolved: dict, name: str, live: dict) -> Tuple[List[str], List[str]]:
-    """(the statements that add to a wiki the properties a pack added since it was made, their ``since``; what a person has to
-    settle first: a property of that name and another type) for the wiki ``name``, whose live schema is ``live``. The wiki's other
-    properties are added by hand, as before."""
+def wiki_columns(resolved: dict, name: str, live: dict, ids: Dict[str, dict]) -> Tuple[List[str], List[str]]:
+    """(the statements that add to a wiki the properties and the options a pack added since it was made, their ``since``; what a
+    person has to settle first: a property of that name and another type, or one no statement can add) for the wiki ``name``, whose
+    live schema is ``live``. The wiki's other properties are added by hand, as before."""
     wiki = next((w for w in resolved.get("wikis") or [] if w["name"] == name), None) or {}
     props = {p: dict(s, active=True, active_values=list(s.get("values") or [])) for p, s in (wiki.get("properties") or {}).items() if s.get("since")}
-    found = [f for f in diff_database({"name": name, "title": None, "properties": props}, live, {}) if f["property"] in props]
-    return [f["statement"] for f in found if f.get("statement")], [f["detail"] for f in found if f["kind"] == "type"]
+    found = [f for f in diff_database({"name": name, "title": None, "properties": props}, live, ids) if f["property"] in props]
+    blocked = ["%s: a person renames that property in the app" % f["detail"] for f in found if f["kind"] == "type"]
+    blocked += ["%s, and the data source it points at is not recorded" % f["detail"] for f in found if f["kind"] == "missing" and not f.get("statement")]
+    blocked += ["%s points at another data source than this workspace's %s: a person renames that property in the app" % (f["property"], props[f["property"]]["to"])
+                for f in found if f["kind"] == "relation-target"]
+    unread = [p for p, s in props.items() if s["type"] == "select" and s["active_values"]
+              and (live.get("properties") or {}).get(p, {}).get("type") == "select" and live["properties"][p].get("options") is None]
+    blocked += ["the options of %s were not read, and a statement would remove the ones it does not name" % p for p in unread]
+    return [f["statement"] for f in found if f.get("statement")], blocked
 
+
+# The colours Notion's DDL takes for an option (the notion-update-data-source tool description).
+_OPTION_COLORS = ("default", "gray", "brown", "orange", "yellow", "green", "blue", "purple", "pink", "red")
 
 SECTION_KEYS = ("current", "knowledge", "around", "history")
 
@@ -1155,8 +1165,11 @@ def diff_database(db: dict, live: dict, ids: Dict[str, dict], pages: Optional[Di
                 statement = None
                 if spec["type"] != "status":
                     keep = expected + [v for v in live_options if v not in expected]
+                    # The list replaces the live one: every live option stays in it, with the colour it has.
+                    colors = dict(spec.get("colors") or {}, **{v: "default" for v in live_options})
+                    colors.update({v: c for v, c in (have.get("colors") or {}).items() if c in _OPTION_COLORS})
                     statement = "ALTER COLUMN %s SET %s(%s)" % (_q(name), "SELECT" if spec["type"] == "select" else "MULTI_SELECT",
-                                                                 ", ".join("%s:default" % _o(v) for v in keep))
+                                                                 ", ".join("%s:%s" % (_o(v), colors.get(v, "default")) for v in keep))
                 found.append({"kind": "options-missing", "property": name, "statement": statement,
                               "detail": "%s lacks the value(s) %s" % (name, ", ".join(missing))})
             if extra and spec.get("values_from") != "databases":

@@ -276,6 +276,8 @@ def call_for(page: dict, binding: dict, ids: Dict[str, str], by_key: Dict[str, d
                              "then /abrain:connect" % (WIKI[page["wiki"]], WIKI[page["wiki"]]))
         if in_property:
             out[checks.WRITTEN_BY] = "Agent"
+        if checks.fields_in_wikis(binding, resolved):
+            out.update(Status="To validate", Author=[owner])
         return create({"type": "data_source_id", "data_source_id": wiki["data_source_id"]}, out, content)
     name = DATABASE[kind]
     entry = (binding.get("databases") or {}).get(name) or {}
@@ -315,6 +317,8 @@ def _properties_step(page: dict, binding: dict, ids: Dict[str, str], owner: Opti
     checks = _lib()[0]
     if checks.marks_in_properties(binding, resolved):
         properties[checks.WRITTEN_BY] = "Agent"
+    if checks.fields_in_wikis(binding, resolved):  # Active is a person's yes: they set it once the pages are there (« to_activate »)
+        properties.update(Author=[owner], Status="To validate" if properties.get("Status") == "Active" else properties.get("Status") or "To validate")
     key = page["key"]
     return {"key": key + PROPS, "tool": "notion-update-page", "record": ids[key],
             "arguments": {"page_id": ids[key], "command": "update_properties", "properties": properties, "allow_async": False},
@@ -406,6 +410,10 @@ def next_step(fixture: dict, binding: dict, ids: Dict[str, str], owner: Optional
                                  "the page(s) under 'archive' and the emptied Products and Tools; set the verification of the page(s) under "
                                  "'verification_expired' to expired (notion-update-page, command update_verification); check Office move's "
                                  "compiled truth in the live Markdown (seed.py s15 --markdown <file>): the connector sets no archive flag.")}
+    if _lib()[0].fields_in_wikis(binding, resolved):
+        done["to_activate"] = [{"key": p["key"], "page": address(ids[p["key"]])} for p in fixture["pages"]
+                               if p["kind"] == "wiki" and (p.get("properties") or {}).get("Status") == "Active" and p["key"] in ids]
+        done["left_to_a_person"] += " Set Status to Active on the wiki pages under 'to_activate', which a session only makes To validate."
     if waiting:
         done["not_seeded"] = waiting
     if not native:

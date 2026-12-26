@@ -142,9 +142,9 @@ def main() -> int:
             added = rights.findings(tool, tool_input, bindings, connection, packs, agent, context)
             if added:
                 verdict = checks._verdict(list(verdict.findings) + added)
-        if verdict.outcome == checks.ASK and "decision-accepted" in verdict.checks and set(verdict.checks) <= {"decision-accepted", "agent-rights"} and confirm.accepted(
+        if verdict.outcome == checks.ASK and set(verdict.checks) - {"agent-rights"} in ({"decision-accepted"}, {"page-active"}) and confirm.accepted(
                 session_id, session.read_row(session_id, connection, tool_input.get("page_id"), tool_input), tool_input):
-            return 0  # one of the decisions the person accepted together
+            return 0  # one of the decisions or wiki pages the person accepted together
         if verdict.outcome == checks.ASK and hook_input.get("permission_mode") in confirm.MODES:
             refusal = confirm.request(session_id, connection, tool, tool_input, verdict.reason)
             return decide(checks.DENY, refusal) if refusal else 0

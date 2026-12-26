@@ -103,7 +103,7 @@ Some things cannot be done through Notion's MCP tools, or are a person's decisio
 /abrain:build-workspace --pack company --connection notion --wiki "Delivery & Clients=<page link>" --wiki "Brain manual=<page link>" --wiki "bootstrap=<page link>"
 ```
 
-`bootstrap` is a page of the Brain manual that lists every database. Which properties each wiki needs: [workspace.md](workspace.md#wikis). The build adds one of them itself, `Written by`.
+`bootstrap` is a page of the Brain manual that lists every database. Which properties each wiki needs: [workspace.md](workspace.md#wikis). The build adds the five that every wiki has: `Status`, `Written by`, `Author`, `Agent` and `Created`. If a wiki already has one of these under another type, the build stops and says which: rename yours in the app, then type the command again.
 
 **Two databases wait for a place.** "Confidential register" belongs in a private teamspace and "Brand Kit" under the main wiki. Neither is built until you say where: `--place "Confidential register=<page link>"`.
 
@@ -182,7 +182,7 @@ If one workspace holds two abrain structures, `/abrain:connect` stops and asks f
 1. Update the plugin: **Update now** on the **Installed** tab of `/plugin`, or in a terminal `claude plugin update abrain@alexbouchez`. [How plugin updates work](https://code.claude.com/docs/en/plugins/install#update-plugins-now).
 2. In a new session, type `/abrain:doctor`. It says whether your workspace was built with an older pack, and what differs.
 3. If it did, or if it says that rows do not show `Written by`, the admin types `/abrain:build-workspace` again. It adds and renames what the new pack changed. The label under the title of [what Claude keeps](workspace.md#what-is-yours-what-is-claudes) needs those databases unlocked first; lock them again after. What a pack no longer declares stays in Notion until you remove it. If a pack places a database under another container, the doctor names it: move it in the app, and its rows, links and views stay.
-4. Everyone types `/abrain:connect`, on each Mac. Until then, that Mac's sessions follow the earlier pack: they do not see a wiki page marked `Person` in its properties alone.
+4. Everyone types `/abrain:connect`, on each Mac. Until then, that Mac's sessions follow the earlier pack: before 0.5.0, they do not see a wiki page marked `Person` in its properties alone, and before 0.6.0, they make wiki pages `Active` without asking you.
 
 The search sign-in survives an update.
 

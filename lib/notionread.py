@@ -316,6 +316,12 @@ def _names(options: Any) -> List[str]:
     return names
 
 
+def _option_colors(spec: dict) -> Dict[str, str]:
+    """The colour of each option of a select, by name: a statement that rewrites the list gives each option its colour again."""
+    return {o["name"]: o["color"] for o in spec.get("options") or [] if isinstance(o, dict) and isinstance(o.get("name"), str) and isinstance(o.get("color"), str)} \
+        if isinstance(spec.get("options"), list) else {}
+
+
 def _option_names(spec: dict) -> Optional[List[str]]:
     """A select's, a multi-select's or a status's option names. A status's state has no
     ``options``: its options sit in ``groups`` (``to_do``, ``in_progress``, ``complete``,
@@ -396,7 +402,7 @@ def _presentation(found: List[str]) -> Dict[str, str]:
 
 
 def parse_schema(response: Any) -> Optional[dict]:
-    """{"data_source_id", "title", "properties": {name: {"type", "options"?, "target"?, "two_way"?}}, "description", "page_layout"}
+    """{"data_source_id", "title", "properties": {name: {"type", "options"?, "colors"?, "target"?, "two_way"?}}, "description", "page_layout"}
     for a fetched data source, or None when no schema with a title property is found. The id
     and the title come from the ``<data-source-state>`` JSON (``url``, ``name``), else from the
     ``<data-source>`` tag's address. A property's type reads ``text``, ``person``, ``file`` where
@@ -424,6 +430,9 @@ def parse_schema(response: Any) -> Optional[dict]:
         options = _option_names(spec)
         if options is not None:
             entry["options"] = options
+            colors = _option_colors(spec)
+            if colors:
+                entry["colors"] = colors
         if kind == "relation":
             target, two_way = _relation_info(spec)
             entry["target"] = target

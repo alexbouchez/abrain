@@ -14,7 +14,8 @@ stays refused. A hook of the person's own that answers ``AskUserQuestion`` for t
 
 Decisions have a second way, in every mode, so that one yes serves all those of a turn: the session asks once, in its own words
 and the person's language, a question that holds each decision's sentence, its Scope and its row's link. On one of ``ACCEPT``, the
-write that sets Status to Accepted on a row the question holds goes through with no question of its own (``accepted``), once.
+write that sets Status to Accepted on a row the question holds goes through with no question of its own (``accepted``), once. A
+wiki page that becomes Active goes the same way: the question holds its title, its link and the word Active.
 ``/abrain:setup`` puts its summary to the person the same way (``ask``, ``given``), before it writes anything.
 Standard library only.
 """
@@ -113,9 +114,9 @@ def record(session_id: str, response: Any, env: Optional[Dict[str, str]] = None)
 
 
 def accepted(session_id: str, row: Optional[dict], tool_input: Any, env: Optional[Dict[str, str]] = None) -> bool:
-    """Whether the person already accepted this decision in a question that held several (their yes is then used up for it). The
-    question holds the row's id, and its sentence and Scope as this session knows them. The write sets Status alone, and Why when
-    it only adds to it (« Accepted by … on … »)."""
+    """Whether the person already accepted this decision, or this wiki page, in a question that held several (their yes is then used
+    up for it). The question holds the row's id, and its sentence and Scope as this session knows them; for a page, its link and title,
+    and the word Active. The write sets Status alone, and a decision's Why when it only adds to it (« Accepted by … on … »)."""
     sent = checks._written_properties(tool_input or {}) or {}
     page = checks.normalize_id(str((tool_input or {}).get("page_id") or ""))
     held = (row or {}).get("properties") or {}
@@ -123,7 +124,11 @@ def accepted(session_id: str, row: Optional[dict], tool_input: Any, env: Optiona
     def text(value: Any) -> str:
         return _same(checks.plain_text(str(checks._first(value) or "")))
     title, scope, why = text(held.get("Title")), text(held.get("Scope")), text(held.get("Why"))
-    if not page or not title or checks._first(sent.get("Status")) != "Accepted" or set(sent) - {"Status", "Why"}:
+    if (row or {}).get("pack_row") is False:  # a page of a wiki that becomes Active
+        title, scope = _same(checks._page_title(checks._normalize_properties(held))), "Active"
+        if not page or set(sent) != {"Status"} or checks._first(sent["Status"]) != scope:
+            return False
+    elif not page or not title or checks._first(sent.get("Status")) != "Accepted" or set(sent) - {"Status", "Why"}:
         return False
     if "Why" in sent and not (why and text(sent["Why"]).startswith(why)):
         return False

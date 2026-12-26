@@ -23,6 +23,7 @@ import test_commands
 import test_hooks
 import test_lessons
 import test_reflex
+import test_wiki_fields
 import test_wiki_mark
 from fixtures import COMPANY, checks, company_binding, new_id, sent_input, task
 
@@ -285,6 +286,24 @@ class TestQueryAheadOnCodex(CodexInput, test_wiki_mark.TestTheQueryIsGivenAhead)
 
 class TestRowOfNoPackOnCodex(CodexInput, test_wiki_mark.TestARowOfADatabaseOfNoPack):
     pass
+
+
+class TestPlainPageOnCodex(CodexInput, test_wiki_fields.TestAPlainPageUnderAnEntity):
+    pass
+
+
+class TestOutsideWikisOnCodex(CodexInput, test_wiki_fields.TestAPageOutsideEveryWiki):
+    pass
+
+
+class TestFieldsOnCodex(CodexInput, test_wiki_fields.TestWhatAPageSaysWhenItIsMade):
+    pass
+
+
+class TestActiveOnCodex(CodexInput, test_wiki_fields.TestAPageBecomesActive):
+    test_one_yes_serves_every_page_it_names = None  # Codex has no AskUserQuestion: the person sets it in Notion
+    test_where_no_question_shows_the_session_is_given_one = None
+    test_the_grouped_yes_serves_where_no_question_shows_too = None
 
 
 class TestNotRebuiltOnCodex(CodexInput, test_wiki_mark.TestAWorkspaceNotRebuiltYet):

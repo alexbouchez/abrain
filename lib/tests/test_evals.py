@@ -741,7 +741,8 @@ class TestSeedingTheFixture(unittest.TestCase):
             if page["kind"] == "wiki":
                 known[made] = {"pack_row": False, "wiki": True, "properties": {"title": page["title"]}}
                 if checks.marked_wikis(binding, seed.resolved_of(binding)):  # as the session keeps a page it made there
-                    known[made].update(created=True, wiki_source=checks.normalize_id(binding["wikis"][seed.WIKI[page["wiki"]]]["data_source_id"]))
+                    given = {n: v for n, v in step["arguments"]["pages"][0]["properties"].items() if n == "Status"}
+                    known[made].update(created=True, fields=given, wiki_source=checks.normalize_id(binding["wikis"][seed.WIKI[page["wiki"]]]["data_source_id"]))
             elif page["kind"] in seed.DATABASE:
                 known[made] = {"database": seed.DATABASE[page["kind"]], "properties": {}, "complete": False}
         self.fail("next never said done")
@@ -787,6 +788,8 @@ class TestSeedingTheFixture(unittest.TestCase):
                          ["Products#database", "Tools#database", "meet-booking-0922#links", "wiki-booking-root#links"])
         self.assertEqual(sorted(k[:-len(seed.PROPS)] for k in second if k.endswith(seed.PROPS)), sorted(k for k, p in self.by_key.items() if p["kind"] == "wiki"))
         self.assertEqual([a["key"] for a in done["archive"]], ["wiki-pricing-old"])
+        self.assertEqual(sorted(a["key"] for a in done["to_activate"]),
+                         sorted(k for k, p in self.by_key.items() if p["kind"] == "wiki" and p["properties"].get("Status") == "Active"))
         self.assertEqual([a["key"] for a in done["verification_expired"]], ["wiki-booking-how"])
         self.assertEqual(done["s15"]["window"], [2040, 2046])
         self.assertIn("native_memory_not_seeded", done)
@@ -827,8 +830,9 @@ class TestSeedingTheFixture(unittest.TestCase):
             return by[key + seed.PROPS]["arguments"]["properties"]
         root = by["wiki-marlow-root"]["arguments"]
         self.assertEqual(root["parent"], {"type": "data_source_id", "data_source_id": self.binding["wikis"]["Delivery & Clients"]["data_source_id"]})
+        mark.update(Status="To validate", Author=["user://" + fx.OWNER])
         self.assertEqual(props("wiki-marlow-root"), dict(mark, title="Marlow Bakery"))          # created, then given its values
-        self.assertEqual(values("wiki-marlow-root"), dict(mark, title="Marlow Bakery", Status="Active", Organization=[seed.address(ids["org-marlow"])]))
+        self.assertEqual(values("wiki-marlow-root"), dict(mark, title="Marlow Bakery", Organization=[seed.address(ids["org-marlow"])]))
         self.assertEqual(by["wiki-marlow-root" + seed.PROPS]["arguments"]["command"], "update_properties")
         nested = by["wiki-marlow-billing"]["arguments"]
         self.assertEqual(nested["parent"], {"type": "page_id", "page_id": ids["wiki-marlow-root"]})

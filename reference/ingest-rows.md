@@ -13,7 +13,7 @@ One round is one message with all its calls. Skip a round that has nothing to se
 3. **What the timeline rows link**: the source row (step 2: a call the person reports is a Meetings row, not the conversation's), a new entity's row.
 4. **The Timeline / Evidence rows** of every entity (step 3): the rows below link them.
 5. **What cites them** (steps 4 to 6, 8 to 10): each decision; a fact for each value that can change (a price, a date, an owner), also when a decision states it; wiki pages, lessons, tasks; the compiled truth and properties of every entity whose own state changed; Processed on the source.
-6. **What waits for the fifth**: Compiled? (step 7), an earlier decision or value to Superseded, a new wiki page's Status and Confidence.
+6. **What waits for the fifth**: Compiled? (step 7), an earlier decision or value to Superseded, a new wiki page's properties.
 
 The rows of one database go in one `notion-create-pages` call: `pages` takes up to 100. A refusal writes none of that call: correct the row it names and send the call again. One page gets at most one edit of its text in a round.
 
@@ -66,4 +66,4 @@ Title « Claude conversation DD-MM-YYYY — [entity] », Channel `Chat`, Date to
 
 ## A wiki page (step 8)
 
-A page of the wiki itself (a root) is created by that wiki's data source, then given its title and its properties; a page below it goes under a page of that wiki the session has fetched, then gets its Status and Confidence by `update_properties` (it comes with every wiki property empty). Only a root carries the Organization, Project or Concept it documents (Dossier in a personal workspace's main wiki). A wiki the binding does not record is not written, and the last message says so.
+A page of the wiki itself (a root) is created by that wiki's data source, with its Status (`Draft` or `To validate`), Author, Written by and Agent in the create, then given the rest; a page below it goes under a page of that wiki the session has fetched, then gets all of these and its Confidence by `update_properties` (it comes with every wiki property empty). Only a root carries the Organization, Project or Concept it documents (Dossier in a personal workspace's main wiki). A wiki the binding does not record is not written, and the last message says so.

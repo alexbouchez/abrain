@@ -2148,7 +2148,12 @@ class TestModuleAndEntityType(CommandCase):
         out = self.tool(COMPANY, "notion-update-page", {"page_id": page, "command": "replace_content", "new_str": "..."}, json.dumps({"status": "ok"}))
         self.assertIn("The settings page is written", out)
 
-    WIKI_STATEMENT = "ADD COLUMN \"Written by\" SELECT('Person':default, 'Agent':default, 'Import':default)"
+    WIKI_STATEMENTS = ("ADD COLUMN \"Status\" SELECT('Draft':default, 'To validate':default, 'Active':default, 'Archived':default); "
+                       "ADD COLUMN \"Written by\" SELECT('Person':default, 'Agent':default, 'Import':default); ADD COLUMN \"Created\" CREATED_TIME; "
+                       "ADD COLUMN \"Author\" PEOPLE; ADD COLUMN \"Agent\" RELATION('%s')")
+
+    def wiki_statements(self):
+        return self.WIKI_STATEMENTS % workspace.dashed(self.company["databases"]["Agents registry"]["data_source_id"])
 
     def wiki_step(self):
         """(the wiki's data source, its schema before the property, a run of /abrain:module up to its read of that schema)."""
@@ -2168,10 +2173,13 @@ class TestModuleAndEntityType(CommandCase):
         """A run that writes the settings page names the plugin's pack there, and the guard then counts on the wikis' Written by:
         any command that writes it adds the property first, and a person's own column of that name stops it."""
         wiki, titled, until_the_wiki = self.wiki_step()
-        select = {"name": "Written by", "type": "select", "options": [{"name": v} for v in ("Person", "Agent", "Import")]}
+        choice = lambda name, *values: {name: {"name": name, "type": "select", "options": [{"name": v, "color": "default"} for v in values]}}  # noqa: E731
+        there = dict(titled, **choice("Written by", "Person", "Agent", "Import"), **choice("Status", "Draft", "To validate", "Active", "Archived"), **{
+            "Created": {"name": "Created", "type": "created_time"}, "Author": {"name": "Author", "type": "person"},
+            "Agent": {"name": "Agent", "type": "relation", "target": self.company["databases"]["Agents registry"]["data_source_id"]}})
 
         out = until_the_wiki(titled)
-        statement = self.WIKI_STATEMENT
+        statement = self.wiki_statements()
         self.assertIn("notion-update-data-source through %s on the wiki Main wiki (data_source_id collection://%s) with the statements:\n%s" % (
             COMPANY, wiki, statement), out)
         self.assertNotIn("replace_content", out)
@@ -2179,7 +2187,7 @@ class TestModuleAndEntityType(CommandCase):
         self.assertIn("replace_content", out)
         settings = notionread.parse_settings(out.split("with new_str:\n", 1)[1])
         self.assertEqual((settings["pack_version"], settings["pages"]["wiki"]["title_property"]), (PACKS["company"]["version"], "Page"))
-        self.assertIn("replace_content", until_the_wiki(dict(titled, **{"Written by": select})))  # there already
+        self.assertIn("replace_content", until_the_wiki(there))  # there already
         out = until_the_wiki(dict(titled, **{"Written by": {"name": "Written by", "type": "text"}}))
         self.assertIn("a person renames that property in the app", out)
         self.assertNotIn("replace_content", out)
@@ -2188,7 +2196,7 @@ class TestModuleAndEntityType(CommandCase):
         wiki, titled, until_the_wiki = self.wiki_step()
         until_the_wiki(titled)
         out = self.hook("command.py", {"hook_event_name": "PostToolUseFailure", "tool_name": "mcp__%s__notion-update-data-source" % COMPANY,
-                                       "tool_input": {"data_source_id": wiki, "statements": self.WIKI_STATEMENT}, "error": "Validation error"})
+                                       "tool_input": {"data_source_id": wiki, "statements": self.wiki_statements()}, "error": "Validation error"})
         self.assertIn("Notion refused the statements on the wiki Main wiki", out)
         self.assertNotIn("replace_content", out)
 

@@ -15,10 +15,11 @@
 ## How each place reads
 
 - **The relation to an entity.** On Timeline / Evidence, Decisions and Facts & Beliefs, the relation to an entity is named as its database: `Projects`, `People`, `Organizations`, `Deals` (company pack), `Dossiers` (personal pack). A Concepts row is reached through `Products` (Kind Offer), `Tools` (Kind Tool) or `Terms` (Kind Term). The filter is `relation_contains` with the entity page's fetched address. They are one-way, as is `Dossiers` on personal Tasks, Meetings and Sources: an entity page's fetch does not list their rows, a filtered query does.
+- **How finished a wiki page is.** Its `Status`: a rows query of the wiki shows it, not a fetch (`filter_properties` `["Written by", "Status"]`, filtered on the title). `Active`: a person agreed, or the page is from before abrain 0.6.0. `Draft`, `To validate`: nobody has yet, and an answer that rests on it says so.
 - **Who wrote it.** `Written by`, a property (left out by a query whose `filter_properties` do, and by a wiki page's fetch) or last line; a search shows neither.
   - `Agent`: an AI's claim, checked against the source it cites, no proof of itself; two agent-written pages that agree are one claim.
   - `Person`: a person marked it theirs; it is their word; on a wiki page, a change is proposed (`person-pages.md`). Exception: sessions wrote it before abrain 0.3.2, but not on an entity page, Brand Kit or the Confidential register: elsewhere, a row from before the workspace's update reads as `Agent` until a person corrects or confirms it. An SQL query's `createdTime` dates the row; nothing records the day of the update. Created before 24-12-2026, it is older; since, the person is asked when it matters.
-  - Empty: nobody said. A page made since the update is a person's, an older one unknown. Like `Person`, not rewritten or contradicted silently.
+  - Empty: nobody said. A row or a wiki page made since the update is a person's, an older one, or a page in no wiki and no database, unknown. Like `Person`, not rewritten or contradicted silently.
   - `Import`: the earlier system.
 - **Age.** An answer that rests on a page not reviewed or edited for months gives that date: `Last reviewed` where the page has it, else its fetch's `page_last_edited_at` (any edit moves it).
 - **A fetch.** It returns the page's properties and text, not its linked views: the timeline, decisions, facts and takes at its foot are not in it.

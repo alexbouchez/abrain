@@ -58,7 +58,7 @@
 
 api_version: abrain-pack-v1
 name: company
-version: 3.0.11
+version: 3.0.12
 description: What a company workspace holds - hubs (projects, people, organizations, deals, concepts) each read in thirty seconds from its properties and a compiled truth under 2 KB, with its wiki pages, decisions, facts and timeline as views; the back office of evidence (Timeline / Evidence, Facts & Beliefs, Decisions, Meetings, Sources) in a container page; the agents' Agent Memory and a Brain manual; the main wiki, a Delivery & Clients wiki and a private Direction, HR & Legal wiki; tasks; levels on every row.
 
 modules:
@@ -155,9 +155,12 @@ teamspaces:
 # not inherit inside a wiki, so they are written on every placed page after a move.
 
 wiki_properties:
-  - {name: Status, type: select, values: ["Active", "Draft", "Archived"], colors: {Active: blue, Draft: yellow, Archived: gray}, note: "on every wiki"}
+  - {name: Status, type: select, values: ["Draft", "To validate", "Active", "Archived"], since: "3.0.12", colors: {Draft: purple, "To validate": yellow, Active: blue, Archived: gray}, note: "on every wiki, how finished the page is: Draft, being written; To validate, complete for its writer and waiting for a person's yes; Active, a person agreed; Archived. A session's page enters as Draft or To validate"}
   - {name: AI summary, type: rich_text, ai_autofill: summary, note: "one sentence; its autofill is switched on in the app"}
-  - {name: Written by, type: select, values: ["Person", "Agent", "Import"], since: "3.0.11", filled_by: [agent, person, import], note: "on every wiki, added by the build: Agent on every page a session creates; Person when a person marks the page theirs, no session writes it; empty: nobody said. It replaces the last line of the text (« Written by: Agent »), kept only where no property exists"}
+  - {name: Written by, type: select, values: ["Person", "Agent", "Import"], since: "3.0.11", filled_by: [agent, person, import], note: "on every wiki, added by the build: Agent on every page a session creates; Person when a person marks the page theirs, no session writes it; empty: nobody said. It replaces the last line of the text (« Written by: Agent »), still read on older pages"}
+  - {name: Created, type: created_time, since: "3.0.12", note: "on every wiki, added by the build: when the page was made, filled by Notion"}
+  - {name: Author, type: people, since: "3.0.12", note: "on every wiki, added by the build: the person the page was written for, as on the record rows; Written by says whether a person or an agent wrote it"}
+  - {name: Agent, type: relation, to: Agents registry, meaning: written_by_agent, since: "3.0.12", note: "on every wiki, added by the build: the repository's row in the registry, empty when it has none; one-way"}
 
 wikis:
   - name: Brain manual
@@ -180,7 +183,7 @@ wikis:
     fate: kept
     page: wiki
     icon: "📚"
-    gbrain: {types: "concept, analysis and note (https://github.com/garrytan/gbrain/blob/555ccfb/src/core/schema-pack/base/gbrain-base-v2.yaml?plain=1#L206-L219); company-brain's sales, strategy, product, brand, ops, finance and runbook (https://github.com/garrytan/gbrain/blob/555ccfb/src/core/schema-pack/base/company-brain.yaml?plain=1#L92-L128)", status: "Status (Active, Draft, Archived): GBrain's draft and archived", tier: "Confidence (Confirmed, Reported, To verify) beside Notion's verification: https://github.com/garrytan/gbrain/blob/555ccfb/docs/guides/memory-trust.md?plain=1#L14-L21", readable_by: "the page's own access, native", related: "none: the main wiki's rows are flat, a page links what it documents by @-mention (GBrain's related, https://github.com/garrytan/gbrain/blob/555ccfb/src/core/link-extraction.ts?plain=1#L1664)"}
+    gbrain: {types: "concept, analysis and note (https://github.com/garrytan/gbrain/blob/555ccfb/src/core/schema-pack/base/gbrain-base-v2.yaml?plain=1#L206-L219); company-brain's sales, strategy, product, brand, ops, finance and runbook (https://github.com/garrytan/gbrain/blob/555ccfb/src/core/schema-pack/base/company-brain.yaml?plain=1#L92-L128)", status: "Status (Draft, To validate, Active, Archived): GBrain's draft and archived", tier: "Confidence (Confirmed, Reported, To verify) beside Notion's verification: https://github.com/garrytan/gbrain/blob/555ccfb/docs/guides/memory-trust.md?plain=1#L14-L21", readable_by: "the page's own access, native", related: "none: the main wiki's rows are flat, a page links what it documents by @-mention (GBrain's related, https://github.com/garrytan/gbrain/blob/555ccfb/src/core/link-extraction.ts?plain=1#L1664)"}
     teamspace: "Operations & Brain"
     teamspace_after_opening: "Général"
     verification: {days: 180}
@@ -192,7 +195,7 @@ wikis:
   - name: Delivery & Clients
     fate: new
     icon: "🗂"
-    gbrain: {types: "concept, analysis and note (https://github.com/garrytan/gbrain/blob/555ccfb/src/core/schema-pack/base/gbrain-base-v2.yaml?plain=1#L206-L219); company-brain's sales, strategy, product, brand, ops, finance and runbook (https://github.com/garrytan/gbrain/blob/555ccfb/src/core/schema-pack/base/company-brain.yaml?plain=1#L92-L128)", status: "Status (Active, Draft, Archived): GBrain's draft and archived", tier: "Confidence (Confirmed, Reported, To verify) beside Notion's verification: https://github.com/garrytan/gbrain/blob/555ccfb/docs/guides/memory-trust.md?plain=1#L14-L21", readable_by: "the page's own access, native", related: "a root's Organization, Project and Concept (about) and Decisions (relates_to), GBrain's related_to: https://github.com/garrytan/gbrain/blob/555ccfb/src/core/link-extraction.ts?plain=1#L1664"}
+    gbrain: {types: "concept, analysis and note (https://github.com/garrytan/gbrain/blob/555ccfb/src/core/schema-pack/base/gbrain-base-v2.yaml?plain=1#L206-L219); company-brain's sales, strategy, product, brand, ops, finance and runbook (https://github.com/garrytan/gbrain/blob/555ccfb/src/core/schema-pack/base/company-brain.yaml?plain=1#L92-L128)", status: "Status (Draft, To validate, Active, Archived): GBrain's draft and archived", tier: "Confidence (Confirmed, Reported, To verify) beside Notion's verification: https://github.com/garrytan/gbrain/blob/555ccfb/docs/guides/memory-trust.md?plain=1#L14-L21", readable_by: "the page's own access, native", related: "a root's Organization, Project and Concept (about) and Decisions (relates_to), GBrain's related_to: https://github.com/garrytan/gbrain/blob/555ccfb/src/core/link-extraction.ts?plain=1#L1664"}
     teamspace: "Operations & Brain"
     verification: {days: 120, reference_range: "120 to 180 days"}
     note: "business playbooks, the clients' and projects' documentation, internal projects without a client. Documentation shared with a client is a separate page, never a sub-page of this wiki"
@@ -210,7 +213,7 @@ wikis:
   - name: Direction, HR & Legal
     fate: new
     icon: "🔐"
-    gbrain: {types: "concept, analysis and note (https://github.com/garrytan/gbrain/blob/555ccfb/src/core/schema-pack/base/gbrain-base-v2.yaml?plain=1#L206-L219); company-brain's sales, strategy, product, brand, ops, finance and runbook (https://github.com/garrytan/gbrain/blob/555ccfb/src/core/schema-pack/base/company-brain.yaml?plain=1#L92-L128)", status: "Status (Active, Draft, Archived): GBrain's draft and archived", tier: "Confidence (Confirmed, Reported, To verify) beside Notion's verification: https://github.com/garrytan/gbrain/blob/555ccfb/docs/guides/memory-trust.md?plain=1#L14-L21", readable_by: "the page's own access, native", related: "none: a page links what it documents by @-mention"}
+    gbrain: {types: "concept, analysis and note (https://github.com/garrytan/gbrain/blob/555ccfb/src/core/schema-pack/base/gbrain-base-v2.yaml?plain=1#L206-L219); company-brain's sales, strategy, product, brand, ops, finance and runbook (https://github.com/garrytan/gbrain/blob/555ccfb/src/core/schema-pack/base/company-brain.yaml?plain=1#L92-L128)", status: "Status (Draft, To validate, Active, Archived): GBrain's draft and archived", tier: "Confidence (Confirmed, Reported, To verify) beside Notion's verification: https://github.com/garrytan/gbrain/blob/555ccfb/docs/guides/memory-trust.md?plain=1#L14-L21", readable_by: "the page's own access, native", related: "none: a page links what it documents by @-mention"}
     teamspace: "Direction, HR & Legal"
     verification: {days: 90, reference_range: "90 to 180 days"}
     note: "legal, HR, board and finance pages, and the knowledge of Sensitive matters; each private page restricted before it is placed"

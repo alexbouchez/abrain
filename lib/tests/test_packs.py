@@ -50,7 +50,7 @@ def resolved_with_structure(name, modules=None, as_declared=True):
     return workspace.resolved_pack(name, modules, PACKS, as_declared=as_declared)
 
 
-VERSIONS = {"company": "3.0.11", "personal": "3.0.12"}
+VERSIONS = {"company": "3.0.12", "personal": "3.0.13"}
 MARKED_SINCE = {"company": "3.0.8", "personal": "3.0.9"}  # the packs that gave « Written by » to the entity databases
 
 
@@ -848,7 +848,7 @@ class TestTheWikis(unittest.TestCase):
                     if wiki["fate"] in workspace.FATES:
                         self.assertTrue(wiki["teamspace"])
                         self.assertIn("verification", wiki)
-                        self.assertEqual(wiki["properties"]["Status"]["values"], ["Active", "Draft", "Archived"])
+                        self.assertEqual(wiki["properties"]["Status"]["values"], ["Draft", "To validate", "Active", "Archived"])
                         self.assertEqual(wiki["properties"]["AI summary"]["ai_autofill"], "summary")
 
     def test_the_company_wikis(self):
@@ -864,7 +864,7 @@ class TestTheWikis(unittest.TestCase):
         self.assertEqual(wikis["Main wiki"]["verification"], {"days": 180})
         delivery = wikis["Delivery & Clients"]
         self.assertEqual({p: s.get("to") for p, s in delivery["properties"].items() if s["type"] == "relation"},
-                         {"Organization": "Organizations", "Project": "Projects", "Concept": "Concepts", "Decisions": "Decisions"})
+                         {"Organization": "Organizations", "Project": "Projects", "Concept": "Concepts", "Decisions": "Decisions", "Agent": "Agents registry"})
         self.assertEqual(delivery["properties"]["Reach"]["values"], ["Durable client", "Project execution", "Standardisable"])
         self.assertEqual(delivery["verification"]["days"], 120)
         self.assertEqual((wikis["Direction, HR & Legal"]["teamspace"], wikis["Direction, HR & Legal"]["verification"]["days"]),
@@ -1298,7 +1298,7 @@ class TestPacks303(unittest.TestCase):
 
     def test_the_colors_follow_the_palette(self):
         """Blue holds today, yellow waits for a person, red is Sensitive, gray is background or no longer current; the rest is default."""
-        wiki_status = {"Active": "blue", "Draft": "yellow", "Archived": "gray"}
+        wiki_status = {"Draft": "purple", "To validate": "yellow", "Active": "blue", "Archived": "gray"}
         confidence = {"Confirmed": "blue", "Reported": "default", "To verify": "yellow"}
         for name in PACKS:
             pack = resolved_with_structure(name)

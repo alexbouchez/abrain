@@ -7,8 +7,8 @@ Three checks, and a fourth when it is turned on, one block at most per stop:
   database as this session read it (``lib/session.py``), never Notion;
 - a value this session replaced comes with a search for the pages that restate it, among the session's own calls
   (``settle.unsearched``): held once per value; and no page this session has in hand still says it (``settle.standing``), once too;
-- a page this session made in a wiki says who wrote it in the wiki's property ``Written by`` (``session.unmarked_pages``), held once
-  per page: the same line already followed its create (``hooks/observe.py``);
+- a page this session made in a wiki says in the wiki's properties how finished it is, who wrote it and for whom
+  (``session.unmarked_of``), held once per page: the same line already followed its create (``hooks/observe.py``);
 - with ``ABRAIN_VERIFY=on``, in a session nobody attends only (``verify.in_background``; elsewhere ``hooks/look.py`` does it in the
   background): verify before reporting (``lib/verify.py``), a second look by Sonnet, on a turn that wrote to the brain or read it, at
   the turn's writes and last message against what the session fetched or was told. Off, ``lib/verify.py`` is not imported.
@@ -35,6 +35,20 @@ import session  # noqa: E402
 import settle  # noqa: E402
 
 ON = ("on", "1", "true", "yes")  # what turns the second look on (ABRAIN_VERIFY)
+
+
+def unmarked(session_id, connection, binding, hook_input):
+    """The note on the wiki pages this session made there and that do not say all they should, each page once; "" when none is left."""
+    if not session.unmarked_pages(session_id, connection, wanted=checks.WIKI_FIELDS):
+        return ""
+    try:
+        packs = checks.load_packs()
+    except Exception:  # noqa: BLE001  (without the packs, Written by alone is asked)
+        packs = None
+    agent = session.agent_of(session.project_dir(hook_input), {connection: binding})
+    pages, _values = session.unmarked_of(session_id, connection, binding, packs, agent.get("agent_id"))
+    return session.unmarked_note(*session.unmarked_of(session_id, connection, binding, packs, agent.get("agent_id"),
+                                                      only=[i for i in pages if session.once(session_id, "unmarked", i)]))
 
 
 def main() -> int:
@@ -69,9 +83,9 @@ def main() -> int:
     standing = [] if continued else settle.standing(session_id, bindings, hook_input.get("transcript_path"), "held", message)
     if standing:
         reasons.append(settle.pointed(standing, "held"))
-    unmarked = [] if continued else [i for c in bindings for i in session.unmarked_pages(session_id, c) if session.once(session_id, "unmarked", i)]
-    if unmarked:
-        reasons.append(session.unmarked_note(unmarked) + ". Then end the turn with a short message that reads alone")
+    unsaid = [] if continued else [n for n in (unmarked(session_id, c, b, hook_input) for c, b in bindings.items()) if n]
+    if unsaid:
+        reasons.append(". ".join(unsaid) + ". Then end the turn with a short message that reads alone")
     blocked, notice = verify.check(hook_input, session.session_dir(session_id)) if here else (None, None)
     if blocked:
         reasons.append(blocked)
