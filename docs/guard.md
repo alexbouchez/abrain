@@ -6,6 +6,8 @@ It has three answers: let the call through, ask you, or refuse it with the reaso
 
 Reading and searching are never restricted.
 
+The guard is on unless you [turn it off](troubleshooting.md#switches) with `ABRAIN_GUARD=off`.
+
 - [Before any write](#before-any-write)
 - [On an entity page](#on-an-entity-page)
 - [On evidence, decisions and facts](#on-evidence-decisions-and-facts)

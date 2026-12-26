@@ -84,7 +84,8 @@ def give(event, name, session_id):
             packs = checks.load_packs()
         except Exception:  # noqa: BLE001  (the write note needs none)
             packs = None
-        note = "\n".join(n for n in [starttext.write_note(bindings)] + [session.author_note(session_id, c, b, packs) for c, b in bindings.items()] if n)
+        note = "\n".join(n for n in [starttext.write_note(bindings)] + [
+            session.author_note(session_id, c, b, packs) for c, b in bindings.items() if not session.guard_off()] if n)
         if note:
             sys.stdout.write(json.dumps({"hookSpecificOutput": {"hookEventName": event, "additionalContext": note}}))
     return 0

@@ -8,7 +8,7 @@ has read (``lib/session.py``), never Notion, and judges the call with ``lib/chec
 - allow: prints nothing and exits 0, so Claude Code's own permission settings still apply;
 - deny or ask: prints ``hookSpecificOutput.permissionDecision`` with its reason and exits 0; in a permission mode
   where an ask may not reach the person, a write to confirm is refused until they say yes (``lib/confirm.py``);
-- a machine with no binding folder is not bound: every call is left alone;
+- a machine with no binding folder is not bound: every call is left alone; so is every call under ``ABRAIN_GUARD=off``;
 - a write to a bound workspace from a session that has loaded none of the plugin's write skills,
   and typed none of its commands that write, is refused (``hooks/observe.py`` records the loads);
   a tool ruled on its target alone (``checks.TARGET_TOOLS``) needs no write skill: it is judged on the page
@@ -50,6 +50,8 @@ def misshapen(tool_input: dict) -> str:
 
 
 def main() -> int:
+    if session.guard_off():
+        return 0
     hook_input = json.loads(sys.stdin.read() or "{}")
     bindings, errors = session.load_bindings()
     if not bindings and not errors:

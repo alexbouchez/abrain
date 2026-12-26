@@ -88,6 +88,7 @@ Set them in the environment Claude Code starts from, for example `ABRAIN_REFLEX=
 | Variable | Effect |
 |---|---|
 | `ABRAIN_VERIFY=on` | A [second look](how-it-works.md#the-second-look) by Sonnet at each reply that touched Notion. Without it, no second model runs |
+| `ABRAIN_GUARD=off` | [The guard](guard.md) refuses nothing and asks nothing. The skills still state its rules, and a model can miss one |
 | `ABRAIN_REFLEX=off` | No pointer line when a message names an entity |
 | `ABRAIN_SCOPED_READ=off` | The start-up text leaves out one sentence: that another entity's decision is context, not the answer |
 | `ABRAIN_EVIDENCE_CONTRACT=off` | Search returns Notion's own results, without the kind of page beside each, and with what they say twice |
@@ -95,7 +96,7 @@ Set them in the environment Claude Code starts from, for example `ABRAIN_REFLEX=
 | `ABRAIN_BINDING_PATH=<folder>` | Another folder for the binding files |
 | `ABRAIN_STATE_DIR=<folder>` | Another folder for the [state files](privacy.md#on-your-mac) |
 
-There is no switch for the guard. To write without it, use the Notion app or disable the plugin.
+To keep a switch, put it under [`env` in `~/.claude/settings.json`](https://code.claude.com/docs/en/settings-reference#env). Claude Code [applies it to running sessions too](https://code.claude.com/docs/en/env-vars).
 
 ## Reporting a problem
 

@@ -231,7 +231,7 @@ in plain Markdown, one screen at most, and the detail goes to its wiki page, lin
 from it. Rewrite it shorter, as one section: [...]
 ```
 
-Every rule, and what the guard cannot see: [docs/guard.md](docs/guard.md).
+If it gets in your way, [`ABRAIN_GUARD=off`](docs/troubleshooting.md#switches) turns it off and leaves the skills. Every rule, and what the guard cannot see: [docs/guard.md](docs/guard.md).
 
 ## Company and personal
 

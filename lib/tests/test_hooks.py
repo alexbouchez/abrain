@@ -171,6 +171,24 @@ class TestGuardHook(HookCase):
         self.assertEqual(outcome, "deny")
         self.assertIn("no named parent", reason)
 
+    def test_the_owner_turns_it_off(self):
+        payload = {"hook_event_name": "PreToolUse", "tool_name": "mcp__%s__notion-create-pages" % COMPANY,
+                   "tool_input": {"pages": [{"properties": {"title": "x"}}]}}
+        for value, silent in (("off", True), (" OFF ", True), ("on", False), ("", False)):
+            with self.subTest(value):
+                code, out, err = self.run_hook("guard.py", payload, dict(self.env(), ABRAIN_GUARD=value))
+                self.assertEqual((code, not out.strip()), (0, silent), err)
+
+    def test_turned_off_the_start_text_gives_the_rule_and_claims_no_refusal(self):
+        said = {}
+        for value in ("on", "off"):
+            code, out, err = self.run_hook("start.py", {"hook_event_name": "SessionStart", "source": "startup"}, dict(self.env(), ABRAIN_GUARD=value))
+            self.assertEqual(code, 0, err)
+            said[value] = out
+        self.assertIn("The guard refuses a rewritten Accepted decision", said["on"])
+        self.assertNotIn("The guard refuses", said["off"])
+        self.assertIn("Never write a rewritten Accepted decision", said["off"])
+
     def test_not_a_write_tool_and_unbound_connection(self):
         self.assertEqual(self.guard(COMPANY, "notion-fetch", {"id": ROW}), ("allow", ""))
         self.assertEqual(self.guard("Notion", "notion-create-pages", {"parent": {"page_id": new_id("7777")}, "pages": [{"properties": {"title": "x"}}]}),

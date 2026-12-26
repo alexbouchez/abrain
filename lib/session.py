@@ -175,6 +175,12 @@ def _read_json(path: Path) -> Optional[Any]:
 # ---------------------------------------------------------------------------------------------
 # Bindings
 
+def guard_off(env: Optional[Dict[str, str]] = None) -> bool:
+    """Whether this machine's owner turned the guard off with ``ABRAIN_GUARD=off``: no Notion write is refused or put to the
+    person, and the start-up text gives the rules as rules. Anything else leaves it on."""
+    return str((os.environ if env is None else env).get("ABRAIN_GUARD") or "").strip().lower() in ("off", "0", "false", "no")
+
+
 def load_bindings(folder: Optional[Path] = None) -> Tuple[Dict[str, dict], Dict[str, str]]:
     """(bindings by connection name, unreadable binding files by connection name). A folder
     that does not exist gives two empty maps: this machine is not bound."""

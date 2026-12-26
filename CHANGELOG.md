@@ -2,6 +2,10 @@
 
 A version of the plugin carries two packs, which have versions of their own. `/abrain:doctor` says whether a workspace was built with an older pack.
 
+## 0.5.1 (2026-12-26)
+
+- **You can turn the guard off.** With `ABRAIN_GUARD=off`, no Notion write is refused or put to you, in Claude Code and in Codex. The skills, the start-up map and the search stay. The rules are then only instructions, and a model can miss one. The guard stays on by default. [Where to set it](docs/troubleshooting.md#switches).
+
 ## 0.5.0 (2026-12-26)
 
 Who wrote a wiki page moves from its text to its properties. Packs: company 3.0.11, personal 3.0.12.

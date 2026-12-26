@@ -377,6 +377,14 @@ class AdapterCase(CodexInput, test_hooks.HookCase):
         self.assertEqual(decision["permissionDecision"], "deny")  # the only one Codex obeys
         return "deny", decision["permissionDecisionReason"]
 
+    def test_the_owner_turns_the_guard_off(self):
+        call = {"hook_event_name": "PreToolUse", "tool_name": "mcp__notion_company_test__notion_create_pages",
+                "tool_input": {"pages": [{"properties": {"title": "x"}}]}, "session_id": self.session_id, "cwd": str(self.project)}
+        for value, silent in (("off", True), ("on", False)):
+            with self.subTest(value):
+                code, out, err = run_codex("guard", call, dict(self.env(), ABRAIN_GUARD=value))
+                self.assertEqual((code, not out.strip()), (0, silent), err)
+
     def row(self):
         return sent_input({"parent": {"data_source_id": self.company["databases"]["Tasks"]["data_source_id"]}, "pages": [{"properties": task()}]})
 

@@ -160,8 +160,9 @@ def start(payload):
     _checks, session = _load()
     here = ("On Codex: a tool named here with dashes has underscores (notion-fetch is notion_fetch); a command the skills write "
             "/abrain:<name> is typed $abrain:<name>, first in the message. In abrain's skills, ${CLAUDE_PLUGIN_ROOT} is %s and "
-            "${user_config.binding_path} is %s; loading a skill is reading its SKILL.md whole. The guard refuses what it would ask a "
-            "person elsewhere." % (ROOT, session.binding_folder()))
+            "${user_config.binding_path} is %s; loading a skill is reading its SKILL.md whole." % (ROOT, session.binding_folder()))
+    if not session.guard_off():
+        here += " The guard refuses what it would ask a person elsewhere."
     return say("SessionStart", text, here)
 
 
@@ -199,8 +200,8 @@ def deny(reason):
 
 def guard(payload):
     checks, session = _load()
-    if not session.bound_connections():
-        return 0  # nothing is bound here, as in guard.py
+    if session.guard_off() or not session.bound_connections():
+        return 0  # turned off, or nothing is bound here, as in guard.py
     named, certain = as_claude_code(payload)
     if named is None:
         return 0
