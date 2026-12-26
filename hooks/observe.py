@@ -23,9 +23,16 @@
   the section's size is used (``session.compiled_truth_room``;
   https://code.claude.com/docs/en/hooks#add-context-for-claude).
 
+- After a page is made in a wiki that says who wrote its pages in a property, one line gives the update that sets it: a page made
+  under a page takes no property at its create (``session.unmarked_note``).
+
+- After a query of Agent Memory, one line says that each row's page holds its lesson, which a query does not return
+  (``session.text_in_page``).
+
 - After a fact goes to Superseded, one note when no search of the session could find the pages that restate it (``settle.unsearched``).
 
 - When ``ingest`` loads, one note gives what a write takes from the binding files (``starttext.write_note``), so that none is read.
+- Then, and after a fetch in a session that writes, the query that says who wrote a wiki page, when only that query does (``session.author_note``).
 - PostToolUse on the ``Skill`` tool for ``abrain:digest``: the reads the typed command's hook would give (``runs.on_expand``).
 
 Prints nothing else. An error is reported on stderr with a non-zero exit, which Claude Code shows
@@ -68,11 +75,16 @@ def _markers(name, args):
     return out
 
 
-def give(event, name):
-    """The write note, when the skill that writes rows loads (``starttext.write_note``)."""
+def give(event, name, session_id):
+    """The write note, when the skill that writes rows loads (``starttext.write_note``), and who wrote the pages read so far (``session.author_note``)."""
     if str(name or "").strip().lstrip("/") == "abrain:ingest":
         import starttext
-        note = starttext.write_note(session.load_bindings()[0])
+        bindings = session.load_bindings()[0]
+        try:
+            packs = checks.load_packs()
+        except Exception:  # noqa: BLE001  (the write note needs none)
+            packs = None
+        note = "\n".join(n for n in [starttext.write_note(bindings)] + [session.author_note(session_id, c, b, packs) for c, b in bindings.items()] if n)
         if note:
             sys.stdout.write(json.dumps({"hookSpecificOutput": {"hookEventName": event, "additionalContext": note}}))
     return 0
@@ -86,7 +98,7 @@ def main() -> int:
         name = hook_input.get("command_name")
         for marker in _markers(name, hook_input.get("command_args")):
             session.set_marker(session_id, marker, "typed /%s" % name)
-        return give(event, name)
+        return give(event, name, session_id)
     if event != "PostToolUse":
         return 0
     tool_input = hook_input.get("tool_input") or {}
@@ -100,7 +112,7 @@ def main() -> int:
             note = runs.on_expand("digest", tool_input.get("args"), session_id, session.project_dir(hook_input))
             sys.stdout.write(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": note}}))
             return 0
-        return give(event, name)
+        return give(event, name, session_id)
     if hook_input.get("tool_name") == "AskUserQuestion":
         confirm.record(session_id, hook_input.get("tool_response"))
         if (session.session_dir(session_id) / "run" / "run.json").is_file():  # a command is open: setup reads its questions' answers
@@ -152,6 +164,12 @@ def main() -> int:
         path = hook_input.get("transcript_path")
         note = "\n".join(n for n in (settle.told(settle.unsearched(session_id, bindings, path, "told")),
                                      settle.pointed(settle.standing(session_id, bindings, path, "told"), "told")) if n)
+    if tool == "notion-fetch" and page and not note and checks.WRITE_MARKER in session.markers(session_id):
+        note = session.author_note(session_id, connection, bindings[connection], packs, page)
+    if tool == "notion-create-pages" and kept:
+        note = session.unmarked_note(session.unmarked_pages(session_id, connection, only=kept))
+    if tool == "notion-query-data-sources":
+        note = session.text_in_page(session_id, connection, kept, tool_input)
     if note:
         sys.stdout.write(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": note}}))
     return 0

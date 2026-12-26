@@ -97,6 +97,7 @@ def main() -> int:
                 if entry is None and session.database_read(session_id, connection, ident):
                     entry = {"pack_row": False, "database_read": True}  # a database fetched whole, not one of the brain's
                 context["targets"][ident] = entry
+            context["wikis_read"] = session.wikis_read(session_id, connection)  # read whole, and when
             context["place"] = lambda ident: rights.place(session_id, connection, ident)
             context["confirmed"] = rights.confirmed(session_id, connection, tool, tool_input, bindings[connection])
         agent = session.agent_of(session.project_dir(hook_input), bindings)

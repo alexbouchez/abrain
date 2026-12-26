@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """abrain reply check: the Stop hook that holds the end of a turn, on its last message.
 
-Two checks, and a third when it is turned on, one block at most per stop:
+Three checks, and a fourth when it is turned on, one block at most per stop:
 - a number of rows stated in the last message (« 4 décisions », « two Timeline rows ») comes with those rows listed:
   ``checks.count_mismatches`` counts the links to that database's rows in the lines that follow the number, each linked page's
   database as this session read it (``lib/session.py``), never Notion;
 - a value this session replaced comes with a search for the pages that restate it, among the session's own calls
   (``settle.unsearched``): held once per value; and no page this session has in hand still says it (``settle.standing``), once too;
+- a page this session made in a wiki says who wrote it in the wiki's property ``Written by`` (``session.unmarked_pages``), held once
+  per page: the same line already followed its create (``hooks/observe.py``);
 - with ``ABRAIN_VERIFY=on``, in a session nobody attends only (``verify.in_background``; elsewhere ``hooks/look.py`` does it in the
   background): verify before reporting (``lib/verify.py``), a second look by Sonnet, on a turn that wrote to the brain or read it, at
   the turn's writes and last message against what the session fetched or was told. Off, ``lib/verify.py`` is not imported.
@@ -67,6 +69,9 @@ def main() -> int:
     standing = [] if continued else settle.standing(session_id, bindings, hook_input.get("transcript_path"), "held", message)
     if standing:
         reasons.append(settle.pointed(standing, "held"))
+    unmarked = [] if continued else [i for c in bindings for i in session.unmarked_pages(session_id, c) if session.once(session_id, "unmarked", i)]
+    if unmarked:
+        reasons.append(session.unmarked_note(unmarked) + ". Then end the turn with a short message that reads alone")
     blocked, notice = verify.check(hook_input, session.session_dir(session_id)) if here else (None, None)
     if blocked:
         reasons.append(blocked)

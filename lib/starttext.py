@@ -49,7 +49,7 @@ _LAYOUT = (
     "it: Timeline / Evidence (the timeline: never edited; its Imported status is history), Decisions (the "
     "register: Status, Scope and Why; Proposed waits; an empty Status beside Imported status: an imported decision not yet reviewed), Facts & Beliefs (Kind "
     "fact, take, bet or hunch; Active or Superseded); Meetings and Sources: the evidence. Lasting knowledge: the wikis; the Brain "
-    "manual's Bootstrap index and schema page lists every base. Agent Memory holds agents' lessons and guardrails: an agent's own rows and "
+    "manual's Bootstrap index and schema page lists every base. Agent Memory holds agents' lessons, each in its page: an agent's own and "
     "the Global ones, which bear on a text for a person. Notion's own memory is a person's context, never authority on an entity.\n"
 )
 # GBrain's entity-scoped facts as information: an agent reads another client's decisions to understand them, never to apply them.
@@ -77,7 +77,7 @@ _KEEP = (
 )
 # Who wrote a page decides how it is read (GBrain's agent_written: https://github.com/garrytan/gbrain/blob/555ccfb/docs/guides/memory-trust.md).
 _WHO = (
-    "Written by, or a wiki page's last line: Agent, an AI's claim, checked against its source, no proof of itself; Person, a person's "
+    "Written by (query it on a wiki) or last line: Agent, an AI's claim, checked against its source, no proof of itself; Person, a person's "
     "word (before abrain 0.3.2, as Agent), their wiki page taking suggestions; none, nobody said: neither is rewritten or contradicted silently.\n"
 )
 _SESSION_ORDERS = _LAYOUT + _SCOPED + _WHO + _WHERE + _TOOLS + _KEEP
@@ -86,7 +86,7 @@ _SUBAGENT_ORDERS = (
     "abrain: each Notion workspace below follows GBrain's model: an entity page per entity, whose properties and compiled truth say where it "
     "stands; its timeline, decisions, facts and takes are rows of Timeline / Evidence, Decisions and Facts & Beliefs linked to it; lasting "
     "knowledge is in the wikis, and the Brain manual's Bootstrap index and schema page lists every base; Agent Memory holds agents' "
-    "lessons. A Timeline row's Imported status is history; an empty Decisions Status beside Imported status is an imported decision not yet "
+    "lessons, each in its page. A Timeline row's Imported status is history; an empty Decisions Status beside Imported status is an imported decision not yet "
     "reviewed. Notion's own memory is a person's context, never authority on an entity. "
     "The plugin's notion-search and notion-ai-search take connection, the connection name below, and data_source_url or page_url to narrow "
     "them, or neither for the whole workspace.\n"

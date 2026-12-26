@@ -32,6 +32,7 @@ Reading and searching are never restricted.
 | A list or an object sent as text (`pages`, `content_updates`, `properties`, `parent`) | Send the same call with that argument as JSON |
 | A required field is missing, or a row links to no entity | Fill it. The catch-all row takes what has no home |
 | A value that is not in a closed list, or a property the pack does not declare | Use a declared one |
+| The line `Written by: ...` in the text of a row | The row has the property |
 | A new row or entity page whose `Written by` is not `Agent` | Set `Agent`, also when the page reports your words. A registered agent names itself in `Agent` too. See [who wrote a page](workspace.md#who-wrote-a-page) |
 | Writing `Written by: Person`, or changing `Written by` on a page that exists | Leave it. `Person` is your own mark: you set it, or correct a wrong one, in Notion |
 
@@ -64,7 +65,10 @@ A subagent writes with the skills its parent session loaded.
 | Moving or deleting one of these rows, or restoring an old version of it | The record would change without a trace |
 | Marking a decision or a fact superseded before its replacement exists | The current value would be lost |
 | Any other change to an active fact, except retracting it or settling a bet | The old value stays readable |
-| An Agent Memory row that does not enter as `To validate`, or has no scope or agent | A person says yes before other agents follow it. See [when it asks you](#when-it-asks-you) |
+| An Agent Memory row with no scope or agent, or that enters `Superseded` | Other agents have to know whom it is for |
+| Several Agent Memory rows created `Active` in one call, or one with a text over 3,000 characters | You say yes to one text, shown whole. See [when it asks you](#when-it-asks-you) |
+| A new Agent Memory row with an empty page, or a title over 80 characters | The page holds the lesson. A whole remark in the title is cut in every list |
+| Moving or deleting an active lesson, or restoring an old version of it | Other agents follow it. It is changed or retired on the row |
 
 ## On the Inbox
 
@@ -83,15 +87,19 @@ The last rule covers the whole session: the guard cannot see which sentence a de
 | Refused | Why |
 |---|---|
 | Creating or rewriting a page without a `Sources` section that links something | Lasting knowledge has to be checkable |
-| Creating or rewriting a page without the line `Written by: Agent` | It says who wrote the page, where a wiki page can say it |
-| An edit that removes, changes or adds a `Written by` line, or writes `Written by: Person` | The line may be yours |
-| Replacing the whole text of a page that has no `Written by` line | The page may be yours. Claude changes the sentence concerned |
+| A line `Written by: ...` in the text of a page | The page has the property `Written by`. Claude sets it to `Agent` right after making the page |
+| Editing the text or the title of a page, or sending it to the Trash, before the session knows who wrote it | It may be yours, and reading the page does not show its `Written by`. A session that writes is given the exact query that does, and the refusal repeats it |
+| Setting `Written by` to `Person`, or changing it on a page Claude did not make | It is your mark |
+| Removing an old line `Written by: Agent` before the property says the same | Who wrote the page would be lost. Removing `Written by: Person` is always refused |
+| Replacing the whole text of a page that is not marked `Agent` | The page may be yours. Claude changes the sentence concerned |
 
-This covers the company's main wiki, the wikis recorded in the binding, and pages under an entity page.
+When Claude makes a page and does not set `Written by`, it is told so at once, and once more before the turn ends.
+
+This covers the company's main wiki and the wikis recorded in the binding. A page outside the databases counts as in one of them until something proves the contrary: the list of the pages above it, the entity page that lists it, or the wikis' own answer. An ordinary page two levels deep or more therefore costs one short query for each recorded wiki before its first edit. A page under an entity page has no such property: there, and in a workspace [not rebuilt since 0.5.0](install.md#update), a page ends with the line `Written by: Agent`, the guard refuses one without it, and an edit neither adds, changes nor removes the line.
 
 ## On your own pages
 
-A page of your own is a wiki page, or any page outside the databases, that says `Written by: Person` when Claude reads it. See [what is yours, what is Claude's](workspace.md#what-is-yours-what-is-claudes).
+A page of your own is a wiki page, or any page outside the databases, that says `Written by: Person` when Claude looks: in its properties, or in its last line. See [what is yours, what is Claude's](workspace.md#what-is-yours-what-is-claudes).
 
 | Refused | The fix it gives |
 |---|---|
@@ -185,7 +193,8 @@ These writes are put to you, with the reason:
 - clearing the `Sensitive` mark of a row, or replacing it by one that more people may see. The row is judged as it was before the write, so clearing the mark and sharing the row in one go is asked too;
 - creating or sharing a row, or linking one to a new source, when a record it cites is marked `Sensitive` and some of the row's readers cannot open that record. The question names both;
 - in a session that digests the Inbox, rejecting or superseding a decision, and superseding or retracting a fact. Accepting one is asked in every session, above;
-- setting a lesson of Agent Memory to `Active`, or changing one that is active: other agents follow it. Retiring one is not asked.
+- a new lesson of Agent Memory, before it is written: other agents follow it. The question shows its title and its whole text, and it is the only one: on a yes the row is `Active`, on a no there is no row. When nobody can answer, it is written `To validate` instead;
+- setting a waiting lesson to `Active`, or changing one that is active, its page's text included. The question shows the text, or what changes in it. Over 3,000 characters, it shows the start and gives the link. Retiring one is not asked.
 
 How the question reaches you depends on Claude Code's permission mode:
 
@@ -193,7 +202,7 @@ How the question reaches you depends on Claude Code's permission mode:
 |---|---|
 | Manual, accept edits, auto | Claude Code [shows you the call and the reason](https://code.claude.com/docs/en/hooks#pretooluse-decision-control), and waits. In auto mode its documentation says "normally" |
 | Bypass permissions, plan | Claude Code's documentation does not say that a hook's question still shows in bypass mode, and [plan mode can run without prompts too](https://code.claude.com/docs/en/permission-modes#actions-no-mode-auto-approves). So the guard refuses the write and gives Claude a question to put to you with its question tool, which does wait for you. If you choose `Yes, write it`, that exact write goes through, once |
-| Don't ask, or a run with nobody there | The write is not made |
+| Don't ask, or a run with nobody there | The write is not made. Claude then writes a new lesson as `To validate`, and gives you its text and link |
 
 This rests on Claude Code's documentation and on tests of the hooks. It has not been tried on every surface where Claude Code runs. It does not hold for a row changed in the Notion app or from a session without the plugin, nor if you installed something that answers Claude Code's questions for you.
 
@@ -208,7 +217,8 @@ This rests on Claude Code's documentation and on tests of the hooks. It has not 
 - **Comments, attachments, folders, favourites, calendar events.** They do not change a page's text, so they pass. An agent whose rights you chose is held further: a comment follows its page. A folder, a calendar event, a comment changed or deleted, and a message to another agent name no page the guard can judge, so they are always put to you. A file sent to Notion as an attachment names no page and is not asked: it is judged when a page or a comment takes it, and Notion deletes it if none does.
 - **What an agent reads.** Its rights limit what it writes. It reads everything your Notion account can read.
 - **An agent's rights, changed outside.** A session that edits the binding file or the repository's abrain lines with another tool is not seen by the guard. Rights changed by hand in Notion reach a Mac at its next `/abrain:connect`, and nothing tells it before.
-- **Who wrote a page outside this structure.** Claude is told to end it with the line `Written by: Agent`; nothing checks it.
+- **Who wrote a page outside this structure.** Claude is told to end it with the line `Written by: Agent`, or to set `Written by` when the page is in a database that has it; nothing checks that it did. In such a database, once the session has seen the property, the guard refuses the line.
+- **A wiki nobody recorded.** The guard knows a wiki by the binding. In another one, or in a page not turned into a wiki, only the typed line marks a page as yours.
 - **A private source repeated elsewhere, in most cases.** The guard asks only when the row links the source, the source is marked `Sensitive`, and Claude read it in the session. It says nothing of a sentence retyped with no link, of a source Claude did not read, or of one cited by a row that this row cites. A link in a row's text counts when the row is created, not when the text changes or the row is shared later. It also says nothing of a source that only you can open but that is not marked: the row of a conversation is always private to you, so it would ask at almost every write.
 - **Whether you really said it.** To tell a decision you state from one found elsewhere, the guard looks at what the row cites: this conversation, or a meeting, a mail, a page. It cannot check that Claude cited the right one. When a row names its source in its text alone, the guard cannot tell, and lets it pass.
 - **Whether a sentence is true.** It checks shape, sources and access. The [second look](how-it-works.md#the-second-look), off unless you turn it on, compares the reply with what was read, and can miss things too.

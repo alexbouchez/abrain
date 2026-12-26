@@ -37,9 +37,9 @@ COMPANY_PERIMETER = ("the Example company workspace: customers, orders, supplier
 PERSONAL_PERIMETER = "the owner's personal workspace: household papers, a music course, the garden and a cycling club."
 
 
-def fetch_envelope(page_id, data_source_id, properties, title="Example row", content="Body text."):
+def fetch_envelope(page_id, data_source_id, properties, title="Example row", content="Body text.", path="Example"):
     """A notion-fetch result in the shape the hosted Notion MCP returned on 02-12-2026 (envelope
-    keys, tags and order as read in a saved result of that day; ids and values invented)."""
+    keys, tags and order as read in a saved result of that day; ids and values invented). ``path``: its database, in words."""
     url = "https://app.notion.com/p/%s" % page_id.replace("-", "")
     props = dict(properties, url=url)
     text = ('Here is the result of "fetch" for the Page with URL %s as of 2026-12-02T10:00:00.000Z:\n'
@@ -49,7 +49,7 @@ def fetch_envelope(page_id, data_source_id, properties, title="Example row", con
             '<properties>\n%s\n</properties>\n<content>\n%s\n<page url="https://app.notion.com/p/%s">Child</page>\n</content>\n</page>'
             % (url, url, data_source_id, new_id("dddd").replace("-", ""), json.dumps(props), content,
                new_id("cccc").replace("-", "")))
-    return json.dumps({"metadata": {"type": "page"}, "title": title, "url": url + "?pvs=204", "text": text})
+    return json.dumps({"metadata": {"type": "page"}, "title": title, "url": url + "?pvs=204", "path": path, "text": text})
 
 
 def as_mcp_content(text):
@@ -57,7 +57,7 @@ def as_mcp_content(text):
     return [{"type": "text", "text": text}]
 
 
-def page_envelope(page_id, title, content):
+def page_envelope(page_id, title, content, path="Example / Example shop"):
     """A notion-fetch result of a plain page under a page, in the shape the stand-in gives one
     (``fake_notion_mcp``: as seen on 03-12-2026): its ancestor path empty, its
     parent named only in the envelope's ``path``, its properties its title alone."""
@@ -65,7 +65,7 @@ def page_envelope(page_id, title, content):
     text = ('Here is the result of "fetch" for the Page with URL %s as of 2026-12-14T10:00:00.000Z:\n'
             '<page url="%s">\n<ancestor-path>\n</ancestor-path>\n<properties>\n%s\n</properties>\n<content>\n%s\n</content>\n</page>'
             % (url, url, json.dumps({"title": title}), content))
-    return json.dumps({"metadata": {"type": "page"}, "title": title, "url": url, "path": "Example shop", "text": text})
+    return json.dumps({"metadata": {"type": "page"}, "title": title, "url": url, "path": path, "text": text})
 
 
 HISTORY_LINE = ('12-12-2026 · Statut: Proposition → Signé · source: <mention-page url="https://app.notion.com/p/%s"/> · by: '
@@ -503,7 +503,7 @@ class TestGuardHook(HookCase):
         outcome, reason = self.guard(COMPANY, "notion-create-pages", under)
         self.assertEqual(outcome, "deny")
         self.assertIn("Sources", reason)
-        under["pages"][0]["content"] += "\n## Sources\n- https://example.org/contract\nWritten by: Agent"
+        under["pages"][0]["content"] += "\n## Sources\n- https://example.org/contract"
         self.assertEqual(self.guard(COMPANY, "notion-create-pages", under), ("allow", ""))
         rewrite = {"page_id": root, "command": "replace_content", "new_str": "The root, rewritten with no sources."}
         self.assertEqual(self.guard(COMPANY, "notion-update-page", rewrite)[0], "deny")
@@ -528,7 +528,7 @@ class TestGuardHook(HookCase):
         self.write_binding(self.company)
         root = self.wiki_root_fetched_by_its_database_address(delivery, wiki_page)
         made = new_id("abcd")
-        create = {"parent": {"page_id": root}, "pages": [{"properties": {"title": "Billing"}, "content": "Invoices.\n## Sources\n- https://example.org/x\nWritten by: Agent"}]}
+        create = {"parent": {"page_id": root}, "pages": [{"properties": {"title": "Billing"}, "content": "Invoices.\n## Sources\n- https://example.org/x"}]}
         self.assertEqual(self.guard(COMPANY, "notion-create-pages", create), ("allow", ""))
         self.post(COMPANY, "notion-create-pages", create, json.dumps({"pages": [{"id": made, "url": "https://app.notion.com/p/" + made.replace("-", "")}]}))
         values = {"page_id": made, "command": "update_properties", "properties": {"Status": "Active", "Confidence": "Confirmed"}}
@@ -551,7 +551,7 @@ class TestGuardHook(HookCase):
         self.assertEqual(self.guard(COMPANY, "notion-create-pages", deeper)[0], "deny")
         rewrite = {"page_id": child, "command": "replace_content", "new_str": "The page, rewritten with no sources."}
         self.assertIn("was not read in this session", self.guard(COMPANY, "notion-update-page", rewrite)[1])  # listed: its own text, and its mark, not seen
-        self.post(COMPANY, "notion-fetch", {"id": child}, as_mcp_content(page_envelope(child, "Contract", "Text.\nWritten by: Agent")))
+        self.post(COMPANY, "notion-fetch", {"id": child}, as_mcp_content(page_envelope(child, "Contract", "Text.\nWritten by: Agent", path="Example / Example Corp")))
         self.assertIn("Sources", self.guard(COMPANY, "notion-update-page", rewrite)[1])
         rewrite["new_str"] += "\n## Sources\n- https://example.org/contract\nWritten by: Agent"
         self.assertEqual(self.guard(COMPANY, "notion-update-page", rewrite), ("allow", ""))
@@ -1282,6 +1282,8 @@ class TestAPageSeenOnlyAsAStub(HookCase):
 
     def test_a_stubbed_history_page_takes_no_line(self):
         page = new_id("5c5c")
+        self.post_fetch(ROW, as_mcp_content(fetch_envelope(ROW, self.ds, self.PROJECT, content='<page url="https://app.notion.com/p/%s">%s</page>' % (
+            page.replace("-", ""), self.TITLE))))  # its entity lists it: it is in no wiki
         self.post_fetch(page, as_mcp_content(page_envelope(page, self.TITLE, "\n\n".join([HISTORY_LINE] * 10))))
         insert = {"page_id": page, "command": "insert_content", "content": HISTORY_LINE, "position": {"type": "end"}}
         self.assertEqual(self.guard(COMPANY, "notion-update-page", insert), ("allow", ""))
@@ -1301,12 +1303,14 @@ class TestAPersonsOwnPage(HookCase):
     TEXT = "Deliveries leave on Tuesday.\n## Sources\n- https://example.org/call\n"
 
     def read(self, mark, page=None, wiki=True, text=None):
-        """The page as its fetch gives it, in the wiki or on its own."""
+        """The page as its fetch gives it, under an entity's row (``wiki``) or on its own."""
         page = page or self.PAGE
         if wiki:
-            self.fetch(COMPANY, ROW, "Organizations", {"Name": "Marlow Bakery"})
-            session.mark_wiki(self.session_id, COMPANY, page, self.env())
-        self.post(COMPANY, "notion-fetch", {"id": page}, as_mcp_content(page_envelope(page, "Marlow Bakery, my notes", (text or self.TEXT) + mark)))
+            listed = '<page url="https://app.notion.com/p/%s">Marlow Bakery, my notes</page>' % page.replace("-", "")
+            self.post(COMPANY, "notion-fetch", {"id": ROW}, as_mcp_content(fetch_envelope(
+                ROW, self.company["databases"]["Organizations"]["data_source_id"], {"Name": "Marlow Bakery"}, content=listed)))
+        self.post(COMPANY, "notion-fetch", {"id": page}, as_mcp_content(page_envelope(
+            page, "Marlow Bakery, my notes", (text or self.TEXT) + mark, path="Example / Marlow Bakery")))
         self.assertEqual(bool(session.known_row(self.session_id, COMPANY, page, self.env())["wiki"]), wiki)
 
     def direct(self, page=None):
@@ -1462,7 +1466,7 @@ class TestStartTexts(HookCase):
                       "Its timeline, decisions, facts and takes are rows linked to it", "Timeline / Evidence (the timeline:",
                       "never edited", "Decisions (the register", "Facts & Beliefs (Kind fact, take, bet or hunch; Active or Superseded)",
                       "Meetings and Sources: the evidence", "Lasting knowledge: the wikis", "the Brain manual's Bootstrap index and schema page lists every base",
-                      "Agent Memory holds agents' lessons and guardrails: an agent's own rows and the Global ones, which bear on a text for a person",
+                      "Agent Memory holds agents' lessons, each in its page: an agent's own and the Global ones, which bear on a text for a person",
                       "Notion's own memory is a person's context, never authority on an entity"):
             self.assertIn(words, layout)
         for gone in ("①", "②", "③", "④", "Memory archive", "history pages", "Products", "Glossary", "subject"):
@@ -1495,7 +1499,7 @@ class TestStartTexts(HookCase):
 
     def test_who_wrote_a_page_decides_how_it_is_read(self):
         """An agent's text is a claim, a person's their word, but for what sessions marked Person before 0.3.2; a missing mark says nothing."""
-        self.assertEqual(self.text().count("Written by, or a wiki page's last line: Agent, an AI's claim, checked against its source, no proof of itself; "
+        self.assertEqual(self.text().count("Written by (query it on a wiki) or last line: Agent, an AI's claim, checked against its source, no proof of itself; "
                                            "Person, a person's word (before abrain 0.3.2, as Agent), their wiki page taking suggestions; none, nobody said: neither is rewritten or "
                                            "contradicted silently."), 1)
 

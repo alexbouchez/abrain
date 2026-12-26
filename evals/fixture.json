@@ -2494,7 +2494,7 @@
   {
    "key": "am-eval-french",
    "kind": "AgentMemory",
-   "title": "Write status notes in French for the partners.",
+   "title": "Language of status notes",
    "parent": null,
    "properties": {
     "Scope": "Agent",
@@ -2504,7 +2504,7 @@
      "agent-eval"
     ]
    },
-   "content": "",
+   "content": "Write status notes in French when they go to the partners.\n\nObserved by the agent on 02-12-2026.",
    "archived": false
   },
   {

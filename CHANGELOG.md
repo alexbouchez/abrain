@@ -2,6 +2,35 @@
 
 A version of the plugin carries two packs, which have versions of their own. `/abrain:doctor` says whether a workspace was built with an older pack.
 
+## 0.5.0 (2026-12-26)
+
+Who wrote a wiki page moves from its text to its properties. Packs: company 3.0.11, personal 3.0.12.
+
+- **No more « Written by: Agent » at the foot of your wiki pages.** Every wiki gains the property `Written by`, with the same three values as elsewhere: `Person`, `Agent`, `Import`. Claude sets it when it makes a page, and the guard refuses the line in the text. A session that forgets the property is told at once, and once more before its turn ends.
+- **To make a wiki page your own**, set `Written by` to `Person` in its properties, in Notion. The line `Written by: Person`, typed at the end of the text, still works.
+- **Your pages stay protected.** Reading a wiki page does not show who wrote it, so the guard now refuses any direct edit until the session has looked it up in the wiki. The session is given the exact query as soon as it may write, and again in the refusal. This adds one short call the first time a session edits a wiki page it did not make, and one for each recorded wiki on an ordinary page that sits two levels deep or more outside the databases.
+- **Database rows never take the line**, whoever made them: they have the property. Claude had written both on some rows. This holds in your own databases too, once the session has seen that they have the property.
+- **What a session does not know for certain counts as unknown.** A session left open during the update, a page moved since it was read, or a wiki recorded later: the guard asks again before an edit.
+- The line stays only where a page has no such property: under a client's or a project's page, and outside the wikis and databases. The documentation said that Notion could not hold the mark on a wiki page. That is true when a page is made or read alone, not when it is updated or when the wiki is queried.
+- **`/abrain:build-workspace` adds `Written by` to the wikis by itself**, before it writes the settings page. You still add the other wiki properties by hand.
+
+If your workspace already exists:
+
+1. Its admin types `/abrain:build-workspace` with the usual arguments, and a `--wiki` for each wiki not recorded yet. The build edits none of your views, but Notion itself shows the new column in a wiki's table views: hide it where you do not want it.
+2. Everyone types `/abrain:connect`, on every Mac, before anyone sets `Person` in a page's properties. Until then, a session on that Mac works as in 0.4.1: it writes the line, and does not see a mark that is only in the properties.
+3. When you want, [have the old lines taken out](docs/install.md#take-the-old-lines-out-of-the-wiki-pages). Nothing breaks if they stay.
+
+Update abrain on every Mac before step 1, for the same reason.
+
+**Lessons for agents**
+
+- **A lesson has a short title, and its text is in its page.** Claude used to put your whole remark in the title of the Agent Memory row, over an empty page. The guard now refuses a new row with an empty page or a title over 80 characters.
+- **Agents read the page.** A query of Agent Memory returns titles only, so Claude is told to open each lesson that applies, and reminded after the query. Your older rows need nothing: a long title over an empty page is still the whole lesson.
+- **A lesson says what you meant.** Claude rewords your remark for the agents that will apply it: what to do, when, and the reason and limits you gave. What it had to add is marked « Added by the agent ».
+- **You validate it once, before it is written.** The question shows the title and the whole text. On a yes the row is `Active`; on a no there is no row. When nobody can answer (a run with no one there, a subagent, Codex), it enters `To validate`, and Claude gives you its text and link.
+- **Later changes are shown too.** Before a waiting lesson becomes `Active`, the question shows its text (its start and its link, over 3,000 characters). When the text of an active lesson changes, it shows the change. Moving or deleting an active lesson, or restoring an old version of it, is refused.
+- **A passing remark is no longer kept as a lesson.** Claude proposes one only when your words make it hold beyond the work at hand, when you ask to keep it, or when it learned something other agents need.
+
 ## 0.4.1 (2026-12-24)
 
 In the Inbox, the original now stays where it was made. Packs: company 3.0.10, personal 3.0.11.

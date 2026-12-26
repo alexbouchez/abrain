@@ -218,8 +218,8 @@ def guard(payload):
     if not outcome or outcome == checks.ALLOW:
         return 0
     if outcome == checks.ASK:
-        reason += (" | Codex has no way for the guard to ask: this session leaves the change unmade and tells the person, who makes it in Notion "
-                   "if they agree")
+        reason += (" | Codex has no way for the guard to ask: this session %s and tells the person, who makes it in Notion if they agree" % (
+            "sends the row with Status To validate, not Active," if checks.LESSON_ALONE in reason else "leaves the change unmade"))
     return deny(reason)
 
 

@@ -15,7 +15,7 @@ The chief-of-staff skill (`ea` in `mattpocock/skills`) keeps its memory in a wik
 - A dated event or claim (a merged pull request, a test result, what a subagent found about the project): a Timeline / Evidence row.
 - A stable fact or a take: a Facts & Beliefs row.
 - Where the project stands now: the hub's Compiled truth, rewritten in place.
-- A lesson for other agents: an Agent Memory row, scoped to this agent or to the project.
+- A lesson for other agents: an Agent Memory row, a short title and the lesson in its page (`${CLAUDE_PLUGIN_ROOT}/reference/lessons.md`), scoped to this agent or to the project.
 - A person's own preference: that person's Notion memory, through `/abrain:remember`.
 - An explanation no row holds (how a subsystem or a client's process works): a wiki page related to the hub.
 - How to build, run or change this repository's code: the repository's instruction files, because it tells the agent how to behave. It is not wiki.

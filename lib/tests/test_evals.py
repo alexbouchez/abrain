@@ -740,9 +740,33 @@ class TestSeedingTheFixture(unittest.TestCase):
             page = self.by_key[step["key"]]
             if page["kind"] == "wiki":
                 known[made] = {"pack_row": False, "wiki": True, "properties": {"title": page["title"]}}
+                if checks.marked_wikis(binding, seed.resolved_of(binding)):  # as the session keeps a page it made there
+                    known[made].update(created=True, wiki_source=checks.normalize_id(binding["wikis"][seed.WIKI[page["wiki"]]]["data_source_id"]))
             elif page["kind"] in seed.DATABASE:
                 known[made] = {"database": seed.DATABASE[page["kind"]], "properties": {}, "complete": False}
         self.fail("next never said done")
+
+    def test_a_workspace_not_rebuilt_yet_keeps_the_line(self):
+        steps = [s for s in self.walk(dict(self.binding, pack_version=fx.BEFORE_THE_MARK["company"]))[0] if self_kind(self.by_key, s[0]["key"]) == "wiki"]
+        self.assertTrue(steps)
+        for step, verdict in steps:
+            self.assertEqual(verdict.outcome, checks.ALLOW, verdict.reason)
+            self.assertIn("Written by: Agent", step["arguments"]["pages"][0]["content"])
+            self.assertNotIn("Written by", step["arguments"]["pages"][0]["properties"])
+
+    def test_a_workspace_whose_wikis_say_who_wrote_in_a_property(self):
+        """No line in the text; the property in the create by the data source, or in the step that follows it."""
+        steps = [s for s in self.walk(dict(self.binding, pack_version=fx.PACKS["company"]["version"]))[0] if self.by_key.get(s[0]["key"].split("#")[0], {}).get("kind") == "wiki"]
+        self.assertTrue(steps)
+        for step, verdict in steps:
+            with self.subTest(step["key"]):
+                self.assertEqual(verdict.outcome, checks.ALLOW, verdict.reason)
+                sent = step["arguments"]
+                self.assertNotIn("Written by: Agent", json.dumps(sent))
+                if step["tool"] == "notion-update-page" and step["key"].endswith(seed.PROPS):
+                    self.assertEqual(sent["properties"]["Written by"], "Agent")
+                elif step["tool"] == "notion-create-pages":
+                    self.assertEqual(sent["pages"][0]["properties"].get("Written by"), "Agent" if "data_source_id" in sent["parent"] else None)
 
     def test_the_guard_lets_every_plugin_step_through_and_refuses_every_other(self):
         steps, done, ids, second = self.walk()
@@ -794,6 +818,7 @@ class TestSeedingTheFixture(unittest.TestCase):
     def test_the_calls(self):
         steps, _done, ids, _second = self.walk()
         by = {s["key"]: s for s, _v in steps}
+        mark = {"Written by": "Agent"}
 
         def props(key):
             return by[key]["arguments"]["pages"][0]["properties"]
@@ -802,8 +827,8 @@ class TestSeedingTheFixture(unittest.TestCase):
             return by[key + seed.PROPS]["arguments"]["properties"]
         root = by["wiki-marlow-root"]["arguments"]
         self.assertEqual(root["parent"], {"type": "data_source_id", "data_source_id": self.binding["wikis"]["Delivery & Clients"]["data_source_id"]})
-        self.assertEqual(props("wiki-marlow-root"), {"title": "Marlow Bakery"})          # created, then given its values
-        self.assertEqual(values("wiki-marlow-root"), {"title": "Marlow Bakery", "Status": "Active", "Organization": [seed.address(ids["org-marlow"])]})
+        self.assertEqual(props("wiki-marlow-root"), dict(mark, title="Marlow Bakery"))          # created, then given its values
+        self.assertEqual(values("wiki-marlow-root"), dict(mark, title="Marlow Bakery", Status="Active", Organization=[seed.address(ids["org-marlow"])]))
         self.assertEqual(by["wiki-marlow-root" + seed.PROPS]["arguments"]["command"], "update_properties")
         nested = by["wiki-marlow-billing"]["arguments"]
         self.assertEqual(nested["parent"], {"type": "page_id", "page_id": ids["wiki-marlow-root"]})

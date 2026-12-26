@@ -59,6 +59,7 @@ and a shared file rewritten by two of them loses entries.
 from __future__ import annotations
 
 import hashlib
+import html
 import json
 import os
 import re
@@ -456,7 +457,40 @@ _PARENT_DS = re.compile(r'<parent-data-source\s+url="([^"]+)"')
 # Every address of the ancestor path (a row's database or data source, a page above it): a row of a Notion wiki names its wiki as
 # ``<parent-database url=...>``, the wiki page's own id, where a row of a plain database names a ``<parent-data-source>``.
 _ANCESTOR = re.compile(r'<(?:parent|ancestor-\d+)-(?:database|data-source|page)\s+url="([^"]+)"')
+_ANCESTOR_TAG = re.compile(r'<(?:parent|ancestor-(\d+))-(database|data-source|page)\b([^>]*)>')
 _PROPERTIES = re.compile(r"<properties>\s*(\{.*?\})\s*</properties>", re.DOTALL)
+
+
+def _whole_chain(ancestors: str, path: str) -> bool:
+    """Whether a fetch names every page and database above its page: numbered without a gap, their titles being its place in words
+    (``path``), all of it: the top title alone may be that of two pages. A row's place gives the name of its data source or of its
+    database, and a fetch lists both (observed). Below another page a fetch names none of them."""
+    tags, places = _ANCESTOR_TAG.findall(ancestors), [""]
+    for at, (_number, kind, attributes) in enumerate(tags):
+        valued = notionread.tag_attributes(attributes.rstrip("/"))[0]
+        title = html.unescape(str(valued.get("title") or valued.get("name") or "")).strip()
+        if at and tags[at - 1][1] == "data-source" and kind == "database":
+            places = places + [" / " + title + place for place in above]
+        else:
+            above, places = places, [" / " + title + place for place in places]
+        if not title:
+            return False
+    return bool(tags) and [int(n or 1) for n, _, _ in tags] == list(range(1, len(tags) + 1)) and " / " + path.strip() in places
+
+
+def _fetched_path(value: Any, depth: int = 0) -> str:
+    """The place a fetch gives a page in words (« Wiki / Parent », its ``path`` key), all it says of a page below another one."""
+    if depth > 6:
+        return ""
+    if isinstance(value, str) and value.lstrip()[:1] in ("{", "["):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            return ""
+    if isinstance(value, dict) and isinstance(value.get("path"), str) and "url" in value:
+        return value["path"]
+    inner = value.values() if isinstance(value, dict) else value if isinstance(value, (list, tuple)) else ()
+    return next((found for found in (_fetched_path(v, depth + 1) for v in inner) if found), "")
 
 
 def parse_fetch(tool_response: Any) -> List[Tuple[str, dict]]:
@@ -494,12 +528,14 @@ def parse_fetch(tool_response: Any) -> List[Tuple[str, dict]]:
             child = checks.normalize_id(url)
             if child and child != page_id:
                 titles.setdefault(child, checks.plain_text(title.strip()))
-        return [(page_id, {"data_source_id": checks.normalize_id(parent.group(1)) if parent else None,
+        return [(page_id, {"data_source_id": checks.normalize_id(parent.group(1)) if parent else None, "path": _fetched_path(tool_response),
+                           "chain": _whole_chain(ancestors, _fetched_path(tool_response)),
                            "ancestor_ids": [i for i in (checks.normalize_id(u) for u in _ANCESTOR.findall(ancestors)) if i and i != page_id],
                            "properties": properties, "complete": True, "deleted": bool(tag.get("deleted")),
                            "children": children, "child_titles": titles,
                            "history_lines": checks.history_page_lines(body.split("</content>", 1)[0]),
-                           "body": body.split("</content>", 1)[0]})]
+                           "body": body.split("</content>", 1)[0],
+                           "shown": "<content>" in item or "<blank-page" in item})]
     return []
 
 
@@ -598,13 +634,14 @@ def parse_query(tool_input: dict, tool_response: Any) -> Tuple[Optional[str], Op
     return ds, db_id, rows
 
 
-def _result_ids(tool_response: Any) -> List[str]:
-    """The page ids of a query's own rows, the items of its ``results``: never a page that a row's value names."""
+def _result_rows(tool_response: Any) -> Tuple[List[Tuple[str, dict]], dict]:
+    """([(page id, row)] of a query's own rows, the items of its ``results``, and the result itself): never a page that a row's
+    value names. A row that holds its address alone counts: Notion leaves an empty property out."""
     for item in _decoded(tool_response):
         if isinstance(item, dict) and isinstance(item.get("results"), list):
-            found = (checks.normalize_id(str(row.get("url") or row.get("id") or "")) for row in item["results"] if isinstance(row, dict))
-            return [ident for ident in found if ident]
-    return []
+            found = ((checks.normalize_id(str(row.get("url") or row.get("id") or "")), row) for row in item["results"] if isinstance(row, dict))
+            return [(ident, row) for ident, row in found if ident], item
+    return [], {}
 
 
 def created_ids(tool_input: dict, tool_response: Any) -> List[str]:
@@ -676,11 +713,21 @@ def _kinds_of(packs: Optional[Dict[str, dict]], binding: Optional[dict], databas
     return {name: spec.get("type") for name, spec in (db or {}).get("properties", {}).items()}
 
 
+# What the session knows of the place of a page that is no row, kept through its later fetches: ``wiki``, it is part of a wiki or of
+# a knowledge tree. The others serve a workspace whose wikis say who wrote a page in their property Written by
+# (``checks.marked_wikis``): ``wiki_source``, the wiki it is in; ``outside``, the wikis it is in none of, a list, since a wiki may be
+# recorded later; ``under``, the place in words that the page listing it gives it, when that page alone says so (``_placed``);
+# ``alone``, that what is known of its place says nothing of the pages below it; ``path``, its place in words as its own fetch gives it; ``author``,
+# that property ("" when it was read empty); ``seen``, when the page was first read there.
+PLACE_KEYS = ("wiki", "wiki_source", "outside", "under", "alone", "path", "author", "seen")
+UNPLACED = "?"  # a knowledge or wiki page, of which the session does not know in which wiki it is, if any
+
+
 def _store(session_id: str, connection: str, page_id: str, database: Optional[str], pack_row: bool,
            properties: dict, complete: bool, source: str, env: Optional[Dict[str, str]] = None,
            title: Optional[str] = None, deleted: Optional[bool] = None,
            kinds: Optional[Dict[str, str]] = None, compiled_truth: Optional[str] = None,
-           marks: Optional[Iterable[str]] = None) -> Optional[dict]:
+           marks: Optional[Iterable[str]] = None, text: Optional[str] = None) -> Optional[dict]:
     """Keep what a call showed of a row. Only a full read (a fetch) may say a row is no pack
     row, or whether it is in the trash (``deleted``); a partial read keeps the trash state the
     last fetch saw, and never replaces the row of another pack database: a guess about the row
@@ -688,6 +735,7 @@ def _store(session_id: str, connection: str, page_id: str, database: Optional[st
     (``checks.stored_properties``), so a read in another mode does not seem to change them."""
     if not pack_row and not complete:
         return None
+    whole = complete  # this very read is a fetch; ``complete`` becomes what the row is known to be
     props = checks.stored_properties(checks._normalize_properties(properties, title), title, kinds)
     path = _page_file(session_id, page_id, env)
     old = _read_json(path) or {}
@@ -703,7 +751,9 @@ def _store(session_id: str, connection: str, page_id: str, database: Optional[st
     entry = {"connection": connection, "database": database, "pack_row": pack_row,
              "properties": props, "complete": complete, "source": source, "deleted": trashed,
              "at": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
-    if same_row and old.get("wiki"):
+    if same_row and not pack_row:
+        entry.update({k: old[k] for k in PLACE_KEYS if k in old})
+    elif same_row and old.get("wiki"):
         entry["wiki"] = True
     if source == "create" or (same_row and old.get("created")):
         entry["created"] = True  # written by this session: kept through its later reads and updates
@@ -719,6 +769,11 @@ def _store(session_id: str, connection: str, page_id: str, database: Optional[st
         entry["compiled_truth"] = compiled_truth
     elif same_row and not complete and isinstance(old.get("compiled_truth"), str):
         entry["compiled_truth"] = old["compiled_truth"]
+    # What a row says in its page (``checks.holds_text``), as its fetch or its creation showed it: kept by a partial read too.
+    if text is not None:
+        entry["text"] = text
+    elif same_row and not whole and isinstance(old.get("text"), str):
+        entry["text"] = old["text"]
     _write_json(path, entry)
     return entry
 
@@ -744,43 +799,177 @@ def mark_history(session_id: str, connection: str, page_id: Any, lines: Optional
                  env: Optional[Dict[str, str]] = None, unread: str = "") -> None:
     """Remember a page as an entity's history page (never ``wiki``), with the ④ lines it holds when
     they were read (``lines``); ``None`` keeps the count already known, if any."""
+    def change(old):
+        old.pop("wiki", None)
+        old["history"] = True
+        old["history_lines"] = lines if lines is not None else old.get("history_lines")
+    _on_page(session_id, connection, page_id, env, change, unread, "listed under an entity")
+
+
+def _on_page(session_id: str, connection: str, page_id: Any, env: Optional[Dict[str, str]], change: Any, unread: str = "",
+             source: str = "listed under a wiki page") -> None:
+    """``change`` what is known of a page that is no row of a pack database; one not known yet is known by its place alone (``unread``)."""
     ident = checks.normalize_id(str(page_id or ""))
     if not ident:
         return
     path = _page_file(session_id, ident, env)
     old = _read_json(path)
-    if isinstance(old, dict) and old.get("connection") == connection:
-        if old.get("pack_row"):
-            return  # a row of a pack database is no history page
-        old.pop("wiki", None)
-        old["history"] = True
-        old["history_lines"] = lines if lines is not None else old.get("history_lines")
-        _write_json(path, old)
+    if not isinstance(old, dict) or old.get("connection") != connection:
+        old = {"connection": connection, "database": None, "pack_row": False, "properties": {}, "complete": False, "source": source,
+               "deleted": False, "unread": unread, "at": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
+    if old.get("pack_row"):
         return
-    _write_json(path, {"connection": connection, "database": None, "pack_row": False, "properties": {}, "complete": False,
-                       "source": "listed under an entity", "deleted": False, "history": True, "history_lines": lines, "unread": unread,
-                       "at": time.strftime("%Y-%m-%dT%H:%M:%S%z")})
+    change(old)
+    _write_json(path, old)
 
 
 def mark_wiki(session_id: str, connection: str, page_id: Any, env: Optional[Dict[str, str]] = None, unread: str = "") -> None:
     """Remember a page as part of a knowledge tree or of the company wiki (the cache key keeps
     the name ``wiki``): one the session saw listed under the wiki root, an entity's row or another
     such page, or made there itself. The guard then holds a page created under it, and an edit of
-    it, to the sources section."""
-    ident = checks.normalize_id(str(page_id or ""))
-    if not ident:
+    it, to the sources section. In which wiki it is, if any, is ``place_page``'s."""
+    _on_page(session_id, connection, page_id, env, lambda old: old if old.get("history") else old.update(wiki=True), unread)
+
+
+def place_page(session_id: str, connection: str, page_id: Any, marked: Iterable[str], env: Optional[Dict[str, str]] = None, source: str = "",
+               under: Optional[str] = None, unread: str = "", **known: Any) -> None:
+    """Remember in which of the ``marked`` wikis (``checks.marked_wikis``) a page is: ``source``, its data source, or none of them.
+    ``under``: the place in words that the page listing it gives it; None when the wiki, the page's own fetch or its creation says it, which holds
+    over a list. ``known``: what else the call showed (``author``, ``created``, ``alone``)."""
+    marked = sorted(marked)
+
+    def change(old):
+        held = (old.get("wiki_source") in marked or (isinstance(old.get("outside"), list) and set(marked) <= set(old["outside"]))) and _placed(old) is old
+        if under is None or not held or ("under" in old and not _was_read(old)):
+            for key in ("wiki_source", "outside", "under", "alone"):
+                old.pop(key, None)
+            old.update({"wiki_source": source} if source else {"outside": marked}, **({"under": under} if under is not None else {}))
+            if not source and under is None:
+                old.pop("author", None)
+        old.update(known)
+    if marked:
+        _on_page(session_id, connection, page_id, env, change, unread, "listed under a page")
+
+
+def _reread(session_id: str, connection: str, page_id: str, env: Optional[Dict[str, str]], path: str, chain: bool, **shown: Any) -> None:
+    """After a fetch of a page that is no row: its place in words, and what goes with it. A page found in another place than before
+    was moved, so where it was is known no more, nor who wrote it by the property of the wiki it was in; and a place that only the
+    list of the pages above it proved is known no more when a fetch does not show that list."""
+    def change(old):
+        if "path" in old and old["path"] != path:
+            for key in ("outside", "under", "alone", "seen") + (() if old.get("created") else ("wiki_source", "author")):
+                old.pop(key, None)
+        elif not chain and "under" not in old:
+            old.pop("outside", None)
+        old.update(shown, path=path)
+        old["fetched"] = time.time()
+        old.setdefault("seen", old["fetched"])
+    _on_page(session_id, connection, page_id, env, change)
+
+
+def _wiki_file(session_id: str, source: str, env: Optional[Dict[str, str]] = None) -> Path:
+    return session_dir(session_id, env) / "wikis" / (source + ".json")
+
+
+def _follow_reading(session_id: str, connection: str, source: str, data: dict, result: dict, every: bool, env: Optional[Dict[str, str]] = None) -> None:
+    """Follow a reading of a wiki, in rows mode: with no filter, from its first page of rows to its last; or filtered on a title alone,
+    when one page of rows holds every answer. A page that was there when the reading began, and that it should have returned and did
+    not, is not in that wiki. ``every``: each row returned gave its address; one that did not could be any page."""
+    if data.get("mode") != "rows" or set(data) - {"mode", "data_source_url", "filter", "filter_properties", "limit", "sort", "start_cursor"}:
         return
-    path = _page_file(session_id, ident, env)
-    old = _read_json(path)
-    if isinstance(old, dict) and old.get("connection") == connection:
-        if old.get("pack_row") or old.get("history"):
-            return  # a row of a pack database is no wiki page, nor a history page ever one
-        old["wiki"] = True
-        _write_json(path, old)
+    path, cursor, whole = _wiki_file(session_id, source, env), data.get("start_cursor"), result.get("has_more") is False and every
+    before = _read_json(path) or {}
+    if before.get("connection") != connection:
+        before = {"connection": connection}
+    if data.get("filter"):
+        title = _asked_title(data["filter"])
+        if title and whole and not cursor:
+            _write_json(path, dict(before, titles=dict(before.get("titles") or {}, **{title: time.time()})))
         return
-    _write_json(path, {"connection": connection, "database": None, "pack_row": False, "properties": {}, "complete": False,
-                       "source": "listed under a wiki page", "deleted": False, "wiki": True, "unread": unread,
-                       "at": time.strftime("%Y-%m-%dT%H:%M:%S%z")})
+    if cursor and cursor != before.get("next"):
+        return
+    began = before.get("began") if cursor else time.time()
+    _write_json(path, dict(before, began=began, next=result.get("next_cursor") if every else None, **({"whole": began} if whole else {})))
+
+
+def _asked_title(asked: Any) -> str:
+    """The title a filter asks for, when it asks for nothing else (``checks._author_query``)."""
+    one = asked.get("filters") if isinstance(asked, dict) and set(asked) == {"type", "operator", "filters"} else None
+    one = one[0] if isinstance(one, list) and len(one) == 1 and isinstance(one[0], dict) else {}
+    value = one.get("value") if isinstance(one.get("value"), dict) else {}
+    return str(value.get("value") or "") if one.get("propertyType") == "title" and one.get("operator") == "string_contains" and value.get("type") == "exact" else ""
+
+
+def wikis_read(session_id: str, connection: str, env: Optional[Dict[str, str]] = None) -> Dict[str, dict]:
+    """{data source: {"whole": when the last whole reading of that wiki began, "titles": {title: when it was asked for}}} (``_follow_reading``)."""
+    folder = session_dir(session_id, env) / "wikis"
+    entries = {path.stem: _read_json(path) for path in folder.glob("*.json")} if folder.is_dir() else {}
+    return {i: {"whole": e.get("whole") or 0, "titles": e.get("titles") or {}} for i, e in entries.items() if isinstance(e, dict) and e.get("connection") == connection}
+
+
+def _marking_file(session_id: str, env: Optional[Dict[str, str]] = None) -> Path:
+    return session_dir(session_id, env) / "marking.json"
+
+
+def _says_who_wrote(session_id: str, connection: str, source: Optional[str], names: Iterable[str], env: Optional[Dict[str, str]] = None) -> None:
+    """Remember a database the binding does not name whose rows have the property Written by, as its schema or one of its rows showed it."""
+    path = _marking_file(session_id, env)
+    held = _read_json(path) or {}
+    if source and checks.WRITTEN_BY in names and source not in (held.get(connection) or []):
+        _write_json(path, dict(held, **{connection: list(held.get(connection) or []) + [source]}))
+
+
+def unmarked_pages(session_id: str, connection: str, env: Optional[Dict[str, str]] = None, only: Optional[Iterable[str]] = None) -> List[str]:
+    """The pages this session made in a wiki that says who wrote them in its property Written by, and that do not say it yet."""
+    folder = session_dir(session_id, env) / "pages"
+    found = []
+    for path in sorted(folder.glob("*.json")) if folder.is_dir() else []:
+        entry = _read_json(path)
+        if (isinstance(entry, dict) and entry.get("connection") == connection and entry.get("created") and entry.get("wiki_source")
+                and not entry.get("deleted") and not entry.get("author") and (only is None or path.stem in only)):
+            found.append(path.stem)
+    return found
+
+
+def author_note(session_id: str, connection: str, binding: dict, packs: Optional[Dict[str, dict]], page_id: Any = None, env: Optional[Dict[str, str]] = None) -> str:
+    """The query that says who wrote a page this session read and may now edit, given before the guard has to refuse for it
+    (``checks.author_unknown``), once a page: ``page_id``, the page a fetch just showed, else the last three it showed, as a skill
+    that writes loads."""
+    resolved = _resolved_of(packs, binding)
+    if not resolved or not checks.marked_wikis(binding, resolved):
+        return ""
+    entries = {page_id: None} if page_id else {p.stem: _read_json(p) or {} for p in (session_dir(session_id, env) / "pages").glob("*.json")}
+    if not page_id:
+        read = [i for i, e in entries.items() if e.get("connection") == connection and e.get("fetched")]
+        entries = {i: None for i in sorted(read, key=lambda i: entries[i]["fetched"])[-3:]}
+    said = []
+    for ident in entries:
+        known = known_row(session_id, connection, ident, env)
+        asked = checks.author_unknown(known, binding, resolved, {"wikis_read": wikis_read(session_id, connection, env)}, ident, ahead=True) if known else None
+        if asked and not known.get("deleted") and not checks.persons_page(known) and once(session_id, "author", ident, env):
+            said.append("abrain: %s, %s" % (checks._page_named(known, resolved, {"page_id": ident}), asked))
+    return "\n".join(said)
+
+
+def once(session_id: str, what: str, ident: str, env: Optional[Dict[str, str]] = None) -> bool:
+    """True the first time a session says ``what`` of a page, False afterwards."""
+    path = session_dir(session_id, env) / "said.json"
+    said = _read_json(path) or {}
+    if ident in (said.get(what) or []):
+        return False
+    said[what] = list(said.get(what) or []) + [ident]
+    _write_json(path, said)
+    return True
+
+
+UNMARKED = ("abrain: %s, made in a wiki by this session, %s not say who wrote %s yet: send notion-update-page on %s, command update_properties, with "
+            "\"Written by\": \"Agent\" among its properties (its Status goes in the same call)")
+
+
+def unmarked_note(pages: List[str]) -> str:
+    many = len(pages) > 1
+    return UNMARKED % (", ".join("https://app.notion.com/p/" + i for i in pages), "do" if many else "does", "them" if many else "it",
+                       "each" if many else "it") if pages else ""
 
 
 def is_wiki_parent(session_id: str, connection: str, binding: dict, packs: Optional[Dict[str, dict]], page_id: Any = None,
@@ -788,22 +977,59 @@ def is_wiki_parent(session_id: str, connection: str, binding: dict, packs: Optio
     """Whether pages nested under this parent are knowledge or company wiki pages: the wiki root
     (its page, or its data source when it is a Notion wiki), the row of an entity database (a
     entity, whose knowledge tree hangs there), or a page already known as one of them."""
+    return wiki_place(session_id, connection, binding, packs, page_id, data_source_id, env=env) is not None
+
+
+def wiki_place(session_id: str, connection: str, binding: dict, packs: Optional[Dict[str, dict]], page_id: Any = None,
+               data_source_id: Any = None, marked: Iterable[str] = (), env: Optional[Dict[str, str]] = None) -> Optional[str]:
+    """None when the pages under this parent are no knowledge or wiki pages (``is_wiki_parent``), else their wiki's data source when
+    it is one of ``marked`` (``checks.marked_wikis``), "" when they are in none of those: under an entity's row, or where a line of
+    the text says who wrote; ``UNPLACED`` when the session cannot tell, for a page it knew before it recorded that."""
     wiki = (binding.get("pages") or {}).get("wiki") or {}
+    marked = set(marked)
+    held = lambda *ids: next((i for i in (checks.normalize_id(str(v or "")) for v in ids) if i in marked), "")  # noqa: E731
     source = checks.normalize_id(str(data_source_id or ""))
     if source:  # the company wiki's data source, or a v3 wiki the binding records
-        return source == checks.normalize_id(str(wiki.get("data_source_id") or "")) or bool(checks.recorded_wiki(binding, source))
+        if source == checks.normalize_id(str(wiki.get("page_id") or "")) and held(wiki.get("data_source_id")):
+            return held(wiki.get("data_source_id"))  # named by its page, as a view's address does
+        known = source == checks.normalize_id(str(wiki.get("data_source_id") or "")) or checks.recorded_wiki(binding, source)
+        return held(source, *[e.get("data_source_id") for e in checks.wiki_entries(binding).values()
+                              if source in {checks.normalize_id(str(e.get(k) or "")) for k in ("page_id", "database_id")}]) if known else None
     ident = checks.normalize_id(str(page_id or ""))
     if not ident:
-        return False
-    if ident == checks.normalize_id(str(wiki.get("page_id") or "")) or checks.recorded_wiki(binding, ident):
-        return True
-    entry = _read_json(_page_file(session_id, ident, env))
+        return None
+    name = checks.recorded_wiki(binding, ident)
+    if ident == checks.normalize_id(str(wiki.get("page_id") or "")) or name:
+        return held((checks.wiki_entries(binding).get(name) or {}).get("data_source_id") if name else None,
+                    wiki.get("data_source_id") if ident == checks.normalize_id(str(wiki.get("page_id") or "")) else None)
+    entry = _placed(_read_json(_page_file(session_id, ident, env)))
     if not isinstance(entry, dict) or entry.get("connection") != connection:
-        return False
+        return None
+    if entry.get("wiki_source") in marked:
+        return entry["wiki_source"]
     if entry.get("wiki"):
-        return True
+        return "" if _outside(entry, marked) else UNPLACED
     db = _pack_database(packs, binding, entry.get("database")) if entry.get("pack_row") else None
-    return bool(db and db["kind"] == "entity")
+    return (UNPLACED if entry.get("alone") else "") if db and db["kind"] == "entity" else None
+
+
+def _outside(entry: Optional[dict], marked: Iterable[str]) -> bool:
+    """Whether the pages below a page or a row are in none of the ``marked`` wikis, as far as its own place says it."""
+    entry = _placed(entry) or {}
+    return not entry.get("alone") and (bool(entry.get("pack_row")) or (isinstance(entry.get("outside"), list) and set(marked) <= set(entry["outside"])))
+
+
+def _was_read(entry: dict) -> bool:
+    """Whether a fetch showed the page itself, now or before this version, not only a page that lists it."""
+    return bool(entry.get("complete") or entry.get("fetched"))
+
+
+def _placed(entry: Optional[dict]) -> Optional[dict]:
+    """A page's entry without the place a page that lists it gave, once its own fetch does not give the same (``path``): a list may
+    show a page that sits elsewhere, and a fetch that gives no place confirms nothing. Until that fetch, the list is all there is."""
+    if not isinstance(entry, dict) or "under" not in entry or not _was_read(entry) or (entry.get("path") and entry["path"].strip() == entry["under"]):
+        return entry
+    return {k: v for k, v in entry.items() if k not in ("wiki_source", "outside", "under", "alone")}
 
 
 def remember_read(session_id: str, connection: str, tool: str, tool_input: dict, tool_response: Any,
@@ -815,6 +1041,8 @@ def remember_read(session_id: str, connection: str, tool: str, tool_input: dict,
         return []
     kept: List[str] = []
     resolved = _resolved_of(packs, binding)
+    marked, says = (checks.marked_wikis(binding, resolved), checks.marks_in_properties(binding, resolved)) if resolved else ({}, False)
+    place = lambda **parent: wiki_place(session_id, connection, binding, packs, marked=marked, env=env, **parent)  # noqa: E731
     if tool == "notion-fetch":
         for page_id, found in parse_fetch(tool_response):
             database, pack_row = _classify(binding, found["data_source_id"])
@@ -822,33 +1050,70 @@ def remember_read(session_id: str, connection: str, tool: str, tool_input: dict,
             compiled = checks.compiled_truth_text(found.get("body"), resolved) if db and db["kind"] == "entity" else None
             if _store(session_id, connection, page_id, database, pack_row, found["properties"], True, "fetch", env,
                       _title_of(packs, binding, database), deleted=found.get("deleted"), kinds=_kinds_of(packs, binding, database),
-                      compiled_truth=compiled, marks=None if pack_row else checks._wiki_marks(found.get("body"))):
+                      compiled_truth=compiled, marks=None if pack_row else checks._wiki_marks(found.get("body")),
+                      text=found["body"].strip() if pack_row and found["shown"] and checks.holds_text(database) else None):
                 kept.append(page_id)
-            if not pack_row and _history_title(resolved, (found.get("properties") or {}).get("title")):
+            history = not pack_row and _history_title(resolved, (found.get("properties") or {}).get("title"))
+            if history:
                 mark_history(session_id, connection, page_id, found.get("history_lines"), env)  # its lines, as this fetch showed them
-            elif (is_wiki_parent(session_id, connection, binding, packs, data_source_id=found["data_source_id"], env=env)
-                  or any(is_wiki_parent(session_id, connection, binding, packs, data_source_id=above, env=env)
-                         or is_wiki_parent(session_id, connection, binding, packs, page_id=above, env=env)
-                         for above in found.get("ancestor_ids") or [])):
-                mark_wiki(session_id, connection, page_id, env)  # a page of a root that is a Notion wiki, or under a page of one
-            if is_wiki_parent(session_id, connection, binding, packs, page_id=page_id, env=env):
-                titles = found.get("child_titles") or {}
-                for child in found.get("children") or []:  # the pages its index lists: history pages by their title, else wiki pages
+            above = [place(data_source_id=found["data_source_id"])] + [
+                p for i in found.get("ancestor_ids") or [] for p in (place(data_source_id=i), place(page_id=i))]
+            source, words = next((p for p in above if p and p != UNPLACED), ""), (found.get("path") or "").strip()
+            row_of_another = bool(found["data_source_id"]) and above[0] is None  # a database of its own, though it may sit in a wiki
+            if not pack_row:
+                if not history and any(p is not None for p in above):  # a page of a root that is a Notion wiki, or under a page of one
+                    mark_wiki(session_id, connection, page_id, env)
+                if says:
+                    names = found["properties"]
+                    _reread(session_id, connection, page_id, env, words, bool(found.get("chain")), exact=checks.exact_title(names.get("title")),
+                            row_of=found["data_source_id"] if row_of_another else None,
+                            **({"author": str(checks._first(names[checks.WRITTEN_BY]) or "")} if checks.WRITTEN_BY in names and not row_of_another else {}))
+                    if row_of_another:  # its rows are not the wiki's; what is below them may be
+                        place_page(session_id, connection, page_id, marked, env, **({} if found.get("chain") and not source else {"alone": True}))
+                        _says_who_wrote(session_id, connection, found["data_source_id"], names, env)
+                    elif source or found.get("chain"):
+                        place_page(session_id, connection, page_id, marked, env, source)
+            elif marked and source:  # a database of the brain that sits in a wiki
+                path = _page_file(session_id, page_id, env)
+                _write_json(path, dict(_read_json(path) or {}, alone=True))
+            where, entry = place(page_id=page_id), _read_json(_page_file(session_id, page_id, env))
+            title = str(checks.plain_text(checks._first(checks._normalize_properties(found["properties"], _title_of(packs, binding, database)).get(
+                _title_of(packs, binding, database) or "title"))) or "").strip()
+            titles, sits = found.get("child_titles") or {}, " / ".join(part for part in (words, title) if part)
+            for child in found.get("children") or []:  # the pages its index lists: history pages by their title, else wiki pages
+                if where is not None:
                     if _history_title(resolved, titles.get(child)):
                         mark_history(session_id, connection, child, None, env)
                     else:
                         mark_wiki(session_id, connection, child, env, unread="listed")  # whose text, and its mark, no fetch showed
+                if marked and title and ((where and where != UNPLACED) or where == "" or _outside(entry, marked)):  # they are where it is
+                    place_page(session_id, connection, child, marked, env, source=where or "", under=sits, unread="listed")
+        schema = notionread.parse_schema(tool_response) if says and checks.WRITTEN_BY in str(tool_response) and not kept else None
+        if schema and schema.get("data_source_id") and place(data_source_id=schema["data_source_id"]) is None and not _classify(binding, schema["data_source_id"])[1]:
+            _says_who_wrote(session_id, connection, schema["data_source_id"], schema["properties"], env)
     elif tool == "notion-query-data-sources":
         # Only a query of one pack database's data source, or of a view the binding lists among
         # that database's own views, is kept: another view or source says nothing certain about
         # the rows it returns.
         ds, db_id, rows = parse_query(tool_input, tool_response)
-        if ds and is_wiki_parent(session_id, connection, binding, packs, data_source_id=ds, env=env):
-            for page_id in _result_ids(tool_response):  # the place of a wiki's top page, which its own fetch does not name
+        wiki = place(data_source_id=ds or db_id) if ds or db_id else None
+        if wiki is not None and (ds or wiki):
+            data, (listed, result) = _query_data(tool_input), _result_rows(tool_response)
+            asked = data.get("filter_properties", "all")
+            # Only in rows mode does a column missing from a row mean an empty one: a view may hide the column.
+            shows = wiki and data.get("mode") == "rows" and (asked == "all" or (isinstance(asked, list) and checks.WRITTEN_BY in asked))
+            for page_id, row in listed:  # the place of a wiki's page, which its own fetch may not name; and who wrote it, when asked
                 mark_wiki(session_id, connection, page_id, env, unread="listed")
+                if wiki:
+                    said = {"author": str(checks._first(row.get(checks.WRITTEN_BY)) or "")} if shows or checks.WRITTEN_BY in row else {}
+                    place_page(session_id, connection, page_id, marked, env, source=wiki, unread="listed", **said)
+            if wiki and ds:
+                _follow_reading(session_id, connection, wiki, data, result, len(listed) == len(result.get("results") or []), env)
             return []
         database, pack_row = _classify(binding, ds, db_id)
         if not pack_row:
+            if says and ds:
+                _says_who_wrote(session_id, connection, ds, {name for _id, row in _result_rows(tool_response)[0] for name in row}, env)
             return []
         title, kinds = _title_of(packs, binding, database), _kinds_of(packs, binding, database)
         for page_id, found in rows:
@@ -861,31 +1126,34 @@ def remember_read(session_id: str, connection: str, tool: str, tool_input: dict,
             return []
         parent = tool_input.get("parent") if isinstance(tool_input.get("parent"), dict) else {}
         raw = parent.get("data_source_id") or parent.get("database_id")
-        if is_wiki_parent(session_id, connection, binding, packs, page_id=parent.get("page_id"), data_source_id=raw, env=env):
-            for page_id, page in zip(ids, pages):  # a page the session made in a wiki: its own children and edits are held to the sources
-                title = checks._page_title(checks._normalize_properties(page.get("properties")))
-                if _history_title(resolved, title):  # a history page it opened: the lines it was made with
-                    mark_history(session_id, connection, page_id, checks.history_line_count(page.get("content")), env)
-                else:
-                    mark_wiki(session_id, connection, page_id, env)
-            return ids
+        where = place(page_id=parent.get("page_id"), data_source_id=raw)
+        if marked and where in (None, UNPLACED) and not raw:
+            where = checks.placed_in(known_row(session_id, connection, parent.get("page_id"), env), binding, resolved) or where  # as the guard judged it (``checks._marked_parent``)
+        source = where if where and where != UNPLACED else ""
+        above = _read_json(_page_file(session_id, checks.normalize_id(str(parent.get("page_id") or "")) or "?", env))
+        outside = where == "" or (not raw and _outside(above, marked))
         database, pack_row = _classify(binding, checks.normalize_id(str(raw)) if raw else None)
-        if not pack_row:
-            if raw or notionread.created_pages(tool_response) is None or _classify(binding, checks.normalize_id(str(parent.get("page_id") or "")))[1]:
-                return []  # a database the binding does not list, or no list of the pages made: what they are is not certain
-            for page_id, page in zip(ids, pages):  # under a page, whatever it is: no row of a pack database
+        if where is None and not pack_row and (
+                raw or notionread.created_pages(tool_response) is None or _classify(binding, checks.normalize_id(str(parent.get("page_id") or "")))[1]):
+            return []  # a database the binding does not list, or no list of the pages made: what they are is not certain
+        if where is not None or not pack_row:  # a page the session made in a wiki, its own children and edits held to the sources; or under another page
+            for page_id, page in zip(ids, pages):
                 title = checks._page_title(checks._normalize_properties(page.get("properties")))
-                if _history_title(resolved, title):
-                    mark_history(session_id, connection, page_id, checks.history_line_count(page.get("content")), env, unread="created")
-                else:
-                    _write_json(_page_file(session_id, page_id, env), {
-                        "connection": connection, "database": None, "pack_row": False, "properties": {"title": title} if title else {},
-                        "complete": False, "source": "create", "deleted": False, "created": True, "unread": "created", "at": time.strftime("%Y-%m-%dT%H:%M:%S%z")})
+                unread = "" if where is not None else "created"
+                if _history_title(resolved, title):  # a history page it opened: the lines it was made with
+                    mark_history(session_id, connection, page_id, checks.history_line_count(page.get("content")), env, unread=unread)
+                elif where is not None:
+                    mark_wiki(session_id, connection, page_id, env)
+                _on_page(session_id, connection, page_id, env, lambda old: old.update(created=True, **({"properties": {"title": title}} if title and where is None else {})), unread, "create")
+                if source or outside:
+                    said = str(checks._first((page.get("properties") or {}).get(checks.WRITTEN_BY)) or "")
+                    place_page(session_id, connection, page_id, marked, env, source, **({"author": said} if said and source else {}))
             return ids
         title, kinds = _title_of(packs, binding, database), _kinds_of(packs, binding, database)
         for page_id, page in zip(ids, pages):
             if _store(session_id, connection, page_id, database, True, page.get("properties") or {}, False,
-                      "create", env, title, kinds=kinds):
+                      "create", env, title, kinds=kinds,
+                      text=str(page.get("content") or "") if checks.holds_text(database) and not page.get("template_id") else None):
                 kept.append(page_id)
     return kept
 
@@ -898,6 +1166,8 @@ def remember_write(session_id: str, connection: str, tool_input: dict, packs: Op
     (``notionread.is_async_task``: it may still fail) is not merged: the properties it wrote
     become unknown, and the row partial, so the next update that depends on them asks for a
     fetch."""
+    if tool_input.get("command") in checks.CONTENT_COMMANDS:
+        _forget_text(session_id, connection, tool_input, env)
     if tool_input.get("command") == "insert_content":
         return _count_insert(session_id, connection, tool_input, env, tool_response)
     if tool_input.get("command") == "update_content":
@@ -915,7 +1185,12 @@ def remember_write(session_id: str, connection: str, tool_input: dict, packs: Op
     kinds = _kinds_of(packs, (bindings or {}).get(connection), old.get("database"))
     written = checks._normalize_properties(tool_input["properties"], title)
     props = dict(old.get("properties") or {})
-    if notionread.is_async_task(tool_input, tool_response):
+    waits = notionread.is_async_task(tool_input, tool_response)
+    if old.get("wiki_source") and checks.WRITTEN_BY in written:  # the mark this session set; unknown again when the write may still fail
+        old.pop("author", None)
+        if not waits:
+            old["author"] = str(checks._first(written[checks.WRITTEN_BY]) or "")
+    if waits:
         for name in written:
             props.pop(name, None)
         old.update(properties=props, complete=False, source="update in the background", unsure=sorted(set(old.get("unsure") or []) | set(written)), at=time.strftime("%Y-%m-%dT%H:%M:%S%z"))
@@ -925,6 +1200,15 @@ def remember_write(session_id: str, connection: str, tool_input: dict, packs: Op
     old.update(properties=props, source="update", unsure=[n for n in old.get("unsure") or [] if n not in written], at=time.strftime("%Y-%m-%dT%H:%M:%S%z"))
     _write_json(path, old)
     return True
+
+
+def _forget_text(session_id: str, connection: str, tool_input: dict, env: Optional[Dict[str, str]]) -> None:
+    """After an edit of a row's page, the text its fetch showed is no longer what it says: unknown until the next fetch."""
+    page_id = checks.normalize_id(str(tool_input.get("page_id") or ""))
+    path = _page_file(session_id, page_id, env) if page_id else None
+    old = _read_json(path) if path else None
+    if isinstance(old, dict) and old.get("connection") == connection and old.pop("text", None) is not None:
+        _write_json(path, old)
 
 
 def _compiled_after_edit(session_id: str, connection: str, tool_input: dict, packs: Optional[Dict[str, dict]],
@@ -946,6 +1230,23 @@ def _compiled_after_edit(session_id: str, connection: str, tool_input: dict, pac
     old.update(source="update", at=time.strftime("%Y-%m-%dT%H:%M:%S%z"))
     _write_json(path, old)
     return True
+
+
+TEXT_IN_PAGE = ("abrain: the title of an %s row only names what it says, which its page holds: notion-fetch each of these rows that applies to the "
+                "work and whose page you have not read, before following it. When a page is empty, its title says it all.")
+
+
+def text_in_page(session_id: str, connection: str, pages: List[str], tool_input: Any = None, env: Optional[Dict[str, str]] = None) -> str:
+    """The note after a query of rows whose page holds what they say, a query returning properties alone; "" when nobody follows any
+    of them (To validate, Superseded). Said at each query: a page read by a subagent, or before a compaction, is not in the context."""
+    asked = json.dumps(tool_input, ensure_ascii=False)
+    waiting = '"enum_is"' in asked and "To validate" in asked and '"enum_is_not"' not in asked and "Active" not in asked
+    unsaid = "To validate" if waiting else "Active"  # a Status filtered on and not returned (doctor's list)
+    for page_id in pages:
+        row = known_row(session_id, connection, page_id, env) or {}
+        if checks.holds_text(row.get("database")) and str(checks._first(row["properties"].get("Status")) or unsaid) == "Active":
+            return TEXT_IN_PAGE % row["database"]
+    return ""
 
 
 def compiled_truth_room(session_id: str, connection: str, page_id: Any, bindings: Dict[str, dict], packs: Optional[Dict[str, dict]],
@@ -1135,6 +1436,14 @@ def stub_of(session_id: str, connection: str, page_id: Any, env: Optional[Dict[s
     return {"wording": record.get("wording"), "size": record.get("size"), "read": record.get("read") is True}
 
 
+def _moment(at: Any) -> float:
+    """The end of the second an entry was written, for one kept before ``seen`` was."""
+    try:
+        return time.mktime(time.strptime(str(at)[:19], "%Y-%m-%dT%H:%M:%S")) + 1
+    except ValueError:
+        return 0
+
+
 def known_row(session_id: str, connection: str, page_id: Any, env: Optional[Dict[str, str]] = None) -> Optional[dict]:
     """The cached entry of a page for ``context["pages"]``, or None."""
     ident = checks.normalize_id(str(page_id or ""))
@@ -1144,14 +1453,21 @@ def known_row(session_id: str, connection: str, page_id: Any, env: Optional[Dict
     if not isinstance(entry, dict) or entry.get("connection") != connection:
         return None
     if not entry.get("pack_row"):
+        entry = _placed(entry)
         return {"pack_row": False, "properties": entry.get("properties") or {}, "deleted": bool(entry.get("deleted")),
                 "wiki": bool(entry.get("wiki")), "history": bool(entry.get("history")), "history_lines": entry.get("history_lines"),
-                "marks": entry.get("marks"), "unread": str(entry.get("unread") or "")}
+                "marks": entry.get("marks"), "unread": str(entry.get("unread") or ""), "wiki_source": str(entry.get("wiki_source") or ""),
+                "outside": entry.get("outside") if isinstance(entry.get("outside"), list) else None, "path": str(entry.get("path") or ""),
+                "author": entry.get("author"), "created": bool(entry.get("created")), "exact": str(entry.get("exact") or ""),
+                "seen": entry.get("seen") or _moment(entry.get("at")), "fetched": entry.get("fetched"),
+                "row_says": bool(entry.get("row_of")) and entry["row_of"] in ((_read_json(_marking_file(session_id, env)) or {}).get(connection) or [])}
     known = {"database": entry.get("database"), "properties": entry.get("properties") or {},
              "complete": bool(entry.get("complete")), "deleted": bool(entry.get("deleted")),
              "created": bool(entry.get("created")), "unsure": entry.get("unsure") or []}
     if isinstance(entry.get("compiled_truth"), str):
         known["compiled_truth"] = entry["compiled_truth"]
+    if isinstance(entry.get("text"), str):
+        known["text"] = entry["text"]
     return known
 
 

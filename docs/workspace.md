@@ -95,7 +95,9 @@ A decision you state to Claude is recorded as Accepted. One found anywhere else 
 | `Valid from`, `Valid to` | When it holds |
 | `Resolved on`, `Outcome` | For a bet: when it was settled, and how |
 
-**Agent Memory.** A lesson enters as `To validate`. It becomes `Active`, and other agents follow it, once a person says so: in Notion, or by telling Claude, which [asks for a clear yes](guard.md#when-it-asks-you) first.
+**Agent Memory.** The title of a row names the lesson; its page holds it. Claude does not copy what you said: it rewords it for the agents that will apply it (what to do, when, and the reason and limits you gave), with your name and the date. What it had to add is marked « Added by the agent ». Claude proposes one only when you say that something holds beyond the work at hand ("always", "never", "from now on"), when you ask to keep it, or when it learned something other agents need. Any other remark is followed in the conversation and not kept as a lesson.
+
+You validate the text once. Before the row is written, [a question shows it to you whole](guard.md#when-it-asks-you): on a yes it is `Active` and other agents follow it, on a no nothing is written. When nobody is there to answer, it enters as `To validate`, and waits for a person's yes, in Notion or by telling Claude. Older rows whose title is the whole lesson still work.
 
 ## Who wrote a page
 
@@ -110,7 +112,11 @@ An AI should not read a page it wrote itself the way it reads yours. So a page c
 
 **One exception.** Before abrain 0.3.2, Claude itself wrote `Person` on some rows. On a row older than your update, Claude reads `Person` as `Agent`, until a person corrects or confirms it. This never concerns an entity page, Brand Kit or the Confidential register: nothing could write the mark there before. Claude can see when a row was created, but nothing in the workspace records the day you updated. So it takes a row created before 24 December 2026, the day of 0.3.2, as older, and asks you about a later one when it matters. Confirming an older row leaves nothing on it, so tell Claude when it matters.
 
-`Written by` is a property of every database but the Agents registry and the Inbox, where `Dropped by` says who left the text. On a wiki page it is the last line of the text, `Written by: Agent` or `Written by: Person`, because Notion sets no property of a wiki page when it is created under another page, and shows none when it is read.
+`Written by` is a property of every wiki and of every database but the Agents registry and the Inbox, where `Dropped by` says who left the text. Claude does not write it in the text of a page that has the property.
+
+**On a wiki page**, Notion's tools do not take the property when a page is made under another page, nor show it when they read one page. So Claude sets it just after making the page, and looks it up in the wiki's list of pages before its first edit of a page it did not make.
+
+**In a page's text**, the last line `Written by: Agent` remains only where a page has no such property: under a project's or a client's page, or outside the wikis and databases. Until abrain 0.5.0 it stood on every wiki page. [How the old lines leave](install.md#take-the-old-lines-out-of-the-wiki-pages).
 
 The mark says who made the page, not who wrote each sentence since. Notion's version history tells.
 
@@ -135,11 +141,11 @@ It also lists the lessons that wait for your yes. Each line has its link. When a
 | **Claude's records** | Timeline / Evidence, Decisions, Facts & Beliefs, Sources, Agent Memory | Writes them, under [the guard's rules](guard.md#on-evidence-decisions-and-facts) |
 | **Yours, kept up to date by Claude** | Entity pages (projects, people, organizations, deals, dossiers, concepts), Tasks, Meetings, Content | Edits them directly, whatever their mark. One exception: [finishing an earlier session's update](how-it-works.md#an-update-left-unfinished) on an entity page marked `Written by: Person` is proposed |
 | **What people drop** | Inbox | Never changes the drop. The digest fills `State`, `Question` and the links to what it made |
-| **Your own pages** | A wiki page, or any page outside the databases, whose last line is `Written by: Person` | Proposes its change. You accept or refuse it |
+| **Your own pages** | A wiki page whose `Written by` is `Person`, or any page outside the databases whose last line is `Written by: Person` | Proposes its change. You accept or refuse it |
 
 **In Notion, Claude's records say so.** The description of each of these five databases reads "Kept by agents", and `Written by` shows under the title of every row, wherever you open it from. Both are settings of the database, made once by the build, so no row is changed and Claude reads nothing more. The label says who keeps the rows, not that they are true: each row links what it rests on. Your entity pages, tasks and meetings carry no such label, because you keep them too. A workspace built earlier [gains it at its next build](install.md#update).
 
-**To make a page your own**, type `Written by: Person` as its last line. Claude cannot do it for you, and without that line the guard protects nothing: a page you write and leave unmarked can be edited directly.
+**To make a wiki page your own**, set `Written by` to `Person` in the page's properties, in Notion. On a page that has no such property, type `Written by: Person` as its last line; the typed line also works on a wiki page. Claude cannot do it for you, and an unmarked page is not protected: a page you write and leave unmarked can be edited directly. If a session is already open, tell it: it may have looked before you set the mark.
 
 **How a proposal looks.** Claude makes a [suggested edit](https://developers.notion.com/guides/mcp/tools-comments-reference#suggest-edits): the page stays as it is, and the change waits on it until you accept or refuse it in Notion. Claude's answer says what it proposes, with the page's link. It works the same when you ask for the change yourself, since the guard cannot see who asked. Claude never accepts a suggestion.
 
@@ -172,9 +178,11 @@ For a company, the build makes the main wiki's page. You make the other wikis in
 | `Decisions` | Relation to Decisions | Delivery & Clients |
 | `Dossier` | Relation to Dossiers | the personal main wiki |
 
+The build adds one more by itself, [`Written by`](#who-wrote-a-page), to every wiki it knows.
+
 A client's page tree is found through its `Organization` or `Project` relation, so set it on the first page of the tree.
 
-Every wiki page ends with a `Sources` section, and a page Claude makes then says [who wrote it](#who-wrote-a-page). The guard refuses a page without them. Claude is told to set a page that is out of date to `Archived`, and not to delete it. That is an instruction: the guard lets Claude move to the Trash a wiki page it has read, unless the page is marked `Written by: Person`. You can restore it from there.
+Every wiki page ends with a `Sources` section, and the guard refuses a page without it. A page Claude makes says [who wrote it](#who-wrote-a-page) in its properties. Claude is told to set a page that is out of date to `Archived`, and not to delete it. That is an instruction: the guard lets Claude move to the Trash a wiki page it has read, unless the page is marked `Written by: Person`. You can restore it from there.
 
 > [!NOTE]
 > A wiki page is read by everyone who reads that wiki, whatever the access of the client it describes. Keep private matters in the private wiki.

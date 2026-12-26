@@ -50,7 +50,7 @@ def resolved_with_structure(name, modules=None, as_declared=True):
     return workspace.resolved_pack(name, modules, PACKS, as_declared=as_declared)
 
 
-VERSIONS = {"company": "3.0.10", "personal": "3.0.11"}
+VERSIONS = {"company": "3.0.11", "personal": "3.0.12"}
 MARKED_SINCE = {"company": "3.0.8", "personal": "3.0.9"}  # the packs that gave « Written by » to the entity databases
 
 

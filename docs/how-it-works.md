@@ -76,7 +76,7 @@ The start-up text and `reference/lookup.md` tell Claude where each kind of answe
 | What was decided, and why? | Decisions |
 | What is the current price, date or value? | Facts & Beliefs, `Active` rows |
 | How is this done? | The wikis |
-| What have agents learned? | Agent Memory: the global rows, and the agent's own |
+| What have agents learned? | Agent Memory: the global rows, and the agent's own. The title names a lesson, the page holds it |
 
 Five habits go with it:
 
@@ -113,7 +113,7 @@ For each entity whose own state changed:
 6. **Rewrite the compiled truth**, whole.
 7. **Tick `Compiled?`** on the timeline row, to show it was carried over.
 8. **Correct the wiki**, only if lasting knowledge changed and it is certain.
-9. **Propose a lesson** in Agent Memory, if other agents need it. It takes effect once a person says yes.
+9. **Propose a lesson** in Agent Memory, if other agents need it: a short title, and in its page what you meant, reworded for the agents that will apply it. You see the whole text and say yes once, before it is written. [A remark about the work at hand is not one](workspace.md#the-rows-that-hold-evidence).
 
 It also creates the people, organizations, tasks and deals the work brings up.
 

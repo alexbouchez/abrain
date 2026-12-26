@@ -251,6 +251,10 @@ class TestWhatLoadsInEverySession(unittest.TestCase):
             self.assertIn(words, every)
         self.assertNotIn("else `Person`", writes)
         self.assertIn('"Source URL", "Written by"]', writes)  # the timeline query returns the mark
+        self.assertIn("its wiki's property, never a line of its text", writes)
+        knowledge = (ROOT / "reference" / "knowledge.md").read_text(encoding="utf-8")
+        for words in ("## Who wrote it", 'filter_properties` `["Written by"]`', "SQL is refused on a wiki", "the property set to `Agent` first", "before 3.0.11 (company) or 3.0.12 (personal)"):
+            self.assertIn(words, knowledge)
         ingest = (ROOT / "skills" / "ingest" / "SKILL.md").read_text(encoding="utf-8")
         self.assertIn("Read `${CLAUDE_PLUGIN_ROOT}/reference/writes.md` before the first write of the session, for Access, Sensitive, Author, Written by and Agent", ingest)
         meetings = (ROOT / "reference" / "meetings.md").read_text(encoding="utf-8")
@@ -402,8 +406,7 @@ class TestTheIngestSkill(unittest.TestCase):
 
     def test_one_pointer_to_the_rows_reference(self):
         self.assertEqual(self.skill.count("${CLAUDE_PLUGIN_ROOT}/reference/ingest-rows.md"), 1)
-        for fields in ("Leave the archive's own Imported type, Imported status and Imported confidence empty", "Title, the decision in one sentence",
-                       "Observation, one sentence; Scope `Global`"):
+        for fields in ("Leave the archive's own Imported type, Imported status and Imported confidence empty", "Title, the decision in one sentence"):
             with self.subTest(fields):
                 self.assertNotIn(fields, self.skill)
                 self.assertIn(fields, self.rows)
@@ -412,7 +415,7 @@ class TestTheIngestSkill(unittest.TestCase):
         """What holds at every step is a rule of its own, with its reason, not a clause appended to a step."""
         titles = ["**Only what was said or fetched.**", "**Only what a fetch showed.**", "**A client's contract is the client's state.**",
                   "**A changed value is not left restated.**", "**A standing rule goes to its wiki page.**", "**A wiki page is found by its relation.**",
-                  "**Another entity's decision is context.**", "**A lesson in the person's words.**"]
+                  "**Another entity's decision is context.**", "**A lesson, not a remark.**"]
         self.assertEqual(len(self.rules), len(titles))
         for rule, title in zip(self.rules, titles):
             with self.subTest(title):
@@ -469,13 +472,12 @@ class TestTheIngestSkill(unittest.TestCase):
     def test_the_wiki_only_when_knowledge_changes_and_agent_memory_to_validate(self):
         for words in ("only when lasting knowledge changes and is certain", "cites the facts and decisions for any value that can change rather than restating them",
                       "carries Confidence: Confirmed, Reported or To verify", "it is corrected once the person asks, after reading it whole",
-                      "Status To validate (a person validates it)", "How this agent's own code or repository works goes to its repository, never here"):
+                      "the reworded lesson under a short title, sent Active for the person's yes", "How this agent's own code or repository works goes to its repository, never here"):
             self.assertIn(words, self.flat)
 
     def test_where_contracts_standing_rules_and_lessons_go(self):
         """A client's contract price or term is its own state; a wiki page restating an old
-        value is corrected, proposed to or named; a standing rule goes to its wiki page; a lesson keeps the person's words and gets no expiry
-        nobody gave; no page is said to hold or lack a value without its fetch."""
+        value is corrected, proposed to or named; a standing rule goes to its wiki page; no page is said to hold or lack a value without its fetch."""
         for words in ("A price, rate or term of a client's contract (a hosting fee, a day rate, a payment delay) is the client's own state: "
                       "its compiled truth is rewritten as well as the project's",
                       "search the wikis for a page that restates the old value and fetch it, so none goes on stating it unseen: such a page is "
@@ -483,8 +485,6 @@ class TestTheIngestSkill(unittest.TestCase):
                       "edit; one that takes neither is named in the last message with both links",
                       "A standing rule of how we work with a client or on a project is lasting knowledge: it goes to that client's or project's "
                       "wiki page as well as to the compiled truth",
-                      "Observation is the lesson in the person's own words with nothing added",
-                      "Expires at only when a date is given, never guessed",
                       "each wiki page still restating an old value",
                       "A page is said to hold or to lack a value only as its fetch shows it, never from a search highlight or a title"):
             self.assertIn(words, self.flat)

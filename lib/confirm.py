@@ -37,7 +37,7 @@ ACCEPT = ("Yes, accept them", "Oui, les accepter")
 # plan: "In interactive terminal sessions with bypass permissions available", planning runs without prompts too.
 MODES = ("bypassPermissions", "plan")
 _LEAD = "abrain guard: a person must confirm: "
-_ASIDE = re.compile(r"\s*Confirm only if[^|]*")  # said to the session, not to the person
+_ASIDE = re.compile(r"(«[^»]*»)|\s*Confirm only if[^|]*|WARNING: |\s*%s\." % re.escape(checks.LESSON_ALONE))  # said to the session, not to the person; a row's quoted words stay
 
 
 def _folder(session_id: str, env: Optional[Dict[str, str]] = None):
@@ -78,10 +78,13 @@ def request(session_id: str, connection: str, tool: str, tool_input: Any, reason
     if given(session_id, code, env):
         return None
     asked = reason[len(_LEAD):] if reason.startswith(_LEAD) else reason
-    question = ask(session_id, code, _ASIDE.sub("", asked).replace("WARNING: ", ""), env)
+    question = ask(session_id, code, _ASIDE.sub(lambda m: m.group(1) or "", asked), env)
+    otherwise = ("On « %s », no row is written. %s (no AskUserQuestion: a subagent, a run with no one there)." % (NO, checks.LESSON_ALONE)
+                 if checks.LESSON_ALONE in reason else "Otherwise, or with no AskUserQuestion (a subagent, a run with no one there), leave it "
+                 "unwritten and say so.")
     return ("abrain guard refused this write until the person present says yes: %s\nAsk them with AskUserQuestion: this question, word "
-            "for word, with the options \"%s\" and \"%s\":\n%s\nOn « %s », send this same call again, unchanged. Otherwise, or with no "
-            "AskUserQuestion (a subagent, a run with no one there), leave it unwritten and say so." % (asked, YES, NO, question, YES))
+            "for word, with the options \"%s\" and \"%s\":\n%s\nOn « %s », send this same call again, unchanged. %s" % (
+                asked, YES, NO, question, YES, otherwise))
 
 
 def record(session_id: str, response: Any, env: Optional[Dict[str, str]] = None) -> int:

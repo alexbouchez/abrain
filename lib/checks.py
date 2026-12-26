@@ -24,7 +24,7 @@ A ``Verdict`` has ``outcome`` (``"allow"``, ``"deny"`` or ``"ask"``), ``reason``
 the hook should then stay silent, so that Claude Code's own permission settings still apply.
 ``"ask"`` is never returned on a guess: an update that adds people or a group to the Access of a
 Sensitive record, or that clears or lowers its mark, a decision written with the widest Scope
-its pack declares, and an Agent Memory row made Active or, once Active, given another meaning.
+its pack declares, and an Agent Memory row created or made Active or, once Active, given another meaning.
 
 Inputs
 ------
@@ -199,7 +199,7 @@ CHECKS = {
     "sensitive-widening": "An update that adds people or a group to the Access of a Sensitive record",
     "sensitive-lowering": "An update that clears the mark of a Sensitive record, or replaces it by one that more people may see",
     "sensitive-source": "A row created, shared with more people or newly linked while a record it cites, as this session read it, is marked Sensitive and is not open to all of the row's readers: the person present confirms it",
-    "lesson-active": "An Agent Memory row made Active, or an Active one whose lesson changes: other agents follow it, so a person confirms",
+    "lesson-active": "An Agent Memory row created or made Active, or an Active one whose lesson changes, its page's text included: other agents follow it, so a person confirms, the text before them",
     "decision-record": "A decision made Accepted, at its creation or later, with no Decided by or no Evidence, counting what the row holds; an imported row being reviewed and a workspace whose pack has no such property yet are not held",
     "decision-found": "A decision created Accepted whose evidence, as this session read it, comes from elsewhere than what the person said in the conversation: it enters Proposed, whoever is said to have taken it",
     "decision-accepted": "A decision found elsewhere that becomes Accepted: the person present confirms it",
@@ -233,7 +233,7 @@ CHECKS = {
     "person-form": "A person in a people property written in a form other than user:// and the id with its dashes, or a group other than space_permission_group-<id>",
     "entity-target": "A hosted write tool that can remove or falsify an entity's ① or ④ without a trace, aimed at an entity's page, a history page, one of the brain's databases or the page that holds them, as HOSTED_TOOLS rules it per tool; on notion-update-page, apply_template, is_skill or allow_deleting_content on an entity's page",
     "unseen-target": "Such a tool aimed at a page the session never read and the binding does not name, or at no page the guard can tell: refused until the page is fetched (fail closed, as unseen-page)",
-    "write-rule": "The write rules (WRITE_RULES): a Timeline / Evidence row appended, never edited; a fact or take changed only Active → Superseded with its superseding pair, or Active → Retracted; an Accepted decision not rewritten, superseded by a new one; an Agent Memory row with its Scope and Agent, entering To validate; aimed at such a row by a hosted tool that can rewrite or remove it",
+    "write-rule": "The write rules (WRITE_RULES): a Timeline / Evidence row appended, never edited; a fact or take changed only Active → Superseded with its superseding pair, or Active → Retracted; an Accepted decision not rewritten, superseded by a new one; an Agent Memory row with its Scope and Agent, a short title and its lesson in its page, entering To validate; aimed at such a row by a hosted tool that can rewrite or remove it",
     "compiled-truth-size": "An entity page's compiled truth written over its pack's max_bytes (2,048 bytes of the section's text, UTF-8), from the edit's own text or, for an edit inside the section, from the section the session's fetch read",
     "template-block": "An edit of an entity page whose old text holds a block of the template (the Log evidence button, its line, a view) that the new text drops",
     "emptied-database": "A row written into a database the pack empties into another (Products and Tools into Concepts), from a session; the import (run: import) still lands there",
@@ -1055,6 +1055,7 @@ def resolve_pack(pack: dict, modules_on: Optional[Iterable[str]] = None,
         "history_page": _history_page_spec(pack),
         "emptied": {str(e.get("name")): {"into": e.get("into"), "rule": e.get("rule")} for e in pack.get("emptied") or [] if isinstance(e, dict)},
         "compiled_truth": _compiled_truth_spec(pack),
+        "wiki_mark_since": next((str(p.get("since") or "") for p in pack.get("wiki_properties") or [] if isinstance(p, dict) and p.get("name") == WRITTEN_BY), ""),
         "fields": {str(f["name"]): {"databases": [n for n in f.get("databases") or [] if n in active_names], "says": f.get("says") or ""}
                    for f in pack.get("fields") or [] if f.get("module", "core") in on},
     }
@@ -1565,7 +1566,7 @@ def _binding_ids(binding: dict) -> Dict[str, str]:
 
 
 def wiki_entries(binding: dict) -> Dict[str, dict]:
-    """The wikis /abrain:connect recorded in the binding: name -> {"page_id", "data_source_id"}."""
+    """The wikis /abrain:connect recorded in the binding: name -> {"page_id", "data_source_id", "title", "title_property"}."""
     return {str(n): e for n, e in (binding.get("wikis") or {}).items() if isinstance(e, dict)}
 
 
@@ -2131,7 +2132,8 @@ UNSEEN_TARGET = ("%s was not read in this session, so the guard cannot tell whet
                  "which %s may not touch: fetch it with notion-fetch, then send the same call again")
 _KIND_WORDS = {"entity": "is an entity page", "history": "is an older history page, kept as it is", "database": "is one of the brain's databases",
                "parent": "holds the brain's databases", "person": "is marked « Written by: Person », a person's own page",
-               "frozen": "is kept as written (a Timeline / Evidence row, a fact or take of Facts & Beliefs, or a decision of the register once Accepted)"}
+               "frozen": "is kept as written (a Timeline / Evidence row, a fact or take of Facts & Beliefs, a decision of the register once "
+                         "Accepted, or a lesson of Agent Memory while Active, whose text notion-update-page changes on the person's yes)"}
 _RESTORE = ("notion-restore-version would put it back to a past time, undoing what was written since with no timeline row saying so. "
             "Restoring it is a person's act in the Notion app; a wrong compiled truth is rewritten with update_content, a wrong "
             "Timeline / Evidence row corrected by a new row (abrain:ingest)")
@@ -2188,7 +2190,7 @@ def _target_kind(ident: Optional[str], binding: dict, pack: dict, context: dict)
     """(kind, label) of a tool's target: "database" (one of the binding's, by its database, data source or
     view id), "parent" (the page the brain's databases were built under), "entity" (a row of an entity
     database the session read, or the catch-all row the binding names), "history" (a history page the
-    session saw), "person" (a person's own page), "page" (any other page the session read or the binding names), "unread", "unnamed"."""
+    session saw), "person" (a person's own page), "unknown" (a wiki page whose author the session does not know; the label says how to know), "page" (any other page the session read or the binding names), "unread", "unnamed"."""
     if not ident:
         return "unnamed", "the page"
     name, kind = _target_in_binding(binding, ident)
@@ -2211,13 +2213,16 @@ def _target_kind(ident: Optional[str], binding: dict, pack: dict, context: dict)
             return "history", label
         if persons_page(entry):
             return "person", label
+        unknown = author_unknown(entry, binding, pack, context, ident)
+        if unknown:
+            return "unknown", "%s %s" % (label, unknown)
         db = _database_by_name(pack, entry.get("database")) if entry.get("database") else None
         if db is not None and db["kind"] != "entity" and frozen_target(db, _normalize_properties(entry.get("properties"), db.get("title"))
                                                                        if entry.get("properties") is not None else None, bool(entry.get("complete"))):
             return "frozen", label
         return ("entity" if db is not None and db["kind"] == "entity" else "page"), label
     if kind == "page":
-        return "page", "the %s page" % name
+        return "unread" if _may_be_in_a_wiki(ident, binding, pack) else "page", "the %s page" % name
     if ident in {normalize_id(str(v)) for v in binding.get("page_ids") or []}:
         return "page", "the page %s" % ident
     return "unread", "the page %s" % ident
@@ -2234,6 +2239,8 @@ def _target_findings(tool: str, tool_input: dict, binding: dict, pack: dict, con
             kind, label = _target_kind(ident, binding, pack, context)
             if kind in refused:
                 findings.append(Finding(DENY, "own-page" if kind == "person" else "entity-target", "%s %s: %s" % (label, _KIND_WORDS[kind], consequence)))
+            elif kind == "unknown" and "person" in refused:
+                findings.append(Finding(DENY, "unknown-author", label))
             elif kind == "unread":
                 findings.append(Finding(DENY, "unseen-target", UNSEEN_TARGET % (label, tool)))
             elif kind == "unnamed" and not unnamed_ok:
@@ -2339,7 +2346,7 @@ def is_memory_archive(db: dict) -> bool:
 
 # ---------------------------------------------------------------------------------------------
 # The write rules of the back office and the agents' zone: Timeline / Evidence is append-only, a fact of Facts & Beliefs goes
-# Active → Superseded, a decision is immutable once Accepted, an Agent Memory row enters To validate. GBrain keeps the same rule
+# Active → Superseded, a decision is immutable once Accepted, an Agent Memory row enters Active on a person's yes, or To validate. GBrain keeps the same rule
 # for its timeline
 # (https://github.com/garrytan/gbrain/blob/555ccfb/docs/guides/compiled-truth.md?plain=1#L108-L110: "Timeline entries are
 # immutable ... add a NEW entry correcting it"). The guard's own table, as HOSTED_TOOLS is: each rule prevents a wrong write,
@@ -2386,14 +2393,15 @@ WRITE_RULES = {
                 "Evidence when empty"),
     },
     "Agent Memory": {
-        "create_require": ("Scope", "Agent"), "create_values": {"Status": ("To validate",)},
-        # What the person confirms: a row that goes to one of these values, and a change of what it says while it has it.
+        "create_require": ("Scope", "Agent"), "create_values": {"Status": ("Active", "To validate")},
+        # What the person confirms: a row created with one of these values or that goes to it, and a change of what it says while it has it.
         "confirm": {"Status": ("Active",)}, "says": ("Observation", "Scope", "Kind", "Agent", "Person", "Project", "Expires at"),
+        "text_in_page": True,  # its title names the lesson, its page holds it (``_page_text_findings``, ``holds_text``)
         "what": "a row of Agent Memory, the agents' shared lessons and guardrails",
         "create_why": ("an agent's observation, lesson or guardrail names its Scope and its agent (Agent: this repository's "
                        "Agents registry row; a session with no registered agent writes none, and a person's own note goes to "
-                       "Notion's memory with abrain:remember), and enters To validate: making it Active needs the "
-                       "person's yes"),
+                       "Notion's memory with abrain:remember), and enters Active, which the person present confirms, or "
+                       "To validate when nobody can"),
     },
     # A drop is digested once, and stays as it was dropped: State goes one way, out of empty or Question.
     "Inbox": {
@@ -2448,6 +2456,12 @@ def write_rule(db: Optional[dict]) -> Optional[dict]:
     return None
 
 
+def holds_text(database: Optional[str]) -> bool:
+    """Whether a row of that database says what it says in its page, its title naming it only (``text_in_page``): the session keeps
+    its page's text, which a person is shown before other agents follow it."""
+    return bool((WRITE_RULES.get(str(database or "")) or {}).get("text_in_page"))
+
+
 def pair_relation(database: Optional[str]) -> Optional[str]:
     """The relation through which a row of that database names the row it supersedes (``pair``), or None."""
     rule = WRITE_RULES.get(str(database or "")) or {}
@@ -2487,6 +2501,55 @@ def _pair_seen(db: dict, pair: str, write: Dict[str, Any], state: Optional[dict]
     return False
 
 
+# What a person reads in the guard's question. A hook's text is capped at 10,000 characters
+# (https://code.claude.com/docs/en/hooks#json-output), and the refusal that gives a question holds it twice (``confirm.request``).
+SHOWN_TEXT = 3000
+
+
+def _quoted(text: Any, page_id: Optional[str]) -> str:
+    """A row's words in a question, between « and », which stand nowhere inside: ``confirm.request`` cuts what is said to the
+    session alone, never what is quoted. A text over ``SHOWN_TEXT`` is cut, and says so with its page's address."""
+    said = " ".join(re.sub(r"[«»“”]", '"', str(text or "")).split())
+    if len(said) <= SHOWN_TEXT:
+        return "« %s »" % said
+    return "« %s… » (its first %d characters of %d; the whole is on https://app.notion.com/p/%s)" % (said[:SHOWN_TEXT], SHOWN_TEXT, len(said), page_id)
+
+
+# A new lesson is put to the person present once, as it is created. Said to the session where nobody can answer: in a ``-p`` run Claude
+# reads the question itself as the refusal (https://code.claude.com/docs/en/hooks#pretooluse-decision-control).
+LESSON_ALONE = "With nobody to answer, the same row is sent with Status To validate, and the last message quotes its whole text with its link"
+
+
+def _new_lesson_findings(db: dict, write: Dict[str, Any], content: str, rows: int) -> List[Finding]:
+    """A row that enters with a value a person confirms (Active): its title and its whole text are put to them, a row at a time."""
+    for prop, values in ((write_rule(db) or {}).get("confirm") or {}).items():
+        if _first(write.get(prop)) not in values:
+            continue
+        size = len(" ".join(str(content or "").split()))
+        if rows > 1 or size > SHOWN_TEXT:
+            return [Finding(DENY, "write-rule", "a person says yes to the whole text of a row of %s created %s, so it is sent alone in its call, with a "
+                            "text of %d characters at most: %s" % (db["name"], _first(write.get(prop)), SHOWN_TEXT, " and ".join(
+                                (["this call holds %d rows" % rows] if rows > 1 else []) + (["this text has %d characters" % size] if size > SHOWN_TEXT else []))))]
+        scope = _first(write.get("Scope"))
+        return [Finding(ASK, "lesson-active", "%s: the new row %s enters %s: other agents then follow it%s. Its text: %s. %s." % (
+            db["name"], _quoted(plain_text(_first(write.get(db["title"]))), None), _first(write.get(prop)), " (Scope %s)" % scope if scope else "",
+            _quoted(content, None), LESSON_ALONE))]
+    return []
+
+
+def _edit_shown(tool_input: dict, page_id: Optional[str]) -> str:
+    """What an edit does to a page's text, for the person who confirms it."""
+    command = tool_input.get("command")
+    if command == "replace_content":
+        return " Its new text: %s." % _quoted(tool_input.get("new_str"), page_id)
+    if command == "insert_content":
+        return " Added to its text: %s." % _quoted(tool_input.get("content"), page_id)
+    if command == "update_content":
+        return "".join(" In its text, %s becomes %s." % (_quoted((u or {}).get("old_str"), page_id), _quoted((u or {}).get("new_str"), page_id))
+                       for u in tool_input.get("content_updates") or [])
+    return " A template's text is added to it, which this question cannot show."
+
+
 def _write_rule_findings(*, op: str, db: dict, write: Dict[str, Any], state: Optional[dict], complete: bool,
                          tool_input: dict, context: dict, label: str, page_id: Optional[str] = None,
                          known: Optional[dict] = None) -> List[Finding]:
@@ -2516,19 +2579,31 @@ def _write_rule_findings(*, op: str, db: dict, write: Dict[str, Any], state: Opt
         return [Finding(DENY, "unseen-row", "the present %s of %s is not known in this session, and whether it may change depends on it "
                         "(%s): fetch the page with notion-fetch, then retry the same update" % (prop, label, rule["what"]))]
     for prop, values in (rule.get("confirm") or {}).items():
-        says = [p for p in rule.get("says") or () if p in write] + (["its text"] if command in CONTENT_COMMANDS else [])
+        edits = command in CONTENT_COMMANDS
+        says = [p for p in rule.get("says") or () if p in write] + (["its text"] if edits else [])
         if not says and _first(write.get(prop)) not in values:
             continue
+        text = (known or {}).get("text")
         if state is None or (prop not in state and not complete):
             findings.append(Finding(DENY, "unseen-row", "the present %s of %s is not known in this session, and this change depends on it: "
                             "fetch the page with notion-fetch, then retry the same update" % (prop, label)))
-        elif _first(state.get(prop)) in values and says and _first(write.get(prop, state.get(prop))) in values:
-            findings.append(Finding(ASK, "lesson-active", "%s: %s is %s, so other agents follow it, and this changes %s." % (
-                db["name"], label, _first(state.get(prop)), ", ".join(says))))
-        elif _first(state.get(prop)) not in values and _first(write.get(prop)) in values:
+            continue
+        was, now = _first(state.get(prop)) in values, _first(write.get(prop, state.get(prop))) in values
+        if not now or (was and not says):
+            continue
+        if (edits or not was) and not isinstance(text, str):
+            findings.append(Finding(DENY, "unseen-row", "the text of %s is not known in this session, and the person who confirms this "
+                            "change sees it: fetch the page with notion-fetch, then retry the same update" % label))
+            continue
+        named = "the row " + _quoted(_first(write.get(db["title"], state.get(db["title"]))), page_id)
+        if was:
+            asked = "%s: %s is %s, so other agents follow it, and this changes %s." % (db["name"], named, _first(state.get(prop)), ", ".join(says))
+        else:
             scope = _first(write.get("Scope", state.get("Scope")))
-            findings.append(Finding(ASK, "lesson-active", "%s: %s goes to %s: other agents then follow it%s." % (
-                db["name"], label, _first(write.get(prop)), " (Scope %s)" % scope if scope else "")))
+            asked = "%s: %s goes to %s: other agents then follow it%s. %s" % (
+                db["name"], named, _first(write.get(prop)), " (Scope %s)" % scope if scope else "",
+                "Its page is empty: its title is all it says." if blank_text(text) else "Its text: %s." % _quoted(text, page_id))
+        findings.append(Finding(ASK, "lesson-active", asked + (_edit_shown(tool_input, page_id) if edits else "")))
     if frozen:
         if command in CONTENT_COMMANDS:
             findings.append(Finding(DENY, "write-rule", "%s is %s: its text is not rewritten. %s" % (label, rule["what"], _sentence(rule["fix"]))))
@@ -2564,11 +2639,14 @@ def _write_rule_findings(*, op: str, db: dict, write: Dict[str, Any], state: Opt
 
 def frozen_target(db: Optional[dict], state: Optional[dict], complete: bool) -> bool:
     """Whether a hosted tool that rewrites, restores, moves or removes a page is aimed at a row its write rule keeps as
-    written: a frozen row, or one whose freezing value the session did not read (fail closed)."""
+    written: a frozen row, one other agents follow (``confirm``), or one whose deciding value the session did not read (fail closed)."""
     rule = write_rule(db)
-    if rule is None or not rule.get("frozen"):
+    if rule is None:
         return False
-    return _frozen_state(rule, state, complete) is not False
+    for prop, values in (rule.get("confirm") or {}).items():  # a row others follow changes on a person's yes, which these tools do not ask
+        if state is None or (prop not in state and not complete) or _first(state.get(prop)) in values:
+            return True
+    return bool(rule.get("frozen")) and _frozen_state(rule, state, complete) is not False
 
 
 # ---------------------------------------------------------------------------------------------
@@ -2703,6 +2781,31 @@ def _version(value: Any) -> Tuple[int, ...]:
         return tuple(int(part) for part in str(value or "").strip().split("."))
     except ValueError:
         return ()
+
+
+# A lesson is read by its title in a list, then whole in its page. A title that holds the lesson itself is cut wherever rows are
+# listed (/abrain:doctor's lists cut one at this same length, ``review._name``), and leaves an empty page. The titles of the other
+# databases stay under it: in the evaluation's invented workspace, 131 rows, a median of 24 characters and none over 77.
+TITLE_MAX = 80
+LESSON_REASON = ("this new row of Agent Memory %s. Its title only names the topic; the lesson itself is the text of its page, which an agent "
+                 "reads before it follows it. Who acts: the agent, now. The fix: Observation, a short title of %d characters at most, in the "
+                 "person's language; content, the lesson reworded for the agent that will apply it, so that it reads alone: what to do, when it "
+                 "applies, the reason and the limits the person gave, then who stated it and the date")
+_BLANK = re.compile(r"</?(?:blank-page|empty-block)\s*/?>|[\s>*_#-]+", re.IGNORECASE)
+
+
+def blank_text(text: Any) -> bool:
+    """Whether a page's text says nothing: empty blocks, marks of Markdown or a placeholder alone."""
+    return _BLANK.sub(" ", str(text or "")).strip().strip(".").lower() in _PLACEHOLDERS
+
+
+def _page_text_findings(db: dict, write: Dict[str, Any], content: str) -> List[Finding]:
+    """A row whose page holds what it says (``text_in_page``), created with an empty page or with a title too long to be one."""
+    if not holds_text(db["name"]):
+        return []
+    size = len(" ".join(str(plain_text(_first(write.get(db["title"]))) or "").split()))
+    wrong = (["has a title of %d characters" % size] if size > TITLE_MAX else []) + (["has an empty page"] if blank_text(content) else [])
+    return [Finding(DENY, "write-rule", LESSON_REASON % (" and ".join(wrong), TITLE_MAX))] if wrong else []
 
 
 def _decision_findings(db: dict, write: Dict[str, Any], binding: dict, label: str) -> List[Finding]:
@@ -2881,6 +2984,14 @@ MARK_KEPT = ("the Written by of %s says who made it, and no session changes it: 
              "mark, and an empty one says that nobody said; a person sets or corrects it, in Notion")
 WIKI_MARK_REASON = ("a page this session writes under %s says so in its text: end it with the line \"" + WIKI_MARK + "\", under its sources, and "
                     "no other such line (\"Written by: Person\" is a person's own mark)")
+WIKI_MARK_PROPERTY = ("%s has the property Written by, which says who wrote it: no line of its text does. Take the line \"Written by: ...\" out of the "
+                      "text%s")
+WIKI_MARK_SET = (": create the page without it, then set Written by to Agent in the notion-update-page (command update_properties) that sets its Status, "
+                 "or in the create itself when the parent is the wiki's data source")
+WIKI_MARK_AT_CREATE = ("a page created by the data source of %s takes its properties in the create: send it again with Written by set to Agent among "
+                       "them")
+WIKI_MARK_FIRST = ("the line \"Written by: Agent\" leaves a wiki page's text only once its property says the same: set Written by to Agent on this page "
+                   "first (notion-update-page, command update_properties), then send this edit again")
 WIKI_MARK_KEPT = ("the line \"Written by: ...\" of a wiki page says who made it, and a page without one may be a person's: an edit neither "
                   "drops, changes nor adds that line. Leave it as it is")
 
@@ -2893,7 +3004,7 @@ OWN_PAGE = ("%s is marked « Written by: Person », a person's own page: its cha
             "the page, new_text (mode insert_before or insert_after adds it beside old_text; property_name for the title). The last "
             "message names each suggestion with the page's link. If Notion answers that its plan has no suggestions, put the change in "
             "a comment (notion-create-comment) and in the last message")
-UNMARKED_WHOLE = ("%s does not say who wrote it, so it may be a person's: change the sentence concerned with update_content, never the "
+UNMARKED_WHOLE = ("%s does not say that an agent wrote it, so it may be a person's: change the sentence concerned with update_content, never the "
                   "whole text")
 
 
@@ -2903,9 +3014,131 @@ def _wiki_marks(text: Any) -> Set[str]:
 
 
 def persons_page(known: dict) -> bool:
-    """Whether a page is a person's own: no row of a pack database, and its text, as its fetch showed it, says so. A row
-    marked Person (an entity page, a task) is the person's too, but one that agents keep up to date."""
-    return known.get("pack_row") is False and "Person" in (known.get("marks") or ())
+    """Whether a page is a person's own: no row of a pack database, and its text, as its fetch showed it, or its wiki's property
+    Written by, as a query showed it, says so. A row marked Person (an entity page, a task) is the person's too, but one that
+    agents keep up to date."""
+    return known.get("pack_row") is False and ("Person" in (known.get("marks") or ()) or known.get("author") == "Person")
+
+
+def marks_in_properties(binding: dict, pack: dict) -> bool:
+    """Whether the workspace was built with a pack whose wikis have the property Written by (``wiki_properties``, its ``since``).
+    An older one, or a binding that names no version, is judged as before it."""
+    since, built = _version(pack.get("wiki_mark_since")), _version(binding.get("pack_version"))
+    return bool(since and built and built >= since)
+
+
+def marked_wikis(binding: dict, pack: dict) -> Dict[str, dict]:
+    """{data source id: {"name", "title", "title_property"}} of the wikis whose pages say who wrote them in their property Written by,
+    the last two as the build recorded them ("" before it did). Empty in a workspace whose settings name a pack older
+    than that property, or none: there the last line of the text says it. A page not turned into a wiki has no property either."""
+    if not marks_in_properties(binding, pack):
+        return {}
+    found: Dict[str, dict] = {}
+    for name, entry in list(wiki_entries(binding).items()) + [("wiki", (binding.get("pages") or {}).get("wiki"))]:
+        source = normalize_id(str(entry.get("data_source_id") or "")) if isinstance(entry, dict) else None
+        if source and source not in found:
+            found[source] = {"name": name, "title": str(entry.get("title") or ""), "title_property": str(entry.get("title_property") or "")}
+    return found
+
+
+def named_wiki(known: Optional[dict], binding: dict, pack: dict) -> Optional[str]:
+    """The one wiki (``marked_wikis``) that the place of a page, in the words of its fetch, goes through; None when it names none or
+    several. Words are no proof, a wiki being renamed at any time: they choose the first wiki to ask, and the rules of a new page, never
+    that a page is not a person's."""
+    place = " / %s / " % str((known or {}).get("path") or "").strip().casefold()
+    found = [i for i, w in marked_wikis(binding, pack).items() if any(t and " / %s / " % t.strip().casefold() in place for t in (w["title"], w["name"]))]
+    return found[0] if len(found) == 1 else None
+
+
+def _may_be_in_a_wiki(ident: Optional[str], binding: dict, pack: dict) -> bool:
+    """Whether a page the binding names sits among a wiki's pages (the bootstrap page, « How we use Notion »): named, it could be
+    written unread, and its wiki's property may say that it is a person's."""
+    named = [e.get("page_id") if isinstance(e, dict) else e for n, e in (binding.get("pages") or {}).items() if n not in ("settings", "wiki")]
+    return bool(ident) and marks_in_properties(binding, pack) and ident in {normalize_id(str(i or "")) for i in named}
+
+
+def _frame_page(ident: Any, binding: dict) -> bool:
+    """Whether a page is one of those that hold the brain, in no wiki: its settings page, the page its databases were built under and
+    the other containers. The commands write them."""
+    ids = [((binding.get("pages") or {}).get("settings") or {}), {"page_id": binding.get("parent_page_id")}, *(binding.get("containers") or {}).values()]
+    found = {normalize_id(str((e.get("page_id") if isinstance(e, dict) else e) or "")) for e in ids}
+    return bool(ident) and normalize_id(str(ident)) in found - {None}
+
+
+def author_unknown(known: dict, binding: dict, pack: dict, context: dict, ident: Any = None, ahead: bool = False) -> Optional[str]:
+    """Why the session cannot tell whether a page is a person's own, with the query that says it; None when it can. A fetch
+    shows no property of a wiki page, nor, below another page, that it is in a wiki at all: a query of the wiki shows both. A page
+    this session made is its own; one proved to be in none of the wikis (``session.place_page``) has no such property. ``ahead``: the short form, given before any
+    edit is tried."""
+    wikis = marked_wikis(binding, pack)
+    if not wikis or known.get("pack_row") is not False or known.get("database_read") or known.get("created") or _frame_page(ident, binding):
+        return None
+    source = known.get("wiki_source")
+    if source in wikis:
+        if known.get("author") is not None:
+            return None
+        what, left = "a page of the wiki %s" % wikis[source]["name"], [source]
+    elif set(wikis) <= set(known.get("outside") or ()):
+        return None
+    else:
+        elsewhere = known.get("outside") or ()
+        named = next((i for i in [named_wiki(known, binding, pack)] if i not in elsewhere), None)
+        left = [i for i in sorted(wikis, key=lambda i: i != named) if i not in elsewhere and (i == named or not _not_there(known, (context.get("wikis_read") or {}).get(i)))]
+        if not left:
+            return None
+        what = "a page whose fetch does not say whether it is in a wiki%s" % (" (its place: %s)" % known["path"] if known.get("path") else "")
+        source = named
+        if named and _not_there(dict(known, exact=""), (context.get("wikis_read") or {}).get(named)):
+            return None if ahead else AUTHOR_ASTRAY % (known.get("path"), wikis[named]["name"])
+    queries = [_author_query(i, wikis[i], known, (context.get("wikis_read") or {}).get(i)) for i in left]
+    if ahead:
+        return AUTHOR_AHEAD % ("the wiki it is in" if len(left) == 1 or source else "each of the wikis", ", ".join(queries[:1] if source else queries))
+    if source:  # one wiki to ask first
+        more = "; when the page is not among its rows, then " + ", ".join(queries[1:]) if queries[1:] else ""
+        return AUTHOR_UNKNOWN % (what, "", queries[0] + more, AUTHOR_WHOLE)
+    return AUTHOR_UNKNOWN % (what, " for each of its wikis, all in one turn" if queries[1:] else "", ", ".join(queries), AUTHOR_ELSEWHERE + AUTHOR_WHOLE)
+
+
+def _not_there(known: dict, read: Optional[dict]) -> bool:
+    """Whether a reading of a wiki should have returned a page and did not (``session._follow_reading``): the whole wiki, begun after
+    the session first read the page; or the page's title, asked for since its last fetch gave it."""
+    read, title = read or {}, known.get("exact")
+    asked = (read.get("titles") or {}).get(title) if title else None
+    return bool((known.get("seen") and known["seen"] < (read.get("whole") or 0)) or (asked and known.get("fetched") and known["fetched"] < asked))
+
+
+_EXACT_TITLE = re.compile(r"[^\W_]+(?:[ ,.'’:()-]+[^\W_]+)*[.)?!]?")
+
+
+def exact_title(title: Any) -> str:
+    """A title as its fetch gives it, when a filter on it cannot miss the page: words and plain punctuation, no markup, mention or
+    escape; "" otherwise."""
+    title = title if isinstance(title, str) else ""
+    return title if _EXACT_TITLE.fullmatch(title) and "  " not in title else ""
+
+
+AUTHOR_UNKNOWN = ("is %s, and whether a person wrote it stands in the property Written by, which its fetch does not show. Send "
+                  "notion-query-data-sources%s with %s, then this call again. %s")
+AUTHOR_AHEAD = ("before the first edit of its text or title, who wrote it, which its fetch does not show, is asked of %s: notion-query-data-sources with %s")
+AUTHOR_ASTRAY = ("sits, says its fetch, in « %s », which names the wiki %s, and the rows of that wiki read since do not hold it: whether a person wrote it "
+                 "is not known. Fetch the page or row just above it, or propose the change (notion-create-suggested-edit)")
+AUTHOR_WHOLE = ("Follow start_cursor while has_more is true. A change can also be proposed without it (notion-create-suggested-edit)")
+AUTHOR_ELSEWHERE = "Under an entity's row or another page that is in no wiki, a fetch of the page or row just above it is enough instead. "
+
+
+def _dashes(ident: str) -> str:
+    return "-".join((ident[:8], ident[8:12], ident[12:16], ident[16:20], ident[20:]))
+
+
+def _author_query(source: str, wiki: dict, known: dict, read: Optional[dict] = None) -> str:
+    """The exact argument of the query that returns a page's Written by: rows mode, since SQL is refused on a wiki, filtered on
+    the page's title when the wiki's title property is known (it takes the workspace's language), unless that was asked already."""
+    data: Dict[str, Any] = {"mode": "rows", "data_source_url": "collection://%s" % _dashes(source), "filter_properties": [WRITTEN_BY], "limit": 100}
+    title = str(plain_text(_first(_normalize_properties(known.get("properties") or {}).get("title"))) or "").strip()
+    if wiki.get("title_property") and title and title not in ((read or {}).get("titles") or {}):
+        data["filter"] = {"type": "group", "operator": "and", "filters": [{
+            "type": "property", "property": wiki["title_property"], "propertyType": "title", "operator": "string_contains", "value": {"type": "exact", "value": title}}]}
+    return json.dumps({"data": data}, ensure_ascii=False)
 
 
 def suggested_update(tool_input: dict) -> dict:
@@ -3337,6 +3570,8 @@ def _create_pages(connection: str, tool_input: dict, binding: dict, bindings: Di
                 if page and page["module"] not in {"core"} | set(pack["modules_on"]):
                     findings.append(Finding(DENY, "module-off", module_off_reason("the %s page" % name, page["module"])))
     wiki_parent = _wiki_parent(parent, binding, pack, context) if db is None else None
+    source = _marked_parent(parent, binding, pack, context) if wiki_parent else None
+    marks_leave = marks_in_properties(binding, pack) and context.get("run") != "import"
     entity_parent = _entity_parent(parent, binding, pack, context) if db is None and history_page(pack) else None
     under_history = bool(db is None and isinstance(parent, dict) and parent.get("page_id") and (context.get("parent_page") or {}).get("history"))
     sent_before: List[dict] = []  # the timeline rows sent earlier in this call
@@ -3359,7 +3594,13 @@ def _create_pages(connection: str, tool_input: dict, binding: dict, bindings: Di
         elif is_history_title(title, pack) and wiki_parent:
             findings.append(Finding(DENY, "history-title", HISTORY_TITLE_REASON % title))
         elif wiki_parent and not page.get("as_template"):
-            findings.extend(_wiki_findings(content, pack, wiki_parent, context))
+            findings.extend(_wiki_findings(content, pack, wiki_parent, context, in_property=bool(source)))
+            if source and context.get("run") != "import":
+                value = _first(write.get(WRITTEN_BY))
+                if not _is_empty(value) and value != "Agent":
+                    findings.append(Finding(DENY, "written-by", MARK_REASON % "This page"))
+                elif _is_empty(value) and (parent.get("data_source_id") or parent.get("database_id")):
+                    findings.append(Finding(DENY, "written-by", WIKI_MARK_AT_CREATE % wiki_parent))
         level = None
         access = None
         if db is not None:
@@ -3369,6 +3610,8 @@ def _create_pages(connection: str, tool_input: dict, binding: dict, bindings: Di
             findings.extend(_row_findings(op="create", db=db, pack=pack, binding=binding, write=write, content=content,
                                           state=None, complete=True, context=context, skip_required=skip,
                                           page_label="this new row"))
+            if marks_leave and not page.get("as_template"):
+                findings.extend(_row_line_findings({"command": "replace_content", "new_str": content}, db, "this new row"))
             if not page.get("as_template"):
                 findings.extend(_mark_findings("create", db, write, binding, context, "this new %s" % ("entity page" if db["kind"] == "entity" else "row")))
                 findings.extend(_write_rule_findings(op="create", db=db, write=write, state=None, complete=True, tool_input=tool_input,
@@ -3382,6 +3625,8 @@ def _create_pages(connection: str, tool_input: dict, binding: dict, bindings: Di
                     doubt = _doubt_findings(db, write, content, label)  # a doubt gets its own fix alone, and is no row to merge into
                     findings.extend(doubt or _one_row_findings(db, write, earlier + sent_before, label, context.get("chat_sources") or ()))
                     findings.extend(_decision_findings(db, write, binding, label))
+                    unsaid = _page_text_findings(db, write, content)
+                    findings.extend(unsaid or _new_lesson_findings(db, write, content, len(pages)))
                     findings.extend(_settled_findings("create", db, write, None, True, binding, context, label))
                     if not doubt:
                         sent_before.append({"page_id": None, "database": db["name"], "properties": write})
@@ -3452,12 +3697,36 @@ def _wiki_parent(parent: Any, binding: dict, pack: dict, context: dict) -> Optio
     if named:
         return "the wiki %s" % named
     entry = context.get("parent_page") or {}
-    if entry.get("wiki"):
+    if entry.get("wiki") or placed_in(entry, binding, pack):
         return "a wiki page"  # a page the session saw listed under a wiki page, or made there itself
     db = _database_by_name(pack, entry.get("database")) if entry.get("database") else None
     if db is not None and db["kind"] == "entity":
         return "the %s row" % db["name"]
     return None
+
+
+def _marked_parent(parent: Any, binding: dict, pack: dict, context: dict) -> Optional[str]:
+    """The data source of the wiki (``marked_wikis``) a page created under ``parent`` goes to; None when its text says who wrote
+    it: under an entity's row, in a page not turned into a wiki, or in a workspace not rebuilt yet."""
+    wikis = marked_wikis(binding, pack)
+    if not wikis or not isinstance(parent, dict):
+        return None
+    source = normalize_id(str(parent.get("data_source_id") or parent.get("database_id") or ""))
+    ident = source or normalize_id(str(parent.get("page_id") or ""))
+    for entry in list(wiki_entries(binding).values()) + [(binding.get("pages") or {}).get("wiki")]:
+        if isinstance(entry, dict) and ident and ident in {normalize_id(str(entry.get(k) or "")) for k in ("page_id", "database_id", "data_source_id")}:
+            found = normalize_id(str(entry.get("data_source_id") or ""))
+            return found if found in wikis else None
+    return placed_in(context.get("parent_page"), binding, pack) if not source else None
+
+
+def placed_in(known: Optional[dict], binding: dict, pack: dict) -> Optional[str]:
+    """The wiki (``marked_wikis``) the pages under a page go to: the one it is known to be in, else the one its place names
+    (``named_wiki``), which costs no query and opens no page."""
+    wikis, known = marked_wikis(binding, pack), known or {}
+    if not wikis or known.get("wiki_source") in wikis:
+        return known.get("wiki_source") if wikis else None
+    return None if known.get("pack_row") is not False or known.get("row_says") or set(wikis) <= set(known.get("outside") or ()) else named_wiki(known, binding, pack)
 
 
 def wiki_sources_heading(pack: dict) -> str:
@@ -3476,12 +3745,18 @@ def _sources_section(content: str, pack: dict) -> Optional[str]:
     return None if at is None else "\n".join(line for line in lines[at + 1:] if not line.startswith("#"))
 
 
-def _wiki_findings(content: str, pack: dict, where: str, context: dict) -> List[Finding]:
+def _wiki_findings(content: str, pack: dict, where: str, context: dict, in_property: bool = False, how: str = WIKI_MARK_SET) -> List[Finding]:
     """A wiki page ends with the section that says what it rests on: the
     pack's heading for it, with at least one mention or address under it. A page that only
-    lists the pages beneath it says so there, in the words of ``INDEX_ONLY``. It then says who wrote it,
-    in its text: a page made under a page takes no property but its title, and its fetch shows none."""
-    marked = [] if context.get("run") == "import" or _wiki_marks(content) == {"Agent"} else [Finding(DENY, "written-by", WIKI_MARK_REASON % where)]
+    lists the pages beneath it says so there, in the words of ``INDEX_ONLY``. Who wrote it stands in the
+    wiki's property Written by (``in_property``: a page of ``marked_wikis``), so its text has no such line; where no property
+    exists, the last line of its text says it."""
+    marked: List[Finding] = []
+    if context.get("run") != "import":
+        if in_property and _wiki_marks(content):
+            marked = [Finding(DENY, "written-by", WIKI_MARK_PROPERTY % (_sentence(where), how))]
+        elif not in_property and _wiki_marks(content) != {"Agent"}:
+            marked = [Finding(DENY, "written-by", WIKI_MARK_REASON % where)]
     section = _sources_section(content, pack)
     if section is not None and (_MENTION.search(section) or section.strip().lower().startswith(INDEX_ONLY)):
         return marked
@@ -3491,18 +3766,71 @@ def _wiki_findings(content: str, pack: dict, where: str, context: dict) -> List[
                         where, wiki_sources_heading(pack)))]
 
 
-def _wiki_update_findings(tool_input: dict, pack: dict, context: dict) -> List[Finding]:
+def _row_line_findings(tool_input: dict, db: Optional[dict], label: str) -> List[Finding]:
+    """A row says who wrote it in its property Written by: no line of its text does. An old line may leave it, except a person's.
+    ``db`` is None for a database outside the pack that the session saw has the property."""
+    spec = db["properties"].get(WRITTEN_BY) if db else {"active": True}
+    if spec is None or not spec["active"]:
+        return []
+    command = tool_input.get("command")
+    if command == "update_content":
+        texts = lambda key: _wiki_marks("\n".join(str((u or {}).get(key) or "") for u in tool_input.get("content_updates") or []))  # noqa: E731
+        old, new = texts("old_str"), texts("new_str")
+        added = new - old
+        if "Person" in old - new:
+            return [Finding(DENY, "written-by", WIKI_MARK_KEPT)]
+    else:
+        added = _wiki_marks(tool_input.get("new_str") if command == "replace_content" else tool_input.get("content") if command == "insert_content" else "")
+    return [Finding(DENY, "written-by", WIKI_MARK_PROPERTY % (_sentence(label), ""))] if added else []
+
+
+def _wiki_author_findings(write: Dict[str, Any], known: dict, label: str) -> List[Finding]:
+    """What a session may write in the property Written by of a wiki page: Agent, on a page it made, on one that says so already,
+    or on one whose text says so while the property is empty, which is how an old line leaves the text."""
+    author, marks = known.get("author"), known.get("marks")
+    agents = author == "Agent" or (author != "Person" and known.get("created")) or (author == "" and marks == ["Agent"])
+    return [] if _first(write.get(WRITTEN_BY)) == "Agent" and agents else [Finding(DENY, "written-by", MARK_KEPT % label)]
+
+
+def _wiki_property_findings(tool_input: dict, pack: dict, known: dict, context: dict) -> List[Finding]:
+    """An edit of a page whose wiki says who wrote it in a property (``marked_wikis``): its text takes no such line, and the line
+    an earlier version of abrain wrote may leave it once the property says Agent. A person's line stays."""
+    if context.get("run") == "import":
+        return []
+    command, said = tool_input.get("command"), known.get("author") == "Agent"
+    if command == "replace_content":
+        if known.get("author") == "" and "Agent" in (known.get("marks") or ()) and not known.get("created"):
+            return [Finding(DENY, "written-by", WIKI_MARK_FIRST)]
+        return _wiki_findings(tool_input.get("new_str") or "", pack, "a wiki page", context, in_property=True, how="")
+    if command == "insert_content" and _wiki_marks(tool_input.get("content")):
+        return [Finding(DENY, "written-by", WIKI_MARK_PROPERTY % ("A wiki page", ""))]
+    if command == "update_content":
+        texts = lambda key: _wiki_marks("\n".join(str((u or {}).get(key) or "") for u in tool_input.get("content_updates") or []))  # noqa: E731
+        old, new = texts("old_str"), texts("new_str")
+        if old == {"Agent"} and not new:
+            return [] if said else [Finding(DENY, "written-by", WIKI_MARK_FIRST)]
+        if old != new:
+            return [Finding(DENY, "written-by", WIKI_MARK_KEPT)]
+    return []
+
+
+def _wiki_update_findings(tool_input: dict, pack: dict, context: dict, known: Optional[dict] = None) -> List[Finding]:
     """An edit of a page the session knows as a wiki page keeps its sources section and the line that says who wrote it:
     a whole replacement is judged as a new page; a targeted edit may not take either away, nor change the line, nor put
-    one on a page that has none, which a person may have written."""
+    one on a page that has none, which a person may have written. ``known`` is given for a page whose wiki has the property
+    Written by (``_wiki_property_findings``)."""
     command = tool_input.get("command")
-    if command == "replace_content":
+    if known is not None:
+        found = _wiki_property_findings(tool_input, pack, known, context)
+        if found or command != "update_content":
+            return found
+    elif command == "replace_content":
         return _wiki_findings(tool_input.get("new_str") or "", pack, "a wiki", context)
     if command == "insert_content" and _wiki_marks(tool_input.get("content")):
         return [Finding(DENY, "written-by", WIKI_MARK_KEPT)]
     if command == "update_content":
         texts = lambda key: "\n".join(str((u or {}).get(key) or "") for u in tool_input.get("content_updates") or [])  # noqa: E731
-        if _wiki_marks(texts("old_str")) != _wiki_marks(texts("new_str")):
+        if known is None and _wiki_marks(texts("old_str")) != _wiki_marks(texts("new_str")):
             return [Finding(DENY, "written-by", WIKI_MARK_KEPT)]
         heading = wiki_sources_heading(pack).lower()
         for update in tool_input.get("content_updates") or []:
@@ -3658,6 +3986,10 @@ def _update_page(connection: str, tool_input: dict, binding: dict, pack: dict, c
         # As for a create under an unread parent: the text of a page the session never
         # read is not rewritten on trust.
         return [Finding(DENY, "unseen-page", UNSEEN_PAGE % tool_input.get("page_id"))]
+    if not known and context.get("page_seen") and context.get("run") != "import" and not context.get("proposed") and _may_be_in_a_wiki(page_id, binding, pack) and (
+            tool_input.get("command") in CONTENT_COMMANDS or tool_input.get("is_skill") is True or WRITTEN_BY in (_written_properties(tool_input) or {})
+            or _page_title(_written_properties(tool_input) or {}) is not None):
+        return [Finding(DENY, "unseen-page", UNSEEN_PAGE % tool_input.get("page_id"))]
     if not known and context.get("page_seen") is False and tool_input.get("is_skill") is True:
         return [Finding(DENY, "unseen-target", UNSEEN_TARGET % ("the page %s" % tool_input.get("page_id"), "is_skill"))]
     catch = binding.get("catch_all") or {}
@@ -3681,15 +4013,28 @@ def _update_page(connection: str, tool_input: dict, binding: dict, pack: dict, c
         parts = [tool_input.get("new_str") or "", tool_input.get("content") or ""]
         parts.extend(str((u or {}).get("new_str") or "") for u in tool_input.get("content_updates") or [])
         findings = _secret_findings(write, "\n".join(p for p in parts if p), None)
-        if persons_page(known) and not context.get("proposed") and context.get("run") != "import" and (
-                tool_input.get("command") in CONTENT_COMMANDS or _page_title(write) is not None or tool_input.get("is_skill") is True):
+        touched = tool_input.get("command") in CONTENT_COMMANDS or _page_title(write) is not None or tool_input.get("is_skill") is True
+        direct = not context.get("proposed") and context.get("run") != "import"
+        if persons_page(known) and direct and touched:
             return findings + [Finding(DENY, "own-page", OWN_PAGE % _page_named(known, pack, tool_input))]
-        if known.get("history"):
-            findings.extend(_history_page_update_findings(tool_input, known, pack))
-        elif known.get("wiki"):
-            if known.get("marks") == [] and tool_input.get("command") == "replace_content" and context.get("run") != "import":
+        unknown = author_unknown(known, binding, pack, context, page_id)
+        named = marks_in_properties(binding, pack) and WRITTEN_BY in write and context.get("run") != "import"
+        kept = _history_page_update_findings(tool_input, known, pack) if known.get("history") else []
+        if kept:  # refused whoever wrote it
+            return findings + kept
+        if unknown and ((direct and touched) or named):  # a person's page may be marked by its property alone
+            return findings + [Finding(DENY, "unknown-author", "%s %s" % (_page_named(known, pack, tool_input), unknown))]
+        in_property = known.get("wiki_source") in marked_wikis(binding, pack)
+        row_says = bool(known.get("row_says")) and marks_in_properties(binding, pack) and context.get("run") != "import"
+        if row_says and not known.get("wiki"):
+            findings.extend(_row_line_findings(tool_input, None, _page_named(known, pack, tool_input)))
+        if named and in_property:
+            findings.extend(_wiki_author_findings(write, known, _page_named(known, pack, tool_input)))
+        if known.get("wiki") and not known.get("history"):
+            if known.get("marks") == [] and known.get("author") != "Agent" and not (in_property and known.get("created")) and tool_input.get("command") == "replace_content" and context.get("run") != "import":
                 findings.append(Finding(DENY, "own-page", UNMARKED_WHOLE % _page_named(known, pack, tool_input)))
-            findings.extend(_wiki_update_findings(tool_input, pack, context))
+            row = {"author": "Agent"} if row_says else None  # a row of a database that sits in a wiki: its own property says it
+            findings.extend(_wiki_update_findings(tool_input, pack, context, known if in_property else row))
             if is_history_title(_page_title(write), pack):  # a rename
                 findings.append(Finding(DENY, "history-title", HISTORY_TITLE_REASON % _page_title(write)))
         page = pack["pages"].get(known.get("pack_page") or "")
@@ -3739,6 +4084,8 @@ def _update_page(connection: str, tool_input: dict, binding: dict, pack: dict, c
             findings.extend(_entity_page_findings(tool_input, label, pack))
             findings.extend(_compiled_truth_findings(tool_input, pack, known, label))
         findings.extend(_mark_findings("update", db, write, binding, context, label, state, known))
+        if marks_in_properties(binding, pack) and context.get("run") != "import":
+            findings.extend(_row_line_findings(tool_input, db, label))
         findings.extend(_write_rule_findings(op="update", db=db, write=write, state=state, complete=complete, tool_input=tool_input,
                                              context=context, label=label, page_id=page_id, known=known))
         settled = _settled_findings("update", db, write, state, complete, binding, context, label)
@@ -3783,6 +4130,9 @@ def _update_page(connection: str, tool_input: dict, binding: dict, pack: dict, c
         found.extend(_agent_findings(context, binding, pack, candidate, level, connection, access))
         per_db.append((found, candidate["name"]))
     findings.extend(_common(per_db))
+    if WRITTEN_BY in write and not known and context.get("page_seen") is False and marks_in_properties(binding, pack) and not any(
+            f.check in ("written-by", "unseen-row") for f in findings) and context.get("run") != "import":
+        findings.append(Finding(DENY, "unseen-page", UNSEEN_PAGE % tool_input.get("page_id")))  # a wiki page's mark, set unread
     if not candidates:
         findings.extend(_agent_findings(context, binding, pack, None, None, connection))
     return findings

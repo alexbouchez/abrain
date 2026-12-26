@@ -193,6 +193,16 @@ def _resolve_wikis(pack: dict) -> List[dict]:
     return out
 
 
+def wiki_columns(resolved: dict, name: str, live: dict) -> Tuple[List[str], List[str]]:
+    """(the statements that add to a wiki the properties a pack added since it was made, their ``since``; what a person has to
+    settle first: a property of that name and another type) for the wiki ``name``, whose live schema is ``live``. The wiki's other
+    properties are added by hand, as before."""
+    wiki = next((w for w in resolved.get("wikis") or [] if w["name"] == name), None) or {}
+    props = {p: dict(s, active=True, active_values=list(s.get("values") or [])) for p, s in (wiki.get("properties") or {}).items() if s.get("since")}
+    found = [f for f in diff_database({"name": name, "title": None, "properties": props}, live, {}) if f["property"] in props]
+    return [f["statement"] for f in found if f.get("statement")], [f["detail"] for f in found if f["kind"] == "type"]
+
+
 SECTION_KEYS = ("current", "knowledge", "around", "history")
 
 
@@ -1431,11 +1441,17 @@ def database_entry(entry: Any) -> dict:
     return out
 
 
+# A wiki's or a pack page's entry in the binding; ``title`` is a wiki's own title, which the place of its pages
+# names, and ``title_property`` the name of its title property, which takes the workspace's language and which a filter on a page's
+# title needs.
+WIKI_KEYS = ("page_id", "data_source_id", "title", "title_property")
+
+
 def compose_binding(connection: str, settings: dict, me: dict, agents: Dict[str, dict],
                     settings_page_id: Optional[str]) -> dict:
     pages = {"settings": {"page_id": settings_page_id}} if settings_page_id else {}
     for name, entry in (settings.get("pages") or {}).items():
-        pages[name] = {k: v for k, v in (entry or {}).items() if k in ("page_id", "data_source_id") and v}
+        pages[name] = {k: v for k, v in (entry or {}).items() if k in WIKI_KEYS and v}
     catch = settings.get("catch_all") or {}
     binding = {
         "connection": connection,
@@ -1466,7 +1482,7 @@ def compose_binding(connection: str, settings: dict, me: dict, agents: Dict[str,
         binding["owner_only_projects"] = list(settings["owner_only_projects"])
     if str(settings.get("marketplace") or "").strip():
         binding["marketplace"] = str(settings["marketplace"]).strip()
-    wikis = {n: {k: v for k, v in (e or {}).items() if k in ("page_id", "data_source_id") and v}
+    wikis = {n: {k: v for k, v in (e or {}).items() if k in WIKI_KEYS and v}
              for n, e in (settings.get("wikis") or {}).items() if isinstance(e, dict)}
     if any(wikis.values()):
         binding["wikis"] = {n: e for n, e in wikis.items() if e}
@@ -1497,7 +1513,7 @@ def binding_wikis(binding: dict, packs: Dict[str, dict]) -> dict:
     except checks.PackError:
         return binding
     for wiki in pack_wikis(resolved):
-        entry = {k: v for k, v in (((binding.get("pages") or {}).get(wiki.get("page") or "") or {}).items()) if k in ("page_id", "data_source_id") and v}
+        entry = {k: v for k, v in (((binding.get("pages") or {}).get(wiki.get("page") or "") or {}).items()) if k in WIKI_KEYS and v}
         if wiki.get("page") and entry and wiki["name"] not in (binding.get("wikis") or {}):
             binding.setdefault("wikis", {})[wiki["name"]] = entry
     return binding

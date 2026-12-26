@@ -687,7 +687,7 @@ def row_text(page_id, row, schema=None, database=None, children=()):
         body = ("<content>\n%s\n</content>" % row["content"]) if row.get("content") else _BLANK  # an empty row
         tail = ('\n<parent-data-source-schema url="collection://%s">\n%s\n<sqlite-table>\n%s\n</sqlite-table>\n</parent-data-source-schema>'
                 % (_dashed(ds), SCHEMA_PROSE, _sqlite_table(ds, schema or {n: {} for n in row.get("properties") or {}})))
-        extra["path"] = row.get("database", "")
+        extra["path"] = row.get("path") or " / ".join(p for p in ((database or {}).get("parent_title"), row.get("database")) if p)
         if not title and schema:
             title = str(next((v for k, v in props.items() if schema.get(k, {}).get("type") == "title"), ""))
     else:
@@ -698,7 +698,7 @@ def row_text(page_id, row, schema=None, database=None, children=()):
         content = "\n\n".join(part for part in (row.get("content") or "", "\n".join(children or ())) if part)
         body = ("<content>\n%s\n</content>" % content) if content else _BLANK
         if parent:
-            extra["path"] = row.get("parent_title", "")  # observed on a page under a page
+            extra["path"] = row.get("path") or row.get("parent_title", "")  # observed on a page under a page: every title above it
         tail = ""
     text = "%s%s\n%s\n<properties>\n%s\n</properties>\n<iconMetadata>%s</iconMetadata>\n%s\n</page>%s" % (
         head, tag, ancestors, json.dumps(props, sort_keys=True),  # the real forms: "\nnull\n", or the object on one line (03-12-2026)

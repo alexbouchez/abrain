@@ -67,7 +67,3 @@ Title « Claude conversation DD-MM-YYYY — [entity] », Channel `Chat`, Date to
 ## A wiki page (step 8)
 
 A page of the wiki itself (a root) is created by that wiki's data source, then given its title and its properties; a page below it goes under a page of that wiki the session has fetched, then gets its Status and Confidence by `update_properties` (it comes with every wiki property empty). Only a root carries the Organization, Project or Concept it documents (Dossier in a personal workspace's main wiki). A wiki the binding does not record is not written, and the last message says so.
-
-## An Agent Memory row (step 9)
-
-Observation, one sentence; Scope `Global`, `Project` or `Person` (`Agent` for a lesson only this agent needs); Agent, this repository's agent (its Agents registry row); Kind `Lesson`, `Guardrail`, `Preference` or `Episode`; Status `To validate`; Expires at only when a date is given. Status goes to `Active` only when the person asks for it: the guard has them confirm.

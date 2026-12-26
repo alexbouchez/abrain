@@ -347,7 +347,7 @@ def standing(session_id: str, bindings: Dict[str, dict], path: Any, stage: str, 
             for text in [v for k, v in props.items() if isinstance(v, str) and not k.startswith("Imported")] + [entry.get("compiled_truth"), texts.get(page)]:
                 sentence = _still_says(text, exact, today or datetime.date.today().isoformat())
                 if sentence:
-                    found.append({"id": page, "sentence": sentence, "person": "Person" in (entry.get("marks") or []) or checks._first(props.get(checks.WRITTEN_BY)) == "Person"})
+                    found.append({"id": page, "sentence": sentence, "person": "Person" in (entry.get("marks") or []) or entry.get("author") == "Person" or checks._first(props.get(checks.WRITTEN_BY)) == "Person"})
                     break
         done.setdefault(value["old"], {})[stage] = [p["id"] for p in found]
         if found:

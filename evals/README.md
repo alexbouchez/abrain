@@ -89,7 +89,7 @@ The fixture is read through Notion's own search, so it lives in a real workspace
 
 7. **After the seed**, type the build again with `--wiki "bootstrap=<the page wiki-brain-bootstrap>"`, then `/abrain:connect --parent <the same page>` again: the binding then records the Agents registry's rows (the registry is read at connect) and the Brain manual's bootstrap page.
 
-**Before the seed, the wikis' properties.** `--wiki` records a wiki's ids only; the pack's wiki properties (Status, AI summary, Confidence, and on Delivery & Clients Organization, Project, Concept, Decisions and Reach) are added to each wiki's data source through the connection, with `notion-update-data-source`, as on a real workspace. The seed's value steps set them, so a wiki without them refuses those steps.
+**Before the seed, the wikis' properties.** `--wiki` records a wiki's ids only; the pack's wiki properties (Status, AI summary, Confidence, and on Delivery & Clients Organization, Project, Concept, Decisions and Reach) are added to each wiki's data source through the connection, with `notion-update-data-source`, as on a real workspace. The seed's value steps set them, so a wiki without them refuses those steps. `Written by` is the exception: the build adds it to every wiki it has recorded.
 
 **What stays manual**: the commands of steps 1 and 7, which a person types, the wikis made in the app and their properties; the steps of step 3; the acts of step 4.
 

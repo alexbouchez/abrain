@@ -279,7 +279,7 @@ class _Judge:
             return True if True in found else (None if unread else False)
         if False in found:
             return False
-        if db["name"] == "Agent Memory":  # its own lesson: it enters To validate, and a person makes it Active
+        if db["name"] == "Agent Memory":  # its own lesson: a person says yes before it is Active
             others = [r for r in checks._refs(props.get("Agent")) if checks.normalize_id(r) != self.own_row]
             return False if others else (None if unread or ("Agent" not in props and not known) else True)
         return None if unread else True in found

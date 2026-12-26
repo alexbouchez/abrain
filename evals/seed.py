@@ -264,13 +264,18 @@ def call_for(page: dict, binding: dict, ids: Dict[str, str], by_key: Dict[str, d
         # its data source and given its title and values by one update_properties afterwards; a page made under a wiki row comes
         # with every wiki property empty. So the create carries the title and the text, and the next step the properties.
         out = {"title": page["title"]}
-        content = "%s\n%s" % (content.rstrip("\n"), _lib()[0].WIKI_MARK)  # who wrote it, the last line of its text
+        checks = _lib()[0]
+        in_property = checks.marks_in_properties(binding, resolved)  # who wrote it: the wiki's property, or the last line of its text
+        if not in_property:
+            content = "%s\n%s" % (content.rstrip("\n"), checks.WIKI_MARK)
         if page.get("parent"):
             return create({"type": "page_id", "page_id": ids[page["parent"]]}, out, content)
         wiki = (binding.get("wikis") or {}).get(WIKI[page["wiki"]]) or {}
         if not wiki.get("data_source_id"):
             raise ValueError("the binding records no data source for the wiki %s: the admin's /abrain:build-workspace --wiki \"%s=<its page>\", "
                              "then /abrain:connect" % (WIKI[page["wiki"]], WIKI[page["wiki"]]))
+        if in_property:
+            out[checks.WRITTEN_BY] = "Agent"
         return create({"type": "data_source_id", "data_source_id": wiki["data_source_id"]}, out, content)
     name = DATABASE[kind]
     entry = (binding.get("databases") or {}).get(name) or {}
@@ -307,6 +312,9 @@ def _properties_step(page: dict, binding: dict, ids: Dict[str, str], owner: Opti
         if name not in (deferred or {}):
             name = _live_name(resolved, page, name)
             _value(name, value, types.get(name), ids, people, properties)
+    checks = _lib()[0]
+    if checks.marks_in_properties(binding, resolved):
+        properties[checks.WRITTEN_BY] = "Agent"
     key = page["key"]
     return {"key": key + PROPS, "tool": "notion-update-page", "record": ids[key],
             "arguments": {"page_id": ids[key], "command": "update_properties", "properties": properties, "allow_async": False},

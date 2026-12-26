@@ -13,7 +13,7 @@
 
 api_version: abrain-pack-v1
 name: personal
-version: 3.0.11
+version: 3.0.12
 description: What a person's own workspace holds - hubs (dossiers and sub-dossiers, the people and organizations of their life and work) each read in thirty seconds from its properties and a compiled truth under 2 KB, with its knowledge in the main wiki and its decisions, facts and timeline as views; the back office of evidence in a container page; Agent Memory and a Brain manual; tasks; one member, no levels.
 
 modules:
@@ -69,6 +69,7 @@ teamspaces: []
 wiki_properties:
   - {name: Status, type: select, values: ["Active", "Draft", "Archived"], colors: {Active: blue, Draft: yellow, Archived: gray}, note: "on every wiki"}
   - {name: AI summary, type: rich_text, ai_autofill: summary, note: "one sentence; its autofill is switched on in the app"}
+  - {name: Written by, type: select, values: ["Person", "Agent", "Import"], since: "3.0.12", filled_by: [agent, person, import], note: "on every wiki, added by the build: Agent on every page a session creates; Person when a person marks the page theirs, no session writes it; empty: nobody said. It replaces the last line of the text (« Written by: Agent »), kept only where no property exists"}
 
 wikis:
   - name: Brain manual
@@ -721,9 +722,9 @@ databases:
     gbrain: {type: "no page type: GBrain keeps preferences and lessons as durable facts with their provenance and an explicit TTL", fields: {title: Observation, status: Status}, ours: {Expires at: "GBrain's explicit TTL", Agent: "the agent it belongs to, its provenance"}, left_out: {aliases: "an observation has no other names", email: "an observation has no address", emails: "as email", event_date: "Notion's own Created time", subtype: "ours: Kind (Preference, Lesson, Episode, Guardrail)"}, trust_tier: "agent_written until a person validates it (To validate, then Active), user_confirmed after: https://github.com/garrytan/gbrain/blob/555ccfb/docs/guides/memory-trust.md?plain=1#L14-L19", reference: "https://github.com/garrytan/gbrain/blob/555ccfb/docs/guides/brain-vs-memory.md?plain=1#L16, L39"}
     unlinked: true
     without: [Original path, Folder, Parent dossier]
-    note: "the agents' shared observations, lessons and guardrails, with a scope and an expiry, entering « To validate ». An agent reads in Notion as its person, so Notion's rights cannot tell two agents of the same person apart: Scope and Agent are a reading filter (an agent reads its own rows, the Global ones and those of the projects its abrain lines name), not access. Hard isolation needs the agent's own Notion identity. The person's own memory is Notion's native memory, not this database"
+    note: "the agents' shared observations, lessons and guardrails, with a scope and an expiry, entering « Active » on a person's yes, « To validate » when nobody can answer. An agent reads in Notion as its person, so Notion's rights cannot tell two agents of the same person apart: Scope and Agent are a reading filter (an agent reads its own rows, the Global ones and those of the projects its abrain lines name), not access. Hard isolation needs the agent's own Notion identity. The person's own memory is Notion's native memory, not this database"
     properties:
-      - {name: Observation, type: title, required: true, filled_by: [agent], note: "one observation, lesson or guardrail"}
+      - {name: Observation, type: title, required: true, filled_by: [agent], note: "a short title that names one observation, lesson or guardrail; the row's page holds it, reworded for the agent that applies it"}
       - {name: Scope, type: select, required: true, values: ["Global", "Agent", "Person", "Project"], filled_by: [agent]}
       - {name: Agent, type: relation, to: Agents registry, limit: 1, meaning: memory_of, filled_by: [agent], note: "the agent it belongs to: the registry's row, one agent id; one-way. It is also the row's provenance (the common Agent), so a Global row an agent writes names its agent and stays Global for every reader"}
       - {name: Person, type: people, filled_by: [agent], note: "the member it concerns, when Scope is Person"}

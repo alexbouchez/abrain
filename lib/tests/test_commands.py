@@ -2140,13 +2140,57 @@ class TestModuleAndEntityType(CommandCase):
         page = self.company["pages"]["settings"]["page_id"]
         self.typed("module", "crm off")
         self.tool(COMPANY, "notion-get-self", {}, json.dumps({"workspace": {"id": WORKSPACE_ID, "name": "Example"}, "user": {"id": OWNER}}))
-        out = self.fetch_settings(COMPANY, settings_for(self.company), page)
+        out = self.fetch_settings(COMPANY, dict(settings_for(self.company), pack_version=PACKS["company"]["version"]), page)
         self.assertIn("replace_content", out)
         settings = notionread.parse_settings(out.split("with new_str:\n", 1)[1])
         self.assertNotIn("crm", settings["modules"])
         self.assertIn("Deals", settings["databases"])  # kept: nothing is deleted
         out = self.tool(COMPANY, "notion-update-page", {"page_id": page, "command": "replace_content", "new_str": "..."}, json.dumps({"status": "ok"}))
         self.assertIn("The settings page is written", out)
+
+    WIKI_STATEMENT = "ADD COLUMN \"Written by\" SELECT('Person':default, 'Agent':default, 'Import':default)"
+
+    def wiki_step(self):
+        """(the wiki's data source, its schema before the property, a run of /abrain:module up to its read of that schema)."""
+        wiki = workspace.dashed(self.company["pages"]["wiki"]["data_source_id"])
+
+        def until_the_wiki(schema):
+            self.session_id = "wiki-columns-" + os.urandom(4).hex()
+            self.typed("module", "crm off")
+            self.tool(COMPANY, "notion-get-self", {}, json.dumps({"workspace": {"id": WORKSPACE_ID, "name": "Example"}, "user": {"id": OWNER}}))
+            out = self.fetch_settings(COMPANY, settings_for(self.company), self.company["pages"]["settings"]["page_id"])
+            self.assertIn("Next: notion-fetch collection://%s, the data source of the wiki Main wiki" % wiki, out)
+            return self.tool(COMPANY, "notion-fetch", {"id": "collection://" + wiki}, fake_notion_mcp.data_source_text(wiki, "Example wiki", schema))
+
+        return wiki, {"Page": {"name": "Page", "type": "title"}}, until_the_wiki
+
+    def test_the_settings_page_names_a_pack_once_its_wikis_follow_it(self):
+        """A run that writes the settings page names the plugin's pack there, and the guard then counts on the wikis' Written by:
+        any command that writes it adds the property first, and a person's own column of that name stops it."""
+        wiki, titled, until_the_wiki = self.wiki_step()
+        select = {"name": "Written by", "type": "select", "options": [{"name": v} for v in ("Person", "Agent", "Import")]}
+
+        out = until_the_wiki(titled)
+        statement = self.WIKI_STATEMENT
+        self.assertIn("notion-update-data-source through %s on the wiki Main wiki (data_source_id collection://%s) with the statements:\n%s" % (
+            COMPANY, wiki, statement), out)
+        self.assertNotIn("replace_content", out)
+        out = self.tool(COMPANY, "notion-update-data-source", {"data_source_id": wiki, "statements": statement}, json.dumps({"status": "ok"}))
+        self.assertIn("replace_content", out)
+        settings = notionread.parse_settings(out.split("with new_str:\n", 1)[1])
+        self.assertEqual((settings["pack_version"], settings["pages"]["wiki"]["title_property"]), (PACKS["company"]["version"], "Page"))
+        self.assertIn("replace_content", until_the_wiki(dict(titled, **{"Written by": select})))  # there already
+        out = until_the_wiki(dict(titled, **{"Written by": {"name": "Written by", "type": "text"}}))
+        self.assertIn("a person renames that property in the app", out)
+        self.assertNotIn("replace_content", out)
+
+    def test_a_wiki_whose_property_is_refused_stops_the_run(self):
+        wiki, titled, until_the_wiki = self.wiki_step()
+        until_the_wiki(titled)
+        out = self.hook("command.py", {"hook_event_name": "PostToolUseFailure", "tool_name": "mcp__%s__notion-update-data-source" % COMPANY,
+                                       "tool_input": {"data_source_id": wiki, "statements": self.WIKI_STATEMENT}, "error": "Validation error"})
+        self.assertIn("Notion refused the statements on the wiki Main wiki", out)
+        self.assertNotIn("replace_content", out)
 
     def test_add_entity_type_builds_what_the_pack_declares(self):
         """Concepts (packs 3.0.0, the Glossary renamed) is declared by the pack and absent from this workspace: the plan
@@ -2158,6 +2202,7 @@ class TestModuleAndEntityType(CommandCase):
         resolved = workspace.resolved_pack("company", company["modules"], PACKS)
         settings = settings_for(company)
         settings["parent_page_id"] = checks.normalize_id(new_id("9f9f"))
+        settings["pack_version"] = PACKS["company"]["version"]
         out = self.typed("add-entity-type", "Concepts --apply")
         self.assertIn("Terms", out)
         self.tool(COMPANY, "notion-get-self", {}, json.dumps({"workspace": {"id": WORKSPACE_ID, "name": "Example"}, "user": {"id": OWNER}}))

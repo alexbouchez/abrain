@@ -2335,6 +2335,11 @@ def _plan_state(run: dict, store: Store, env: Optional[dict]) -> dict:
         read = book.get(key) or {}
         if read.get("name"):
             wikis[read["name"]] = dict(wikis.get(read["name"]) or {}, **{k: v for k, v in read.items() if k in ("page_id", "data_source_id") and v})
+    for name, entry in list(wikis.items()) + [("wiki", pages.get("wiki") or {})]:  # its title and its title property, as its schema showed them
+        shown = store.get("wikischema-" + (checks.normalize_id(str(entry.get("data_source_id") or "")) or "?")) or {}
+        titled = next((n for n, s in (shown.get("properties") or {}).items() if s.get("type") == "title"), None)
+        if titled:
+            entry.update({"title_property": titled}, **({"title": shown["title"]} if shown.get("title") else {}))
     parent = plan.get("parent") or settings.get("parent_page_id") or (book.get("plan") or {}).get("parent")
     held_containers = workspace.recorded_containers(settings, parent, resolved)
     held_containers.update({n: i for n, i in (plan.get("containers") or {}).items() if i})
@@ -2868,6 +2873,9 @@ def _pages_step(state: dict, store: Store, env: Optional[dict]) -> str:
         if state["journal"].get("wikiread-" + name) is None:
             return ("Next: notion-fetch %s, the wiki %s that --wiki names, so that the settings page records its data source (a page not "
                     "turned into a wiki yet is recorded as a page)." % (workspace.dashed(page), name))
+    columns = _wiki_columns_step(state, store)
+    if columns:
+        return columns
     catch = resolved.get("catch_all") or {}
     if catch and not (state["catch"] or {}).get("page_id"):
         ds = (state["ids"].get(catch["database"]) or {}).get("data_source_id")
@@ -2901,6 +2909,58 @@ def _pages_step(state: dict, store: Store, env: Optional[dict]) -> str:
     if problems:
         text += "\nThe settings are incomplete: %s." % "; ".join(problems)
     return text
+
+
+def _recorded_wikis(state: dict) -> List[Tuple[str, str]]:
+    """(wiki, data source) of each wiki the settings page records; one the pack ties to a page (the company's main wiki) is there."""
+    found = [(w["name"], (state["pages"].get(w["page"]) or {}).get("data_source_id")) for w in workspace.pack_wikis(state["resolved"]) if w.get("page")]
+    found += [(n, e.get("data_source_id")) for n, e in state["wikis"].items()]
+    out: Dict[str, str] = {}
+    for name, source in found:
+        source = checks.normalize_id(str(source or ""))
+        if source and source not in out.values():
+            out[name] = source
+    return list(out.items())
+
+
+def _wiki_columns_step(state: dict, store: Store) -> Optional[str]:
+    """The properties a pack adds to the wikis a workspace already has (``workspace.wiki_columns``), before the settings page
+    names that pack: from then on the guard counts on them. The other statements of a wiki are a person's."""
+    wikis = {w["name"]: w for w in workspace.pack_wikis(state["resolved"])}
+    built = checks._version(state["settings"].get("pack_version"))
+    settled = {checks.normalize_id(str(e.get("data_source_id") or "")) for key in ("wikis", "pages") for e in (state["settings"].get(key) or {}).values()
+               if isinstance(e, dict)}
+    for name, source in _recorded_wikis(state):
+        added = [checks._version(p["since"]) for p in ((wikis.get(name) or {}).get("properties") or {}).values() if p.get("since")]
+        if not added or (state["plan"]["kind"] != "build" and source in settled and built and built >= max(added)):
+            continue  # an earlier run settled them: a module's switch reads no wiki again
+        live = store.get("wikischema-" + source)
+        if live is None:
+            return ("Next: notion-fetch collection://%s, the data source of the wiki %s, for its properties: this pack adds one to every wiki." % (
+                workspace.dashed(source), name))
+        statements, blocked = workspace.wiki_columns(state["resolved"], name, live)
+        if blocked:
+            return ("The wiki %s cannot take a property of the pack: %s. The build stops here, and the settings page keeps its earlier pack: "
+                    "a person renames that property in the app, then the command is typed again." % (name, "; ".join(blocked)))
+        left = [s for s in statements if _statement_key(s) not in (store.get("wikisent-" + source) or [])]
+        if left:
+            return "Next: notion-update-data-source through %s on the wiki %s (data_source_id collection://%s) with the statements:\n%s" % (
+                state["connection"], name, workspace.dashed(source), "; ".join(left))
+    return None
+
+
+def _wiki_schema_seen(store: Store, source: Optional[str], response: Any) -> Optional[dict]:
+    """Keep the live properties of a wiki, which a fetch of its page shows as well as one of its data source."""
+    schema = notionread.parse_schema(response) if source else None
+    if not schema or schema.get("data_source_id") != source:
+        return None
+    store.put("wikischema-" + source, schema)
+    return schema
+
+
+def _wiki_of_source(state: dict, source: Any) -> Optional[Tuple[str, str]]:
+    ident = checks.normalize_id(str(source or ""))
+    return next(((n, s) for n, s in _recorded_wikis(state) if s == ident), None) if ident else None
 
 
 def _settings_done(store: Store, state: dict) -> None:
@@ -2990,6 +3050,12 @@ def _tool_plan(run, store, env, connection, tool, tool_input, response, bindings
             note = "Recorded: %s." % ("an \"%s\" page, %s" % (workspace.SETTINGS_TITLE, page) if page else
                                       "an \"%s\" page among the results" % workspace.SETTINGS_TITLE if found else
                                       "no \"%s\" page: the workspace is built from nothing" % workspace.SETTINGS_TITLE)
+    elif tool == "notion-fetch" and str(tool_input.get("id") or "").strip().startswith("collection://") and _wiki_of_source(
+            _plan_state(run, store, env), tool_input["id"]):
+        name, source = _wiki_of_source(_plan_state(run, store, env), tool_input["id"])
+        if not _wiki_schema_seen(store, source, response):
+            return "abrain %s: the properties of the wiki %s could not be read from this fetch: the build stops here, report it." % (run["command"], name)
+        note = "Recorded: the properties of the wiki %s." % name
     elif tool == "notion-fetch":
         settings = notionread.parse_settings(response)
         database = None if settings else notionread.parse_database(response)
@@ -3057,6 +3123,11 @@ def _tool_plan(run, store, env, connection, tool, tool_input, response, bindings
         state = _plan_state(run, store, env)
         target = checks.normalize_id(str(tool_input.get("data_source_id") or ""))
         name = next((n for n, e in state["ids"].items() if checks.normalize_id(str(e.get("data_source_id") or "")) == target), None)
+        wiki = None if name else _wiki_of_source(state, target)
+        if wiki and tool_input.get("statements"):
+            sent = {_statement_key(s) for s in _split_statements(tool_input["statements"])}
+            store.put("wikisent-" + wiki[1], sorted(sent | set(store.get("wikisent-" + wiki[1]) or [])))
+            return "abrain %s: Recorded: the statements on the wiki %s.\n%s" % (run["command"], wiki[0], _next_step(run, store, env))
         if not name:
             return ""
         told = _listed_told(run, store, env, labels.answered(state, tool_input))
@@ -3140,6 +3211,7 @@ def _wiki_read(run, store, env, response, database) -> Optional[str]:
         head = "".join(t.split("<content>", 1)[0] for t in notionread.texts(response) if "<page" in t)
         created = notionread.parse_created_database(head) if "<database" in head else None
         source = (created or {}).get("data_source_id")
+    _wiki_schema_seen(store, checks.normalize_id(str(source or "")), response)
     if source:
         state["journal"].put("page-wiki", {"page_id": wiki["page_id"], "data_source_id": source})
         return "Recorded: the wiki's data source, collection://%s." % source
@@ -3164,6 +3236,7 @@ def _wikis_read(run, store, env, response, database) -> Optional[str]:
     if name is None:
         return None
     source = _wiki_source(response, database)
+    _wiki_schema_seen(store, checks.normalize_id(str(source or "")), response)
     _plan_journal(run, env).put("wikiread-" + name, {"name": name, "page_id": fetched, "data_source_id": source})
     if source:
         return "Recorded: the wiki %s, data source collection://%s." % (name, source)
@@ -3358,6 +3431,10 @@ def _on_failure(run, store, env, connection, tool, tool_input, error) -> str:
     if tool == "notion-update-data-source":
         target = checks.normalize_id(str(tool_input.get("data_source_id") or ""))
         name = next((n for n, e in state["ids"].items() if checks.normalize_id(str(e.get("data_source_id") or "")) == target), None)
+        wiki = None if name else _wiki_of_source(state, target)
+        if wiki:
+            return ("abrain %s: Notion refused the statements on the wiki %s. Reason: %s. The build stops here, and the settings page keeps "
+                    "its earlier pack: report the statements and this reason word for word; do not change them." % (command, wiki[0], reason))
         if not name:
             return ""
         told = _listed_told(run, store, env, labels.answered(state, tool_input, reason))

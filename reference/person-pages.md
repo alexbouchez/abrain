@@ -1,6 +1,6 @@
 # A page a person marked as theirs
 
-A wiki page, or any page that is no row, marked `Written by: Person`: a change to its text or title is proposed, never made, and the person accepts or refuses it in Notion. The guard refuses the direct edit. A row of a pack database marked `Person` is edited as any other, except to finish an earlier session's update (`unfinished.md`).
+A wiki page, or any page that is no row, marked `Written by: Person`, in its wiki's property or in the last line of its text: a change to its text or title is proposed, never made, and the person accepts or refuses it in Notion. The guard refuses the direct edit. A row of a pack database marked `Person` is edited as any other, except to finish an earlier session's update (`unfinished.md`).
 
 - One `notion-create-suggested-edit` per change: `old_text` copied exactly from the fetch and found once on the page, `new_text`, and in `comment`, on one line, the reason with its source's link. Proposing changes nothing, so it needs no permission first. The last message says, for each suggestion, what it replaces with what, and gives the page's link: that is where the person accepts it.
 - Also when the person asks for the change in the conversation (« correct my page »): the guard sees the call, not who asked for it. The last message then says that it waits for their click.

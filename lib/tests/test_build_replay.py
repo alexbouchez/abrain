@@ -272,7 +272,7 @@ class Replay(unittest.TestCase):
             statements = re.split(r"with the statements?:\n", nxt, maxsplit=1)[1].split("\n", 1)[0]
             return self.call("notion-update-data-source", {"data_source_id": ds, "statements": statements})
         if "notion-fetch" in nxt:
-            return self.call("notion-fetch", {"id": re.search(r"notion-fetch ([0-9a-f-]{32,36})", nxt).group(1)})
+            return self.call("notion-fetch", {"id": re.search(r"notion-fetch ((?:collection://)?[0-9a-f-]{32,36})", nxt).group(1)})
         if "notion-create-pages" in nxt:
             self.assertIn('"allow_async": false', nxt)  # the page's id is needed: never in the background
             if "under the data_source_id " in nxt:
@@ -1487,7 +1487,17 @@ class TestCompanyBuildReplay(Replay):
         self.assertTrue({checks.normalize_id(delivery), checks.normalize_id(direction)} <= fetched)
         self.assertNotIn(checks.normalize_id(boot), fetched)  # a page id is all the binding needs of it
         settings = notionread.parse_settings(next(r for r in self.notion.rows.values() if r.get("title") == workspace.SETTINGS_TITLE)["content"])
-        self.assertEqual(settings["wikis"]["Delivery & Clients"], {"page_id": wid, "data_source_id": checks.normalize_id(ds)})
+        self.assertEqual(settings["wikis"]["Delivery & Clients"], {"page_id": wid, "data_source_id": checks.normalize_id(ds), "title": "Delivery & Clients", "title_property": "Page"})
+        added = [a for t, a in self.calls if t == "notion-update-data-source" and checks.normalize_id(str(a["data_source_id"])) == checks.normalize_id(ds)]
+        self.assertEqual([a["statements"] for a in added], ["ADD COLUMN \"Written by\" SELECT('Person':default, 'Agent':default, 'Import':default)"])
+        self.assertIn("Written by", self.notion.schemas[workspace.dashed(ds)]["schema"])
+        order = [t for t, a in self.calls if a in added or (t in ("notion-update-page", "notion-create-pages") and "abrain_settings" in json.dumps(a))]
+        self.assertEqual(order, ["notion-update-data-source", "notion-update-page"])  # the settings page names the pack once the property is there
+        self.calls = []
+        self.session_id = "replay-wikis-again-" + os.urandom(4).hex()
+        self.build(self.typed("build-workspace", self.build_args()))  # typed once more, with no --wiki: the recorded ones are read, nothing is added
+        self.assertIn("collection://" + workspace.dashed(ds), [a.get("id") for t, a in self.calls if t == "notion-fetch"])
+        self.assertEqual([a for t, a in self.calls if t == "notion-update-data-source" and a.get("statements")], [])
         self.assertEqual(settings["wikis"]["Direction, HR & Legal"], {"page_id": checks.normalize_id(direction)})
         self.assertEqual(settings["pages"]["bootstrap"], {"page_id": checks.normalize_id(boot)})
         self.assertIn("The settings page is written", closing)
@@ -1495,7 +1505,7 @@ class TestCompanyBuildReplay(Replay):
         self.assertIn("Wikis recorded: Main wiki (a page, not a wiki yet), Delivery & Clients (collection://%s), Direction, HR & Legal (a page, "
                       "not a wiki yet); not recorded: Brain manual; the Brain manual's bootstrap page %s" % (checks.normalize_id(ds), checks.normalize_id(boot)), note)
         binding = session.load_bindings(self.binding_dir)[0][self.connection]
-        self.assertEqual(binding["wikis"]["Delivery & Clients"]["data_source_id"], checks.normalize_id(ds))
+        self.assertEqual(binding["wikis"]["Delivery & Clients"], {"page_id": wid, "data_source_id": checks.normalize_id(ds), "title": "Delivery & Clients", "title_property": "Page"})
         self.assertEqual(binding["pages"]["bootstrap"]["page_id"], checks.normalize_id(boot))
         first, _notes = self.check()
         self.assertIn("the binding records the wikis Main wiki, Delivery & Clients, Direction, HR & Legal; not Brain manual", first)
@@ -1511,6 +1521,8 @@ class TestCompanyBuildReplay(Replay):
                 'page-url="https://app.notion.com/p/%s">\nThe title of this Data Source is: %s\n<data-source-state>\n%s\n</data-source-state>\n'
                 '</data-source>\n</data-sources>\n<views>\n</views>\n</database>' % (wid, title, dashed_ds, wid, title, json.dumps(state, ensure_ascii=False)))
         answer = json.dumps({"metadata": {"type": "database"}, "title": title, "url": "https://app.notion.com/p/%s" % wid, "text": text}, ensure_ascii=False)
+        self.notion.schemas[dashed_ds] = {"name": title, "database_id": workspace.dashed(wid), "schema": {"Page": {"name": "Page", "type": "title"}},
+                                          "deleted": False, "parent_page_id": checks.normalize_id(self.parent), "parent_title": "Home", "views": []}
         fetch = self.notion.t_fetch
         self.notion.t_fetch = lambda args: answer if checks.normalize_id(str(args.get("id", ""))) == wid else fetch(args)
         return wid, ds

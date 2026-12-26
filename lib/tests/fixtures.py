@@ -18,6 +18,8 @@ COMPANY = "notion-company-test"
 PERSONAL = "notion-personal-test"
 UNBOUND = "Notion"
 
+BEFORE_THE_MARK = {"company": "3.0.10", "personal": "3.0.11"}  # the last packs whose wiki pages say who wrote them in their text
+
 _counter = [0]
 
 
@@ -64,6 +66,7 @@ def company_binding(**changes) -> dict:
     binding = {
         "connection": COMPANY,
         "pack": "company",
+        "pack_version": PACKS["company"]["version"],  # as /abrain:connect writes it after the last build; a test about an older pack names it
         "modules": ["crm", "content", "wiki"],
         "owner_user_id": OWNER,
         "bound_user_id": OWNER,
@@ -73,7 +76,7 @@ def company_binding(**changes) -> dict:
         "pages": {
             "settings": {"page_id": COMPANY_SETTINGS},
             "readme": {"page_id": new_id("c0c0")},
-            "wiki": {"page_id": new_id("c1c1"), "data_source_id": COMPANY_WIKI_DS},
+            "wiki": {"page_id": new_id("c1c1"), "data_source_id": COMPANY_WIKI_DS, "title": "Main wiki", "title_property": "Page"},
         },
         "page_ids": [COMPANY_PROJECT_ROW],
         "agents": {
@@ -90,11 +93,12 @@ def personal_binding(**changes) -> dict:
     binding = {
         "connection": PERSONAL,
         "pack": "personal",
+        "pack_version": PACKS["personal"]["version"],
         "modules": ["content", "wiki"],
         "owner_user_id": OWNER,
         "bound_user_id": OWNER,
         "databases": copy.deepcopy(_PERSONAL_DBS),
-        "pages": {"settings": {"page_id": PERSONAL_SETTINGS}, "wiki": {"page_id": new_id("e1e1"), "data_source_id": new_id("e2e2")}},
+        "pages": {"settings": {"page_id": PERSONAL_SETTINGS}, "wiki": {"page_id": new_id("e1e1"), "data_source_id": new_id("e2e2"), "title": "Main wiki", "title_property": "Page"}},
         "page_ids": [PERSONAL_DOSSIER_ROW],
         "agents": {AGENT_OK: {"enabled": True, "may_write": ["Memory", "Tasks"]}},
     }

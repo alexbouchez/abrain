@@ -28,7 +28,7 @@ A page in a shared wiki is read by everyone who reads that wiki, whatever the Ac
 One topic has one page.
 
 1. A client's or a project's page: its root is the row of the wiki's data source (its id is in the start-up text) whose Organization or Project relation (Dossier in a personal workspace) holds the entity page, found by a rows query of the wiki's data source filtered on that relation, `relation_contains` with the entity page's address as its fetch gave it (the relation's name as a fetch of the data source gives it); then fetch the root, which lists the pages below it. The relation is one-way, so the entity page's fetch does not list its wiki pages, and its « Wiki pages » view shows them in the app only. Any other topic: `notion-search` with `page_url` set to the wiki's page. A search that returns nothing is no proof that a page is missing: the rows query decides. The page that covers the topic is fetched.
-2. No page covers it: create one. A root, a row of the wiki itself, is created by the wiki's data source (its id is in the start-up text), then given its title and its properties: a wiki's property names, its title's among them, follow the workspace's language, so they are read by type from a fetch of the data source. A page below a root is created under the page it details (`page_id`), a page of that wiki this session has fetched; it comes with every wiki property empty, so its Status and Confidence are set by one `update_properties` right after.
+2. No page covers it: create one. A root, a row of the wiki itself, is created by the wiki's data source (its id is in the start-up text), then given its title and its properties, Written by `Agent` going in the create already: a wiki's property names, its title's among them, follow the workspace's language, so they are read by type from a fetch of the data source. A page below a root is created under the page it details (`page_id`), a page of that wiki this session has fetched; it comes with every wiki property empty, so its Status, its Confidence and Written by `Agent` are set by one `update_properties` right after.
 
 ## The properties
 
@@ -49,7 +49,16 @@ A page states how things are today: how a thing is done, what is signed, who doe
 
 ## Sources
 
-The last section, titled `Sources`, lists each row the page rests on (Meetings, Sources, Timeline / Evidence, Decisions or Facts & Beliefs), as a Notion mention or an address; add the row behind this change. A person's memory is never listed: it is context, not evidence. The guard refuses a new page, and a rewrite of one, without this section; a page that only lists the pages beneath it writes there "None: this page lists the pages beneath it." Under it, the page's last line says who wrote it, `Written by: Agent` (`writes.md`, "Who wrote it"): the guard refuses a new page without it.
+The last section, titled `Sources`, lists each row the page rests on (Meetings, Sources, Timeline / Evidence, Decisions or Facts & Beliefs), as a Notion mention or an address; add the row behind this change. A person's memory is never listed: it is context, not evidence. The guard refuses a new page, and a rewrite of one, without this section; a page that only lists the pages beneath it writes there "None: this page lists the pages beneath it." Nothing follows it.
+
+## Who wrote it
+
+A wiki page says it in its property Written by, never in its text.
+
+- **A page this session makes**: `Agent`, with its Status and Confidence, in the `update_properties` right after the create, or in the create when the parent is the wiki's data source.
+- **A page it did not make**, before the first edit: its fetch does not show the property, a query of the wiki does. `notion-query-data-sources`, `"mode": "rows"` (SQL is refused on a wiki), `data_source_url` the wiki's, `filter_properties` `["Written by"]`, filtered on the title; a note after the fetch, or the guard's refusal, gives the whole call. A row without the column is empty. `Person`: `person-pages.md`.
+- **An old last line `Written by: Agent`** leaves the text when the person asks for it, page by page: the property set to `Agent` first (`update_properties`), then the line removed (`update_content`). A line `Written by: Person` stays: the last message says that the person can set the property and delete the line.
+- **A workspace whose binding names a pack before 3.0.11 (company) or 3.0.12 (personal)** has no such property on its wikis: there a page ends with the line `Written by: Agent`, under its `Sources`, and an edit leaves that line as it is.
 
 ## Agents and tools
 
