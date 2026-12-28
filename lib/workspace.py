@@ -144,7 +144,7 @@ def resolved_pack(pack_name: str, modules: Optional[Iterable[str]], packs: Dict[
 V3_DATABASE_KEYS = ("zone", "fate", "verification", "carry", "in_place", "gbrain", "placed", "teamspace", "note", "unlinked",
                     "container")
 V3_PACK_KEYS = ("zones", "teamspaces", "wikis", "wiki_properties", "hub_template", "cockpits", "link_types", "own_verbs", "gbrain",
-                "emptied", "contract", "containers", "kept_by_agents")
+                "emptied", "closed", "contract", "containers", "kept_by_agents")
 FATES = ("new", "renamed", "kept")
 COMPILED_TRUTH_BYTES = 2048  # of the compiled-truth section's text
 
@@ -160,7 +160,8 @@ def attach_page_structure(resolved: dict, pack: dict, packs: Optional[Dict[str, 
         entry = raw.get(name) or {}
         template = entry.get("template")
         db["template"] = copy.deepcopy(template) if isinstance(template, dict) else None
-        db["hidden_on_pages"] = [str(p) for p in entry.get("hidden_on_pages") or []]
+        # The relations earlier packs left on the hubs' pages: only a workspace that ran an import, or is older than its module, may have them.
+        db["hidden_on_pages"] = [str(p) for p in entry.get("hidden_on_pages") or []] if session.IMPORT in resolved["modules_on"] or as_declared else []
         for key in V3_DATABASE_KEYS:
             db[key] = copy.deepcopy(entry.get(key))
     structure = merged.get("page_structure")
@@ -200,9 +201,9 @@ def wiki_columns(resolved: dict, name: str, live: dict, ids: Dict[str, dict]) ->
     wiki = next((w for w in resolved.get("wikis") or [] if w["name"] == name), None) or {}
     props = {p: dict(s, active=True, active_values=list(s.get("values") or [])) for p, s in (wiki.get("properties") or {}).items() if s.get("since")}
     found = [f for f in diff_database({"name": name, "title": None, "properties": props}, live, ids) if f["property"] in props]
-    blocked = ["%s: a person renames that property in the app" % f["detail"] for f in found if f["kind"] == "type"]
+    blocked = [f["detail"] for f in found if f["kind"] == "type"]
     blocked += ["%s, and the data source it points at is not recorded" % f["detail"] for f in found if f["kind"] == "missing" and not f.get("statement")]
-    blocked += ["%s points at another data source than this workspace's %s: a person renames that property in the app" % (f["property"], props[f["property"]]["to"])
+    blocked += ["%s points at another data source than this workspace's %s" % (f["property"], props[f["property"]]["to"])
                 for f in found if f["kind"] == "relation-target"]
     unread = [p for p, s in props.items() if s["type"] == "select" and s["active_values"]
               and (live.get("properties") or {}).get(p, {}).get("type") == "select" and live["properties"][p].get("options") is None]
@@ -345,8 +346,8 @@ def template_problems(resolved: dict) -> List[str]:
             for source in spec.get("sources") or []:
                 if source != "wikis" and source not in resolved["databases"]:
                     problems.append("pack %s: the hub template's view %s reads %r, which the pack does not declare" % (name_, spec.get("heading"), source))
-        if [s.get("heading") for s in hub.get("views") or []] != ["Wiki pages", "Decisions and active facts", "Timeline"]:
-            problems.append("pack %s: the hub template's views are not the expected three (Wiki pages, Decisions and active facts, Timeline)" % name_)
+        if [s.get("heading") for s in hub.get("views") or []] != ["Documents", "Wiki pages", "Decisions and active facts", "Timeline"]:
+            problems.append("pack %s: the hub template's views are not the expected four (Documents, Wiki pages, Decisions and active facts, Timeline)" % name_)
     for name, db in resolved["databases"].items():
         template = db.get("template")
         if not template:
@@ -378,6 +379,12 @@ def template_problems(resolved: dict) -> List[str]:
 
 # ---------------------------------------------------------------------------------------------
 # Memory model v3: the carry sets, the contract, GBrain's edges, the validation and the dry render
+
+def closed_databases(resolved: dict) -> Dict[str, str]:
+    """The databases this pack closes (``closed``), by name, with where what they held goes: their rows stay readable, no session writes or
+    reads them, and a new workspace has none. One a workspace still holds is no problem to report."""
+    return {str(e["name"]): str(e.get("why") or "") for e in resolved.get("closed") or [] if isinstance(e, dict) and e.get("name")}
+
 
 def emptied_databases(resolved: dict) -> Dict[str, dict]:
     """The databases the pack empties into another (``emptied``), by name."""
@@ -1017,38 +1024,45 @@ def computed_statements(db: dict, live: Optional[dict] = None) -> List[Tuple[str
     return out
 
 
-def hand_steps(db: dict) -> List[str]:
+def hand_steps(db: dict, only: Optional[Iterable[str]] = None, there: Iterable[str] = ()) -> List[str]:
     """What the admin does in the app for this database's properties: a formula or rollup the
     pack gives no DDL for, a rollup made by statement whose function Notion does not show back
-    (the state names no function), and a relation limited to one page."""
-    steps = []
+    (the state names no function), and a relation limited to one page. ``only``: these properties alone, the ones a run added.
+    ``there``: the properties the live database has, one of which made in the app is done."""
+    steps, only, there = [], None if only is None else set(only), set(there)
     for spec in db["properties"].values():
-        if not spec.get("active") or spec.get("generated"):
+        if not spec.get("active") or spec.get("generated") or (only is not None and spec["name"] not in only):
             continue
         if spec["type"] in _AUTO_TYPES:
+            if spec.get("asked") is False:
+                continue  # declared for the workspaces that have it
             if computed_ddl(spec):
                 if spec["type"] == "rollup":
                     steps.append("%s.%s: open the rollup and check that its calculation is \"%s\" (made by statement; Notion does not "
                                  "show a rollup's function back)" % (db["name"], spec["name"], spec.get("function") or spec["rollup_function"]))
+                continue
+            if spec["name"] in there:
                 continue
             what = spec.get("note") or spec.get("function") or ""
             steps.append("%s.%s: the %s%s%s" % (db["name"], spec["name"], spec["type"], (" (%s)" % what) if what else "",
                                                  "" if what.endswith("in the app") else ", made in the app"))
         elif spec["type"] == "relation" and spec.get("limit") == 1:
             steps.append("%s.%s: limited to 1 page" % (db["name"], spec["name"]))
-    for hidden in db.get("hidden_on_pages") or []:
+    for hidden in (db.get("hidden_on_pages") or []) if only is None else []:
         steps.append("%s.%s: hidden on the page layout and in every view, if the workspace has it (the old relation to the Memory archive); "
                      "no tool reaches a page layout" % (db["name"], hidden))
     return steps
 
 
-def hand_summary(resolved: dict, names: Iterable[str]) -> List[str]:
-    """``hand_steps`` of the named databases, one line per property and kind of step, naming
-    every database it appears on."""
+def hand_summary(resolved: dict, names: Iterable[str], gained: Optional[Dict[str, List[str]]] = None,
+                 there: Optional[Dict[str, List[str]]] = None) -> List[str]:
+    """``hand_steps`` of the named databases, and of the properties ``gained`` names on the others, {database: properties}, one line per
+    property and kind of step, naming every database it appears on. ``there``: {database: the properties it has}."""
     grouped: Dict[str, List[str]] = {}
     order: List[str] = []
-    for name in names:
-        for step in hand_steps(resolved["databases"][name]):
+    names, gained, there = list(names), gained or {}, there or {}
+    for name in names + [n for n in gained if n not in names]:
+        for step in hand_steps(resolved["databases"][name], None if name in names else gained[name], there.get(name) or ()):
             db_name, _, rest = step.partition(".")
             if rest not in grouped:
                 grouped[rest] = []
@@ -1065,11 +1079,12 @@ def views_of(db: dict, resolved: dict) -> List[Tuple[str, str]]:
 
 def view_specs(db: dict, resolved: dict) -> List[dict]:
     """The database's views for the modules on, each ``{"name", "shows", "type", "dsl",
-    "window", "in_app", "note", "since"}``: ``dsl`` is the exact configure the build sends, ``in_app``
-    the part a person sets in the app, ``since`` the pack that added it to a database that exists."""
+    "window", "in_app", "note", "since", "module"}``: ``dsl`` is the exact configure the build sends, ``in_app``
+    the part a person sets in the app, ``since`` the pack that added it to a database that exists, ``module`` the one it belongs to."""
     on = {"core"} | set(resolved.get("modules_on") or [])
     return [{"name": v.get("name"), "shows": v.get("shows") or "", "type": v.get("type") or "table", "dsl": v.get("dsl") or "",
-             "window": v.get("window"), "in_app": v.get("in_app"), "note": v.get("note"), "since": v.get("since")}
+             "window": v.get("window"), "in_app": v.get("in_app"), "note": v.get("note"), "since": v.get("since"),
+             "module": v.get("module") or "core"}
             for v in db.get("views") or [] if isinstance(v, dict) and (v.get("module") or "core") in on]
 
 
@@ -1085,12 +1100,13 @@ def view_line(db_name: str, view: dict, configure: Optional[str] = None) -> str:
     return text + "."
 
 
-def view_hand_steps(resolved: dict, names: Iterable[str]) -> List[str]:
-    """The views' parts a person sets in the app, one line per view of the named databases."""
-    out = []
-    for name in names:
+def view_hand_steps(resolved: dict, names: Iterable[str], added: Optional[Dict[str, List[str]]] = None) -> List[str]:
+    """The views' parts a person sets in the app, one line per view of the named databases, and of the views ``added`` names,
+    {database: view names}, on the others."""
+    out, added = [], added or {}
+    for name in list(names) + [n for n in added if n not in names]:
         for view in view_specs(resolved["databases"][name], resolved):
-            if view.get("in_app"):
+            if view.get("in_app") and (name in names or view["name"] in added[name]):
                 out.append("%s, %s: %s%s" % (name, view["name"], view["in_app"], (" (%s)" % view["window"]) if view.get("window") else ""))
     return out
 
@@ -1102,6 +1118,11 @@ def _expected_target(spec: dict, ids: Dict[str, dict], pages: Dict[str, dict]) -
     if spec.get("to_page"):
         return checks.normalize_id((pages.get(spec["to"]) or {}).get("data_source_id") or "")
     return checks.normalize_id((ids.get(spec["to"]) or {}).get("data_source_id") or "")
+
+
+# A relation to a page's data source (Brand Kit's Rule, to the main wiki): no build adds it before the settings page records that data source.
+WAITS_FOR_THE_WIKI = ("it waits for the main wiki, which the settings page does not record as a Notion wiki, and no build adds it before. Once a person has turned "
+                      "that page into a wiki in the app (••• › Turn into wiki), /abrain:module wiki on records it and adds this link")
 
 
 def diff_database(db: dict, live: dict, ids: Dict[str, dict], pages: Optional[Dict[str, dict]] = None,
@@ -1131,6 +1152,8 @@ def diff_database(db: dict, live: dict, ids: Dict[str, dict], pages: Optional[Di
                 found.append({"kind": "rename", "property": name, "statement": "RENAME COLUMN %s TO %s" % (_q(old), _q(name)),
                               "detail": "%s is named %s, as an earlier pack named it" % (name, old)})
                 live_props[name] = have = live_props.pop(old)
+        if have is None and spec.get("asked") is False:
+            continue
         if have is None:
             statement = None
             if spec["type"] == "relation" and not spec.get("generated"):
@@ -1145,7 +1168,8 @@ def diff_database(db: dict, live: dict, ids: Dict[str, dict], pages: Optional[Di
                     ddl = "SELECT()" if spec["type"] == "select" else "MULTI_SELECT()"
                 statement = "ADD COLUMN %s %s" % (_q(name), ddl) if ddl else None
             how = "made by the two-way relation %s" % spec.get("inverse_of") if spec.get("generated") else (
-                ("made by a statement" if computed_ddl(spec) else "added by hand") if spec["type"] in _AUTO_TYPES else "")
+                ("made by a statement" if computed_ddl(spec) else "added by hand") if spec["type"] in _AUTO_TYPES else
+                WAITS_FOR_THE_WIKI if spec.get("to_page") and not statement else "")
             found.append({"kind": "missing", "property": name, "statement": statement,
                           "detail": "%s (%s) is missing%s" % (name, spec["type"], ("; " + how) if how else "")})
             continue
@@ -1299,7 +1323,8 @@ def settings_markdown(settings: dict) -> str:
     bullets.append("Databases: %s" % (", ".join("%s (%s)" % (n, (e or {}).get("kind", "?")) for n, e in dbs.items()) or "none"))
     wikis = settings.get("wikis") or {}
     if wikis:
-        bullets.append("Wikis: %s" % ", ".join(n if (e or {}).get("data_source_id") else "%s (not a wiki yet)" % n for n, e in sorted(wikis.items())))
+        bullets.append("Wikis: %s" % ", ".join("%s (left aside)" % n if (e or {}).get(ASIDE) else n if (e or {}).get("data_source_id") else "%s (not a wiki yet)" % n
+                                               for n, e in sorted(wikis.items())))
     held = settings.get(CONTAINERS_KEY) or {}
     if held:
         bullets.append("Containers: %s" % ", ".join("%s (%s)" % (n, (e or {}).get("page_id") or "no page") for n, e in held.items()))
@@ -1354,8 +1379,8 @@ def current_names(databases: Optional[dict], resolved: dict) -> Tuple[dict, List
 
 
 def beyond_pack(databases: Optional[dict], resolved: dict) -> Dict[str, str]:
-    """name -> database id of what a settings page or a binding lists and the pack no longer declares: an earlier pack's databases, or
-    a workspace's own. Notion says whether one is in the trash only in its fetch, so each is fetched to be told apart."""
+    """name -> database id of what a settings page or a binding lists and the pack no longer declares: an earlier pack's databases, those it
+    closes among them, or a workspace's own. Notion says whether one is in the trash only in its fetch, so each is fetched to be told apart."""
     named = current_names(databases, resolved)[0]
     return {n: checks.normalize_id(str(e.get("database_id") or "")) for n, e in named.items()
             if n not in resolved["databases"] and isinstance(e, dict) and checks.normalize_id(str(e.get("database_id") or ""))}
@@ -1371,6 +1396,8 @@ def settings_problems(settings: dict, packs: Dict[str, dict]) -> List[str]:
     problems = []
     if settings.get(SETTINGS_KEY) != SETTINGS_VERSION:
         problems.append("the settings block is not abrain_settings version %d" % SETTINGS_VERSION)
+    if checks.newer_note("", settings, packs):
+        return problems  # judged against an earlier pack, what the later one brought would read as a fault: ``checks.newer_note`` says it instead
     try:
         resolved = resolved_pack(str(settings.get("pack")), settings.get("modules"), packs)
     except checks.PackError as error:
@@ -1386,7 +1413,7 @@ def settings_problems(settings: dict, packs: Dict[str, dict]) -> List[str]:
     for name in dbs:
         if name in emptied:
             problems.append(_emptied_note(name, emptied[name], resolved))
-        elif name not in resolved["databases"]:
+        elif name not in resolved["databases"] and name not in closed_databases(resolved):
             problems.append("%s is not a database of the %s pack (an earlier pack's, or a workspace's own: the admin decides what becomes of it)" % (name, resolved["name"]))
     for key in ("perimeter", "owner_user_id"):
         if not settings.get(key):
@@ -1457,7 +1484,10 @@ def database_entry(entry: Any) -> dict:
 # A wiki's or a pack page's entry in the binding; ``title`` is a wiki's own title, which the place of its pages
 # names, and ``title_property`` the name of its title property, which takes the workspace's language and which a filter on a page's
 # title needs.
-WIKI_KEYS = ("page_id", "data_source_id", "title", "title_property")
+# ``left_aside``: the admin gave ``--wiki "<wiki>=none"``. No list asks for it, no step completes it and no new page is said to go there, while
+# the guard goes on reading in it whose page is whose.
+ASIDE = "left_aside"
+WIKI_KEYS = ("page_id", "data_source_id", "title", "title_property", ASIDE)
 
 
 def compose_binding(connection: str, settings: dict, me: dict, agents: Dict[str, dict],
@@ -1485,6 +1515,8 @@ def compose_binding(connection: str, settings: dict, me: dict, agents: Dict[str,
         "catch_all": catch,
         "agents": agents,
     }
+    if settings.get("first_pack_version"):
+        binding["first_pack_version"] = settings["first_pack_version"]  # whether an earlier version wrote there (``starttext.OLDER_PAGES``)
     if settings.get("parent_page_id"):
         binding["parent_page_id"] = settings["parent_page_id"]
     if settings.get("company_group_id"):
@@ -1493,8 +1525,8 @@ def compose_binding(connection: str, settings: dict, me: dict, agents: Dict[str,
         binding["group_ids"] = list(settings["group_ids"])
     if settings.get("owner_only_projects"):
         binding["owner_only_projects"] = list(settings["owner_only_projects"])
-    if str(settings.get("marketplace") or "").strip():
-        binding["marketplace"] = str(settings["marketplace"]).strip()
+    if marketplace(settings):
+        binding["marketplace"] = marketplace(settings)
     wikis = {n: {k: v for k, v in (e or {}).items() if k in WIKI_KEYS and v}
              for n, e in (settings.get("wikis") or {}).items() if isinstance(e, dict)}
     if any(wikis.values()):
@@ -1503,6 +1535,41 @@ def compose_binding(connection: str, settings: dict, me: dict, agents: Dict[str,
     if held:
         binding[CONTAINERS_KEY] = held  # packs 3.0.5: the start text names them; the doctor checks them
     return binding
+
+
+_MARKETPLACE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
+
+
+def marketplace(held: Optional[dict]) -> Optional[str]:
+    """The marketplace a settings page or a binding names, or None: it goes into a repository's settings and a command a person pastes, so
+    anything but letters, digits, « . », « _ » and « - » is no name."""
+    name = str((held or {}).get("marketplace") or "").strip()
+    return name if _MARKETPLACE.fullmatch(name) else None
+
+
+def marketplace_source(name: str) -> str:
+    """What ``claude plugin marketplace add`` takes for that marketplace: this plugin's own repository, when it is its own marketplace that is named
+    (https://code.claude.com/docs/en/plugins/install#add-a-marketplace). A plugin is not installed from a marketplace nobody added."""
+    try:
+        own = json.loads(session.MANIFEST.with_name("marketplace.json").read_text(encoding="utf-8")).get("name")
+        address = str(json.loads(session.MANIFEST.read_text(encoding="utf-8")).get("repository") or "")
+    except (OSError, ValueError):
+        own, address = None, ""
+    return address.split("github.com/", 1)[1] if name == own and "github.com/" in address else "<the address of the marketplace %s>" % name
+
+
+def settings_of(binding: dict, resolved: dict) -> dict:
+    """The settings page's block as a binding remembers it (``compose_binding`` the other way), for a page that is gone. It does not hold the
+    company group's name, nor a key a person added to the page by hand."""
+    pages = {n: dict(e) for n, e in (binding.get("pages") or {}).items() if n != "settings" and isinstance(e, dict)}
+    kinds = {n: {"kind": db["kind"], "module": db["module"]} for n, db in resolved["databases"].items()}
+    keys = ("pack", "pack_version", "first_pack_version", "modules", "perimeter", "workspace_id", "workspace_name", "owner_user_id", "catch_all", "parent_page_id",
+            "company_group_id", "group_ids", "owner_only_projects", "marketplace", "wikis", CONTAINERS_KEY)
+    tied = {w["name"] for w in pack_wikis(resolved) if w.get("page")}  # a pack page's, which ``binding_wikis`` adds
+    known = dict({k: binding[k] for k in keys if binding.get(k)}, wikis={n: e for n, e in (binding.get("wikis") or {}).items() if n not in tied})
+    return dict({k: v for k, v in known.items() if v}, **{SETTINGS_KEY: SETTINGS_VERSION, "pages": pages, "databases": {
+        n: dict(kinds.get(n) or {}, **{k: v for k, v in e.items() if k in ("database_id", "data_source_id", "view_ids") and v})
+        for n, e in (binding.get("databases") or {}).items() if isinstance(e, dict)}})
 
 
 # The v3 wikis in the binding: /abrain:connect records each wiki the settings page
@@ -1533,11 +1600,13 @@ def binding_wikis(binding: dict, packs: Dict[str, dict]) -> dict:
 
 
 def wiki_report(binding: dict, resolved: dict) -> Tuple[List[Tuple[str, dict]], List[str], Optional[str]]:
-    """(the pack's wikis the binding records, with their entry; those it does not; the bootstrap page's id or None)."""
+    """(the pack's wikis the binding records, with their entry; those it does not; the bootstrap page's id or None). One left aside is in neither."""
     recorded, missing = [], []
     wikis = binding.get("wikis") or {}
     for wiki in pack_wikis(resolved):
         entry = wikis.get(wiki["name"]) or ((binding.get("pages") or {}).get(wiki["page"]) if wiki.get("page") else None) or {}
+        if entry.get(ASIDE):
+            continue
         if entry.get("page_id") or entry.get("data_source_id"):
             recorded.append((wiki["name"], entry))
         else:
@@ -1558,6 +1627,9 @@ def wiki_summary(binding: dict, resolved: dict) -> str:
     text = "Wikis recorded: %s" % (", ".join(parts) or "none")
     if missing:
         text += "; not recorded: %s" % ", ".join(missing)
+    aside = [n for n, e in sorted((binding.get("wikis") or {}).items()) if isinstance(e, dict) and e.get(ASIDE)]
+    if aside:
+        text += "; left aside: %s" % ", ".join(aside)
     text += "; %s" % ("the Brain manual's bootstrap page %s" % boot if boot else "no bootstrap page")
     if missing or not boot:
         text += ": " + WIKI_FIX
@@ -1585,6 +1657,9 @@ def binding_problems(binding: dict, packs: Dict[str, dict], me: Optional[dict] =
     for key in ("pack", "perimeter", "bound_user_id", "owner_user_id"):
         if not binding.get(key):
             problems.append("no %s" % key)
+    newer = checks.newer_note(binding.get("connection"), binding, packs)
+    if newer:
+        return problems + [newer]
     try:
         resolved = resolved_pack(str(binding.get("pack")), binding.get("modules"), packs)
     except checks.PackError as error:
@@ -1600,7 +1675,7 @@ def binding_problems(binding: dict, packs: Dict[str, dict], me: Optional[dict] =
     for name in dbs:
         if name in emptied:
             problems.append(_emptied_note(name, emptied[name], resolved))
-        elif name not in resolved["databases"]:
+        elif name not in resolved["databases"] and name not in closed_databases(resolved):
             problems.append("%s is in the binding but not in the %s pack" % (name, resolved["name"]))
     if resolved["levels"].get("access_property") and not binding.get("company_group_id"):
         problems.append("no company group id: the internal level has no group to name, and the guard lets a Sensitive row through only with "
@@ -1610,7 +1685,7 @@ def binding_problems(binding: dict, packs: Dict[str, dict], me: Optional[dict] =
                         "/abrain:build-workspace typed again rewrites the settings page without it" % (
                             name, resolved["name"], resolved.get("version"), resolved["retired_modules"].get(name)))
     for ident, row in (binding.get("agents") or {}).items():
-        unknown = [d for d in (row or {}).get("may_write") or [] if checks._database_by_name(resolved, d) is None]
+        unknown = [d for d in (row or {}).get("may_write") or [] if checks._database_by_name(resolved, d) is None and d not in closed_databases(resolved)]
         if unknown:
             problems.append("agent %s may write %s, which the pack does not declare" % (ident, ", ".join(unknown)))
         fields = [f for f in ((row or {}).get("rights") or {}).get("fields") or [] if f not in resolved["fields"]]

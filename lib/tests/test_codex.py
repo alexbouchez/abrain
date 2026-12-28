@@ -21,7 +21,6 @@ from pathlib import Path
 import codex_host
 import test_commands
 import test_hooks
-import test_lessons
 import test_reflex
 import test_wiki_fields
 import test_wiki_mark
@@ -151,24 +150,6 @@ class TestJustWrittenOnCodex(CodexInput, test_hooks.TestADecisionJustWritten):
 
 class TestOneRowOnCodex(CodexInput, test_hooks.TestOneTimelineRowThroughTheHooks):
     pass
-
-
-class TestLessonsOnCodex(CodexInput, test_lessons.TestALessonThroughTheHooks):
-    def test_where_the_guard_cannot_ask_its_question_holds_the_whole_text(self):
-        """Codex has no question: the refusal holds the whole text, and says who makes the row Active."""
-        self.fetch_row(test_lessons.LESSON, "Agent Memory", self.row(), test_lessons.TEXT)
-        outcome, reason = self.change(mode="bypassPermissions", Status="Active")
-        self.assertEqual(outcome, "ask", reason)  # refused by Codex's adapter: ``CodexInput.run_hook``
-        self.assertIn("the link expires after 14 days", reason)
-        self.assertIn("who makes it in Notion", reason)
-
-    def test_where_the_guard_cannot_ask_one_yes_writes_the_lesson_and_a_no_writes_none(self):
-        """No yes can be given in the session: the refusal gives the way that asks nothing, To validate."""
-        outcome, reason = self.create(test_lessons.TEXT, "bypassPermissions", Status="Active")
-        self.assertEqual(outcome, "ask", reason)
-        self.assertIn("this session sends the row with Status To validate, not Active, and tells the person", reason)
-        self.assertNotIn("leaves the change unmade", reason)
-        self.assertEqual(self.create(test_lessons.TEXT), ("allow", ""))
 
 
 class TestReplyOnCodex(CodexInput, test_hooks.TestTheReplyHook):
@@ -513,6 +494,13 @@ class TestTheAdapter(AdapterCase):
         self.assertIn("- %s: " % COMPANY, text)
         self.assertIn("${CLAUDE_PLUGIN_ROOT} is %s and ${user_config.binding_path} is %s" % (ROOT, self.binding_dir), text)
         self.assertIn("/abrain:<name> is typed $abrain:<name>", text)
+
+    def test_a_workspace_newer_than_the_plugin_is_said_in_codexs_words(self):
+        (self.binding_dir / (COMPANY + ".json")).write_text(json.dumps(company_binding(pack_version="9.0.0", modules=["crm", "lending"])), encoding="utf-8")
+        _code, out, _err = self.sent("start", hook_event_name="SessionStart", source="startup")
+        text = json.loads(out)["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("update the plugin on this Mac (codex plugin), then type $abrain:connect", text)
+        self.assertNotIn("(/plugin, the Installed tab", text)
 
     def test_the_folder_is_the_sessions_own(self):
         """Codex started from a Claude Code session inherits its variables."""

@@ -349,7 +349,7 @@ class TestGuardHook(HookCase):
 
     def test_a_page_under_a_wiki_page_whose_fetch_names_no_place(self):
         """The fetch of a page at the top of a Notion wiki gives an empty ancestor path. The pages the session makes under it, and
-        under those, take their Status and Confidence with no fetch in between (reference/ingest-rows.md, « A wiki page »)."""
+        under those, take their Status and Confidence with no fetch in between (reference/knowledge.md, « Find the page »)."""
         top = new_id("d1d5")
         self.post(COMPANY, "notion-fetch", {"id": top}, as_mcp_content(page_envelope(top, "Marlow Bakery", "The root.")))
         parent = top
@@ -1417,7 +1417,7 @@ class TestStartTexts(HookCase):
     ENTITIES = {COMPANY: ["Projects", "People", "Organizations"], PERSONAL: ["Dossiers", "People", "Organizations"]}
 
     def text(self, *connections):
-        both = {COMPANY: self.company, PERSONAL: self.personal}
+        both = {COMPANY: dict(self.company, pages=dict(self.company["pages"], bootstrap={"page_id": new_id("b007")})), PERSONAL: self.personal}
         return " ".join(starttext.session_text({c: both[c] for c in connections or (COMPANY,)}, {}, self.AGENT, self.ENTITIES).split())
 
     def test_a_proposed_decision_is_said_to_wait(self):
@@ -1443,25 +1443,36 @@ class TestStartTexts(HookCase):
 
     def test_the_v3_layout_in_gbrains_words(self):
         """The entity pages and their compiled truth, the timeline, decisions, facts and takes
-        as rows linked to them, the wikis, the bootstrap page, Agent Memory read by the agent's own scope plus Global, native
+        as rows linked to them, the documents, the wikis, the bootstrap page, native
         memory for the person; GBrain's words, each v3 database named once beside its GBrain word."""
         layout = self.text()[:self.text().index("Where answers sit")]
         for words in ("follows GBrain's model", "An entity has one entity page, a row of its database", "Concepts for offers, tools, terms",
                       "its compiled truth (under 2 KB) say where it stands", "the views at its foot are not in a fetch",
-                      "Its timeline, decisions, facts and takes are rows linked to it", "Timeline / Evidence (the timeline:",
-                      "never edited", "Decisions (the register", "Facts & Beliefs (Kind fact, take, bet or hunch; Active or Superseded)",
-                      "Meetings and Sources: the evidence", "Lasting knowledge: the wikis", "the Brain manual's Bootstrap index and schema page lists every base",
-                      "Agent Memory holds agents' lessons, each in its page: an agent's own and the Global ones, which bear on a text for a person",
+                      "Rows linked to it: Decisions (the register", "Timeline / Evidence (the timeline:",
+                      "never edited", "past Valid until, over", "Documents (each with its state)", "Facts & Beliefs (Kind fact, take, bet or hunch; Active from Valid from to Valid to, or Superseded)",
+                      "Meetings and Sources: the evidence", "Lasting knowledge: the wikis", "the Brain manual's Bootstrap index lists every base",
                       "Notion's own memory is a person's context, never authority on an entity"):
             self.assertIn(words, layout)
-        for gone in ("①", "②", "③", "④", "Memory archive", "history pages", "Products", "Glossary", "subject"):
+        for gone in ("①", "②", "③", "④", "Memory archive", "history pages", "Products", "Glossary", "subject", "Agent Memory"):
             self.assertNotIn(gone, self.text())
+
+    def test_only_what_the_bound_workspaces_have_is_said(self):
+        """A workspace with no Bootstrap index recorded, and none of an old import's columns: neither is named, to a session or a subagent."""
+        fresh = dict(self.company, modules=["crm", "content", "wiki"])
+        for render in (starttext.session_text, starttext.subagent_text):
+            text = render({COMPANY: fresh}, {}, self.AGENT)
+            for gone in ("Bootstrap index", "Imported", "imported decision"):
+                self.assertNotIn(gone, text)
+            self.assertIn("lasting knowledge", text.lower())
+            for other in (dict(fresh, modules=["import"]), dict(fresh, pages={"bootstrap": {"page_id": new_id("b007")}})):  # one of the two workspaces has it
+                self.assertNotEqual(render({COMPANY: fresh, PERSONAL: dict(other, connection=PERSONAL)}, {}, self.AGENT).count("mported") + render(
+                    {COMPANY: fresh, PERSONAL: dict(other, connection=PERSONAL)}, {}, self.AGENT).count("Bootstrap index"), 0)
 
     def test_the_reading_of_imported_statuses(self):
         """Timeline's Status is the old system's value, history; an empty Decisions Status beside Imported status is an
         imported decision not yet reviewed."""
         text = self.text()
-        self.assertIn("its Imported status is history", text)  # 3.0.6: the contract applied
+        self.assertIn("Imported status is history", text)  # 3.0.6: the contract applied
         self.assertIn("an empty Status beside Imported status: an imported decision not yet reviewed", text)
         self.assertIn("Decisions (the register: Status, Scope and Why;", text)
 
@@ -1483,67 +1494,91 @@ class TestStartTexts(HookCase):
                 os.environ["ABRAIN_SCOPED_READ"] = old
 
     def test_who_wrote_a_page_decides_how_it_is_read(self):
-        """An agent's text is a claim, a person's their word, but for what sessions marked Person before 0.3.2; a missing mark says nothing."""
+        """An agent's text is a claim, a person's their word; a missing mark says nothing."""
         self.assertEqual(self.text().count("Written by and Status (on a wiki, query them; not Active: say so) or last line: Agent, an AI's claim, to check at its source; "
-                                           "Person, a person's word (before abrain 0.3.2, as Agent), whose wiki page takes suggestions; none, nobody said: not rewritten or "
+                                           "Person, a person's word, whose wiki page takes suggestions; none, nobody said: not rewritten or "
                                            "contradicted silently."), 1)
 
     def test_brain_first_lookup_as_a_fact_and_the_lookup_table(self):
         """GBrain's brain-first lookup is named, never as a sequence; the lookup table is given by
         its path on its own line, outside the statements' budget."""
         text = starttext.session_text({COMPANY: self.company}, {}, self.AGENT, self.ENTITIES)
-        self.assertIn("Where answers sit (GBrain's brain-first lookup):", text)
-        self.assertIn("  lookup table: %s" % starttext.LOOKUP, text)
+        self.assertIn("Where answers sit:", text)
+        self.assertIn("  lookup table, for any other search: %s" % starttext.LOOKUP, text)
         self.assertTrue(starttext.LOOKUP.is_file())
         for order in ("mandatory", "first,", "before calling", "must", "always", "only when", "follows one path"):
             self.assertNotIn(order, text[:text.index("Workspaces:")])
 
     def test_the_queries_notion_refuses_are_said_from_the_packs(self):
-        """SQL on a wiki, and a title column asked for by another name: each fails however often it is sent. The names are the packs' own,
-        the line is one for all the workspaces, under 200 characters, and stands beside the maps, not in the statements."""
+        """SQL on a wiki, and a title column asked for by another name: each fails however often it is sent, a row made under that name too. The line,
+        read as a session reads it, gives the title of every database of both packs, with each module on, alone and with all."""
+        import workspace
+        packs, seen = checks.load_packs(), set()
+        for pack in packs.values():
+            offered = [m for m, s in pack["modules"].items() if s.get("offered", True) is not False]
+            for modules in [[]] + [[m] for m in offered] + [offered]:
+                found = checks.resolve_pack(pack, modules, packs)
+                held = {n: {"data_source_id": new_id("7a7a")} for n in workspace.build_order(found)}
+                line = starttext.query_line({"c": {"databases": held}}, {"c": found})
+                with self.subTest(pack=pack["name"], modules=modules):
+                    self.assertEqual({n: self.title_said(line, n) for n in held}, {n: found["databases"][n]["title"] for n in held})
+                    seen |= set(held)
+                    self.assertLess(len(line), 290)
+        self.assertEqual(seen, {db["name"] for pack in packs.values() for db in pack["databases"]})  # none is left out of this test
+        self.assertNotIn("SQL never runs on a wiki", starttext._SESSION_ORDERS)
         both = {COMPANY: self.company, PERSONAL: self.personal}
         resolved = starttext.resolved_packs(both)
         self.assertEqual(sorted(resolved), sorted(both))
-        for bound in ([COMPANY], [PERSONAL], [COMPANY, PERSONAL]):
-            line = starttext.query_line({c: both[c] for c in bound}, {c: resolved[c] for c in bound})
-            with self.subTest(bound):
-                self.assertLessEqual(len(line), 200)
-                self.assertTrue(line.startswith("  queries: SQL never runs on a wiki (rows mode does); title column: Name, but "), line)
-                self.assertNotIn("SQL never runs on a wiki", starttext._SESSION_ORDERS)
-                said = {name: title for part in line.strip().rstrip(".").split(", but ")[1].split(", ") for title, names in [part.split(" in ")]
-                        for name in names.split(" and ")}
-                for connection in bound:
-                    for name in self.ENTITIES[connection] + ["Timeline / Evidence", "Decisions", "Facts & Beliefs", "Agent Memory"]:
-                        if (both[connection]["databases"].get(name) or {}).get("data_source_id"):
-                            self.assertEqual(said.get(name, "Name"), resolved[connection]["databases"][name]["title"], name)
-        self.assertIn("Statement in Facts & Beliefs", starttext.query_line(both, resolved))
-        # A database two packs title differently is left out; so is one this workspace does not hold; no pack read, no line.
+        line = starttext.query_line(both, resolved)
+        self.assertEqual([self.title_said(line, n) for n in ("Sources", "Meetings", "Facts & Beliefs", "Concepts", "Dossiers", "Tasks")],
+                         ["Title", "Title", "Statement", "Term", "Name", "Name"])
+        self.assertLess(len(line), 290)
+        # A database two packs title differently is said for each; one this workspace does not hold is not; no pack read, no line.
         other = json.loads(json.dumps(resolved, default=str))
         other[PERSONAL]["databases"]["Decisions"]["title"] = "Sujet"
-        self.assertNotIn("Decisions", starttext.query_line(both, other))
+        self.assertIn("Sujet in Decisions of %s" % PERSONAL, starttext.query_line(both, other))
         without = dict(self.company, databases={k: v for k, v in self.company["databases"].items() if k != "Concepts"})
         self.assertNotIn("Concepts", starttext.query_line({COMPANY: without}, {COMPANY: resolved[COMPANY]}))
         self.assertEqual(starttext.query_line(both, {}), "")
+        # A wiki's own title column, once /abrain:connect recorded it: its name follows the language of the workspace.
+        wiki = {"Brain manual": {"page_id": new_id("5c5c"), "title_property": "Page"}}
+        self.assertIn("; Page in the wikis.", starttext.query_line({COMPANY: dict(self.company, wikis=wiki)}, {COMPANY: resolved[COMPANY]}))
+
+    @staticmethod
+    def title_said(line, name):
+        """The title column a reader of the line gives a database."""
+        most, _but, others = line.split("to write: ", 1)[1].strip().rstrip(".").partition(", but ")
+        return next((title for title, names in (part.split(" in ", 1) for part in others.split("; ") if part) if name in names.split(", ")), most)
 
     def test_the_start_hook_gives_the_queries_line(self):
         code, out, err = self.run_hook("start.py", {"hook_event_name": "SessionStart", "source": "startup"})
         self.assertEqual(code, 0, err)
         text = json.loads(out)["hookSpecificOutput"]["additionalContext"]
         self.assertEqual(text.count("  queries: SQL never runs on a wiki"), 1)
-        self.assertLess(text.index("  queries: "), text.index("  lookup table: "))
+        self.assertLess(text.index("  queries: "), text.index("  lookup table, for any other search: "))
+
+    def test_the_one_read_is_named_before_the_first_action_and_after_a_compaction(self):
+        """The recipe is a file of its own, given by its path: a session reads it without the whole lookup table. The hook that gives
+        this text runs again after a compaction, whatever its source (hooks.json has no matcher on SessionStart)."""
+        text = starttext.session_text({COMPANY: self.company}, {}, self.AGENT, self.ENTITIES)
+        self.assertIn("Before the first action on an entity, and again after a compaction, one message gives its page and all in force on it: "
+                      "« read an entity », below.", text)
+        self.assertIn("  read an entity: %s" % starttext.READ_ENTITY, text)
+        self.assertTrue(starttext.READ_ENTITY.is_file())
+        config = json.loads((HOOKS / "hooks.json").read_text(encoding="utf-8"))["hooks"]["SessionStart"]
+        self.assertTrue(all(str(g.get("matcher") or "compact").find("compact") >= 0 for g in config), config)
 
     def test_where_answers_sit(self):
         where = self.text()[self.text().index("Where answers sit"):]
-        for words in ("what happened and why, in an entity's timeline rows, then the row they cite", "what was decided, in Decisions",
-                      "a changing value, in Facts & Beliefs", "how a thing is done, in the wikis"):
+        for words in ("what else happened, in timeline rows, then the row they cite", "what was decided, in Decisions",
+                      "a value no decision sets, in Facts & Beliefs", "how a thing is done, in the wikis", "a plan, a report, in Documents"):
             self.assertIn(words, where)
 
     def test_the_tools_and_the_whole_workspace(self):
         """The search tools take connection; a restriction is an option beside the whole workspace."""
         text = self.text()
         for words in ("notion-search matches words, notion-ai-search meaning", "both take connection (below)",
-                      "data_source_url (one database) or page_url (a page and those under it), or neither for the whole workspace, "
-                      "pages outside this structure included"):
+                      "data_source_url (one database) or page_url (a page and those under it), or neither for the whole workspace."):
             self.assertIn(words, text)
         self.assertNotIn("pass workspace", text)
         self.assertNotIn("How to search is the session's choice.", text)  # it tells a session nothing
@@ -1558,10 +1593,10 @@ class TestStartTexts(HookCase):
     def test_a_durable_fact_is_ingested_at_once_without_asking(self):
         """The write skill is GBrain's ingest."""
         text = self.text()
-        line = ("a durable fact that changes an entity's state (decision, status, date, amount, owner, next step) is ingested by "
-                "abrain:ingest at once, without asking;")
+        line = ("what durably changes an entity's state (decision, idea refused that would come back, status, date, amount, owner, next step) goes to "
+                "abrain:ingest at once, unasked;")
         self.assertEqual(text.count(line), 1)
-        self.assertLess(text.index("is it still true if the agent changes?"), text.index(line))
+        self.assertLess(text.index("what only tells an agent how to work goes to its repository, once the person agreed to the wording;"), text.index(line))
         self.assertLess(text.index(line), text.index("abrain:remember"))
         self.assertNotIn("publish", text.replace(str(ROOT), ""))  # the lookup table's path is the checkout's, whatever its folder is named
 
@@ -1573,9 +1608,9 @@ class TestStartTexts(HookCase):
 
     def test_the_read_map(self):
         """The ids a lookup uses: the entity databases, the timeline (under any name a binding gives it), the back-office
-        registers and Agent Memory, the person writing."""
+        registers and Documents, the person writing."""
         text = starttext.session_text({COMPANY: self.company}, {}, self.AGENT, self.ENTITIES)
-        for name in ("Timeline / Evidence", "Organizations", "Decisions", "Facts & Beliefs", "Agent Memory"):
+        for name in ("Timeline / Evidence", "Organizations", "Decisions", "Facts & Beliefs", "Documents"):
             self.assertIn("%s collection://%s" % (name, self.company["databases"][name]["data_source_id"]), text)
         self.assertNotIn(self.company["databases"]["Tasks"]["data_source_id"], text)
         self.assertIn("the person writing, in Access, Owner or any people field, %s" % checks.person_value(self.company["bound_user_id"]), text)
@@ -1596,11 +1631,69 @@ class TestStartTexts(HookCase):
         found = starttext.read_map(binding, ["Organizations"])
         self.assertIn("the Brain manual's bootstrap page %s" % boot, found)
         self.assertIn("Delivery & Clients wiki collection://%s" % delivery, found)
+        main = {"data_source_id": new_id("d1d3")}  # a personal workspace's, which no page of the pack is
+        self.assertIn("Main wiki collection://%s" % main["data_source_id"], starttext.read_map(dict(self.personal, wikis={"Main wiki": main})))
+        self.assertIn("; Main wiki page x (not a wiki yet)", "; " + starttext.read_map({"wikis": {"Main wiki": {"page_id": "x"}}}))
         self.assertIn("Direction, HR & Legal wiki page %s (not a wiki yet)" % direction, found)
         self.assertNotIn("bootstrap", starttext.read_map(self.company, ["Organizations"]))
         text = starttext.session_text({COMPANY: binding}, {}, self.AGENT, self.ENTITIES)
         statements = "\n".join(line for line in text.split("\n") if not line.startswith("  "))
         self.assertLessEqual(len(statements), starttext.LIMIT)
+
+    def test_a_workspace_that_still_has_its_lessons_is_told_no_agent_follows_them(self):
+        """The base is closed with the plugin's update, before any rebuild: said once in the text, and its address is given to nobody."""
+        lessons = {"data_source_id": new_id("a6e7"), "database_id": new_id("a6e8"), "icon": "🤖"}
+        older = lambda b: dict(b, databases=dict(b["databases"], **{"Agent Memory": lessons}))  # noqa: E731
+        both = {COMPANY: older(self.company), PERSONAL: older(self.personal)}
+        entities = dict(self.ENTITIES)
+        text = starttext.session_text(both, {}, self.AGENT, entities)
+        line = "  Agent Memory (%s, %s) is closed: agents follow none of its lessons since abrain 0.7.0." % tuple(sorted(both))
+        self.assertEqual(text.count(line), 1)
+        self.assertIn("once a person places it as an instruction, a decision or a fact", text)
+        self.assertLess(len(text), 10000)
+        self.assertNotIn("Agent Memory", starttext.session_text({COMPANY: self.company}, {}, self.AGENT, self.ENTITIES))
+        for version in ("3.0.12", "3.1.0"):
+            note = starttext.write_note({COMPANY: dict(both[COMPANY], pack_version=version)})
+            self.assertIn("its other databases", note)
+            self.assertNotIn("Agent Memory", note)
+            self.assertNotIn(lessons["data_source_id"], note)
+
+    def test_what_an_earlier_version_wrote_is_told_of_the_workspaces_that_hold_some(self):
+        """Its rules are in a file of their own: no session of a workspace born since reads a word of them."""
+        new = {c: dict(b, first_pack_version="3.2.0") for c, b in ((COMPANY, self.company), (PERSONAL, self.personal))}
+        text = starttext.session_text(new, {}, self.AGENT, self.ENTITIES)
+        for words in ("before abrain", "older-workspaces.md"):
+            self.assertNotIn(words, text)
+        for first in ("3.0.12", None):
+            with self.subTest(first):
+                text = starttext.session_text(dict(new, **{COMPANY: dict(self.company, first_pack_version=first)}), {}, self.AGENT, self.ENTITIES)
+                line = next(l for l in text.splitlines() if "older-workspaces.md" in l)
+                self.assertTrue(line.startswith("  in use before abrain 0.7.0: %s; " % COMPANY), line)  # that one alone
+                self.assertTrue(Path(line.rsplit(": ", 1)[1]).is_file())
+        root = Path(starttext.__file__).resolve().parent.parent
+        version = re.compile(r"abrain 0\.\d|(?:pack|before) 3\.\d|\b0\.[3-7]\.\d")
+        for path in sorted((root / "reference").glob("*.md")) + sorted((root / "skills").glob("*/SKILL.md")):
+            if path.name != "older-workspaces.md":
+                said = [l for l in path.read_text(encoding="utf-8").splitlines() if version.search(l) and "older-workspaces.md" not in l]
+                with self.subTest(str(path.relative_to(root))):
+                    self.assertEqual(said, [])  # a version is named only to send there
+
+    def test_the_columns_of_an_old_import_are_named_when_the_write_skill_loads_there(self):
+        said = "a new row leaves its « Imported … » columns empty"
+        self.assertIn(said, starttext.write_note({COMPANY: dict(self.company, modules=["crm", "import"])}))
+        # A new page's template is listed by the database's own fetch, and a page of the main wiki is made by its data source: neither was given.
+        people, wiki = self.company["databases"]["People"], {"page_id": new_id("5a5a"), "data_source_id": new_id("5b5b")}
+        self.assertRegex(starttext.write_note({COMPANY: self.company}), "the entity databases' own ids, for a new page's template: [^;]*People %s" % people["database_id"])
+        self.assertIn("wiki root %s (page_url set to it covers the wiki), collection://%s" % (wiki["page_id"], wiki["data_source_id"]),
+                      starttext.read_map(dict(self.company, pages={"wiki": wiki}, wikis={"Main wiki": wiki})))
+        self.assertNotIn(said, starttext.write_note({COMPANY: dict(self.company, modules=["crm"])}))  # it has none
+
+    def test_a_workspace_not_rebuilt_is_told_what_differs_when_the_write_skill_loads(self):
+        said = "built before abrain 0.7.0: it has no Documents"
+        self.assertNotIn(said, starttext.write_note({COMPANY: self.company}))
+        for version, older in (("3.0.12", True), (checks.load_packs()["company"]["version"], False), (None, False)):
+            with self.subTest(version):
+                (self.assertIn if older else self.assertNotIn)(said, starttext.write_note({COMPANY: dict(self.company, pack_version=version)}))
 
     def test_every_data_source_address_is_printed_with_its_dashes(self):
         """notion-query-data-sources refuses, in SQL mode, an address whose id has no dashes, and a binding holds either form."""
@@ -1621,11 +1714,11 @@ class TestStartTexts(HookCase):
             databases["Projects"]["data_source_id"] = odd
             self.assertIn("Projects collection://%s;" % odd, starttext.read_map(binding, ["Projects"]))
 
-    def test_the_agents_registry_row_for_agent_memory(self):
-        """Agent Memory's Agent relation names the agent's registry row, so the read map gives it when the
+    def test_the_agents_registry_row(self):
+        """The Agent relation of the rows an agent writes names its registry row, so the read map gives it when the
         binding records it; a headless session gets it the same way, from the SessionStart hook."""
         row = new_id("ag01")
-        binding = dict(self.company, agents={"abr-0123abcd": {"enabled": True, "may_write": ["Agent Memory"], "page_id": row}})
+        binding = dict(self.company, agents={"abr-0123abcd": {"enabled": True, "may_write": ["Decisions"], "page_id": row}})
         text = starttext.session_text({COMPANY: binding}, {}, self.AGENT, self.ENTITIES)
         self.assertIn("this repository's agent abr-0123abcd, its Agents registry row %s" % row, text)
         self.assertNotIn("its Agents registry row", starttext.session_text({COMPANY: self.company}, {}, self.AGENT, self.ENTITIES))
@@ -1646,8 +1739,8 @@ class TestStartTexts(HookCase):
         self.assertEqual(room["kept"], room["lengths"])
 
     def test_the_subagent_text_says_the_same_structure(self):
-        text = starttext.subagent_text({COMPANY: self.company}, {}, self.AGENT)
-        for words in ("entity page", "compiled truth", "Timeline / Evidence", "Decisions", "Facts & Beliefs", "wikis", "Agent Memory",
+        text = starttext.subagent_text({COMPANY: dict(self.company, pages={"bootstrap": {"page_id": new_id("b007")}})}, {}, self.AGENT)
+        for words in ("entity page", "compiled truth", "Timeline / Evidence", "Decisions", "Facts & Beliefs", "wikis", "Documents",
                       "Bootstrap index and schema page", "A Timeline row's Imported status is history", "an imported decision not yet reviewed",
                       "never authority on an entity", "take connection, the connection name below", "neither for the whole workspace"):
             self.assertIn(words, text)
@@ -1660,10 +1753,8 @@ class TestStartTexts(HookCase):
 
     def test_the_agent_line_whenever_the_repository_has_an_agent(self):
         """The repository's agent is named whenever it has one, in every session (a headless one too:
-        the SessionStart hook gives it), with its Agent field and its own Agent Memory rows."""
-        # The machine's own connection; its Agent Memory rows are its own and those of the projects its lines name.
-        line = ("This repository's agent is abr-0123abcd, via %s: its rows name it in their Agent field; Agent Memory's rows of it and of "
-                "its lines' projects are its own." % COMPANY)
+        the SessionStart hook gives it), with its Agent field."""
+        line = "This repository's agent is abr-0123abcd, via %s: its rows name it in their Agent field.\n" % COMPANY  # the machine's own connection
         for modules in (["crm", "content", "wiki"], ["crm", "content", "wiki", "agent-memory", "routines"], ["crm"]):
             binding = dict(self.company, modules=modules)
             for render in (starttext.session_text, starttext.subagent_text):
@@ -2053,7 +2144,7 @@ class TestV3GuardThroughTheHooks(HookCase):
 
     def test_a_fact_is_superseded_once_its_successor_is_written(self):
         old = new_id("fa0f")
-        fact_row = {"Statement": "The day rate is 640 EUR.", "Kind": "Fact", "Status": "Active", "Projects": [PROJECT],
+        fact_row = {"Statement": "The day rate is 640 EUR.", "Kind": "Fact", "Status": "Active", "Projects": [PROJECT], "Evidence sources": [new_id("ee00")],
                     "Access": [OWNER], "Sensitive": "None", "Author": [OWNER], "Written by": "Agent"}
         self.fetch_row(old, "Facts & Beliefs", fact_row, "")
         supersede = self.update(COMPANY, old, {"Status": "Superseded"})
@@ -2086,7 +2177,7 @@ class TestADecisionJustWritten(HookCase):
     def row(self, **over):
         row = {"Title": "Marlow Bakery's invoices go out on the first working day.", "Status": "Accepted", "Scope": "This entity",
                "Why": "The person said so: « from January on ».", "Date": "2026-07-01", "Projects": [PROJECT], "Access": [OWNER], "Sensitive": "None",
-               "Author": [OWNER], "Written by": "Agent", "Decided by": self.link(new_id("de01")), "Evidence": self.link(self.event)}
+               "Author": [OWNER], "Written by": "Agent", "Decided by": self.link(new_id("de01")), "Owner": [OWNER], "Evidence": self.link(self.event)}
         return dict(row, **over)
 
     def create(self, ident, **over):
@@ -2112,10 +2203,126 @@ class TestADecisionJustWritten(HookCase):
         self.assertEqual(outcome, "deny")
         self.assertIn("Supersedes does not change", reason)
 
+    def test_a_decision_carries_its_source_itself_and_ticks_its_own_compiled(self):
+        """0.7.0: no timeline row repeats a decision; it cites the conversation's Sources row, and says itself when the page carries it."""
+        self.create(self.new, Evidence=None, **{"Evidence sources": self.link(self.said)})
+        self.assertEqual(self.fill(self.new, **{"Compiled?": True}), ("allow", ""))
+        outcome, reason = self.guard(COMPANY, "notion-create-pages", {
+            "parent": {"data_source_id": self.company["databases"]["Decisions"]["data_source_id"]}, "pages": [{"properties": self.row(Evidence=None)}]})
+        self.assertEqual(outcome, "deny")
+        self.assertIn("Evidence sources", reason)
+
+    def fact(self):
+        """The fact « 640 EUR », in force, as this session read it, and the write that ends it."""
+        ident = new_id("fa31")
+        self.fetch_row(ident, "Facts & Beliefs", {"Statement": "The day rate is 640 EUR.", "Status": "Active", "Kind": "Fact", "Projects": self.link(PROJECT)}, "")
+        return ident, {"Status": "Superseded", "date:Valid to:start": "2026-06-30"}
+
+    def test_a_decision_accepted_later_replaces_the_fact_its_why_links(self):
+        """Found in a mail by an earlier session, accepted in this one: the end waiting-decisions.md asks for."""
+        fact, ends = self.fact()
+        why = "The mail of 01-07-2026: « 700 from now on ». It replaces the fact https://app.notion.com/p/%s." % fact.replace("-", "")
+        row = self.row(Title="The day rate is 700 EUR.", Status="Proposed", Why=why, Evidence=None, **{"Evidence sources": self.link(self.said)})
+        self.fetch_row(self.old, "Decisions", dict(row, Why=why.replace("https://app.notion.com/p/%s" % fact.replace("-", ""),
+                                                                        '<mention-page url="https://app.notion.com/p/%s"/>' % fact.replace("-", ""))), "")
+        self.assertEqual(self.fill(fact, **ends)[0], "deny")  # it waits still
+        self.written(self.old, Status="Accepted")
+        self.assertEqual(self.fill(fact, **ends), ("allow", ""))
+
+    def test_a_decision_that_does_not_name_the_fact_ends_none(self):
+        fact, ends = self.fact()
+        self.create(self.new, Evidence=None, Title="The shop closes on Mondays.", **{"Evidence sources": self.link(self.said)})
+        outcome, reason = self.fill(fact, **ends)
+        self.assertEqual(outcome, "deny")
+        self.assertIn("or the accepted decision that changes it, whose Why links this row", reason)
+        self.create(new_id("dec8"), Evidence=None, Title="Until 15 July the day rate is 600 EUR.",
+                    Why="It sets aside the fact https://app.notion.com/p/%s until then." % fact.replace("-", ""),
+                    **{"Evidence sources": self.link(self.said), "date:Valid until:start": "2026-07-15"})
+        self.assertEqual(self.fill(fact, **ends)[0], "deny")  # one with an end replaces nothing
+        self.create(new_id("dec9"), Evidence=None, Title="The day rate is 700 EUR.", Why="« 700 from now on ». It replaces [the earlier rate](https://app.notion.com/p/%s)." % fact,
+                    **{"Evidence sources": self.link(self.said)})
+        self.assertEqual(self.fill(fact, **ends), ("allow", ""))
+
+    def test_a_choice_with_an_end_removes_no_rule(self):
+        """« We answer within one day », then « until 15 January, within two hours »: on the 16th the rule must be there still."""
+        self.fetch_row(self.old, "Decisions", self.row(Title="We answer within one day."), "")
+        ends = {"Evidence": None, "Evidence sources": self.link(self.said), "date:Valid until:start": "2027-01-15"}
+        call = {"parent": {"data_source_id": self.company["databases"]["Decisions"]["data_source_id"]},
+                "pages": [{"properties": self.row(Title="Until 15 January we answer within two hours.", Supersedes=self.link(self.old), **ends)}]}
+        outcome, reason = self.guard(COMPANY, "notion-create-pages", call)
+        self.assertEqual(outcome, "deny")
+        for words in ("sets a rule aside and replaces none", "the same row without its Supersedes", "names in its Why"):
+            self.assertIn(words, reason)
+        self.create(self.new, Title="Until 15 January we answer within two hours.", **ends)
+        self.assertEqual(self.fill(self.new, Supersedes=self.link(self.old))[0], "deny")
+        self.assertEqual(self.fill(self.old, Status="Superseded")[0], "deny")
+
+    def test_of_two_that_end_one_recorded_wrongly_is_replaced(self):
+        """« This oven until Friday », then « no, until Monday »: neither takes a rule away for good. A rule with no end among them is still kept."""
+        rule, today = new_id("dec5"), time.strftime("%Y-%m-%d")
+        self.fetch_row(rule, "Decisions", self.row(Title="We bake in the big oven."), "")
+        right = {"Title": "We bake in the small oven until Monday.", "Evidence": None, "Evidence sources": self.link(self.said), "date:Valid until:start": "2099-01-11"}
+
+        def asked(*replaced):
+            call = {"parent": {"data_source_id": self.company["databases"]["Decisions"]["data_source_id"]},
+                    "pages": [{"properties": self.row(**dict(right, Supersedes=[self.link(i)[0] for i in replaced]))}]}
+            return self.guard(COMPANY, "notion-create-pages", call)
+        outcome, reason = asked(self.old)  # nobody read it here: whether it ends is not known
+        self.assertEqual(outcome, "deny")
+        self.assertIn("When what it names was recorded wrongly and has an end too, this session fetches that one", reason)
+        self.fetch_row(self.old, "Decisions", dict(self.row(Title="We bake in the small oven until Friday."), **{"Valid until": "2099-01-08"}), "")
+        self.assertEqual(asked(rule)[0], "deny")
+        self.assertEqual(asked(self.old, rule)[0], "deny")
+        self.assertEqual(asked(self.old), ("allow", ""))
+        self.create(self.new, Supersedes=self.link(self.old), **right)
+        outcome, reason = self.fill(self.old, Status="Superseded")
+        self.assertEqual(outcome, "deny")
+        self.assertIn("send that last day as today, in the same call as its Status", reason)
+        self.assertEqual(self.fill(self.old, Status="Superseded", **{"date:Valid until:start": today}), ("allow", ""))  # as corrections.md says
+
+    def test_one_that_starts_later_leaves_the_present_one_until_then(self):
+        """« From 1 January, 700 EUR »: until then the rate is 640, and both rows say so. The old one takes its end, never a new text."""
+        eve = {"date:Valid until:start": "2098-12-31"}
+        self.fetch_row(self.old, "Decisions", self.row(Title="The day rate is 640 EUR.", Supersedes=self.link(new_id("dec7"))), "")
+        outcome, reason = self.fill(self.old, **eve)                                 # nothing replaces it yet
+        self.assertEqual(outcome, "deny")
+        self.assertIn("one that starts later leaves this one Accepted", reason)
+        self.create(self.new, Title="From 1 January 2099, the day rate is 700 EUR.", Supersedes=self.link(self.old))
+        self.assertEqual(self.fill(self.old, **eve), ("allow", ""))                  # also when it replaced another itself
+        self.assertEqual(self.fill(self.old, **dict(eve, Title="x"))[0], "deny")
+        outcome, reason = self.fill(self.old, Status="Superseded", **eve)
+        self.assertEqual(outcome, "deny")
+        for words in ("holds until 2098-12-31", "its Status stays as it is", "Who acts: the agent, now"):
+            self.assertIn(words, reason)
+        self.assertEqual(self.fill(self.old, Status="Superseded"), ("allow", ""))    # one that replaces it today
+        self.written(self.old, **eve)
+        self.assertIn("holds until 2098-12-31", self.fill(self.old, Status="Superseded")[1])                                  # retired in two calls
+        self.assertEqual(self.fill(self.old, Status="Superseded", **{"date:Valid until:start": "2026-07-01"}), ("allow", ""))  # it ends today after all
+
+    def test_one_that_waits_sets_no_end(self):
+        self.fetch_row(self.old, "Decisions", self.row(Title="The day rate is 640 EUR."), "")
+        self.fetch_row(self.new, "Decisions", self.row(Title="From 1 January 2099, 700 EUR.", Status="Proposed", Supersedes=self.link(self.old)), "")
+        outcome, reason = self.fill(self.old, **{"date:Valid until:start": "2098-12-31"})
+        self.assertEqual(outcome, "deny")
+        self.assertIn("stays in force", reason)
+
+    def test_a_value_that_starts_later_leaves_the_present_one_until_then(self):
+        fact, _ends = self.fact()
+        row = {"Statement": "The day rate is 700 EUR.", "Status": "Active", "Kind": "Fact", "Projects": self.link(PROJECT), "Supersedes": self.link(fact)}
+        self.fetch_row(new_id("fa32"), "Facts & Beliefs", dict(row, **{"date:Valid from:start": "2099-01-01"}), "")
+        for ends in ({"Status": "Superseded"}, {"Status": "Superseded", "date:Valid to:start": "2026-06-30"}, {"Status": "Superseded", "date:Valid to:start": "2098-12-31"}):
+            with self.subTest(ends):
+                outcome, reason = self.fill(fact, **ends)
+                self.assertEqual(outcome, "deny")
+                self.assertIn("its Status stays as it is", reason)
+        self.assertEqual(self.fill(fact, **{"date:Valid to:start": "2098-12-31"}), ("allow", ""))
+        self.fetch_row(new_id("fa33"), "Facts & Beliefs", dict(row, Statement="The day rate is 690 EUR.", **{"date:Valid from:start": "2026-12-01"}), "")
+        self.assertEqual(self.fill(fact, Status="Superseded", **{"date:Valid to:start": "2026-11-30"}), ("allow", ""))  # another one, today
+
     def test_nothing_else_of_it_changes(self):
         self.create(self.new, Evidence=self.link(self.event))
         for properties in ({"Title": "x"}, {"Why": "x"}, {"Scope": "This question"}, {"Evidence": self.link(self.old)}, {"Evidence": []},
-                           {"Supersedes": []}, {"Evidence meeting": self.link(self.old)}, {"Supersedes": self.link(self.old), "Why": "x"},
+                           {"Supersedes": []}, {"Supersedes": self.link(self.old), "Why": "x"},
                            {"Status": "Rejected"}):
             with self.subTest(properties):
                 self.assertEqual(self.fill(self.new, **properties)[0], "deny")
@@ -2126,7 +2333,7 @@ class TestADecisionJustWritten(HookCase):
         self.fetch_row(self.old, "Decisions", self.row(), "")
         outcome, reason = self.fill(self.old, Supersedes=self.link(self.event))     # read, not created
         self.assertEqual(outcome, "deny")
-        self.assertIn("The session that created it may still fill its Supersedes or Evidence when empty", reason)
+        self.assertIn("The session that created it may still fill its Supersedes or its evidence when empty", reason)
         self.create(self.new)
         task = {"object": "async_task", "id": "task_" + "0" * 32, "status": "queued"}
         self.written(self.new, task, Supersedes=self.link(self.old))                # in the background: it may be filled by now
@@ -2190,7 +2397,7 @@ class TestTheDocsSayWhoSettlesADecision(unittest.TestCase):
     def test_the_pages_say_it(self):
         for page, told in (("docs/workspace.md", "enters as Proposed, whoever is said to have taken it"),
                            ("docs/workspace.md", "Until then the earlier decision stays in force"),
-                           ("docs/guard.md", "An accepted decision without `Decided by` or `Evidence`"),
+                           ("docs/guard.md", "An accepted decision without `Decided by`, or without its source"),
                            ("docs/guard.md", "accepting a decision that was `Proposed`"),
                            ("docs/guard.md", "It cannot check that Claude cited the right one"),
                            ("docs/guard.md", "a sentence retyped with no link"),
@@ -2219,7 +2426,7 @@ class TestWhoSettlesADecision(HookCase):
     def record(self, status="Accepted", mode="default", **over):
         row = dict({"Title": "The shop page opens on 12 January.", "Status": status, "Scope": "This entity", "Why": "The oven arrives on the 10th.",
                     "Date": "2026-12-24", "Projects": [PROJECT], "Access": [OWNER], "Sensitive": "None", "Author": [OWNER], "Written by": "Agent",
-                    "Decided by": [new_id("de01")], "Evidence": [self.event]}, **over)
+                    "Decided by": [new_id("de01")], "Owner": [OWNER], "Evidence": [self.event]}, **over)
         call = {"parent": {"data_source_id": self.company["databases"]["Decisions"]["data_source_id"]}, "pages": [{"properties": row}]}
         outcome, reason = self.guard(COMPANY, "notion-create-pages", call, permission_mode=mode)
         if outcome == "allow":
@@ -2245,6 +2452,55 @@ class TestWhoSettlesADecision(HookCase):
                 self.assertIn("its evidence comes from %s," % words, reason)
                 self.assertIn("enters Proposed, whoever is said to have taken it", reason)
                 self.assertEqual(self.record("Proposed"), ("allow", ""))
+
+    def test_the_source_the_row_cites_itself_says_the_same(self):
+        """0.7.0: no timeline row between a decision and its source."""
+        self.fetch_row(self.meeting, "Meetings", {"Title": "Call with Marlow Bakery"}, "")
+        said = dict(Evidence=None, **{"Evidence sources": [self.chat]})
+        self.assertEqual(self.record(**said), ("allow", ""))
+        self.assertEqual(self.record(**dict(said, **{"Evidence meeting": [self.meeting]})), ("allow", ""))  # a call the person reports
+        for source, words in (({"Evidence meeting": [self.meeting]}, "a meeting"), ({"Evidence sources": [self.mail]}, "a source of Channel Mail")):
+            with self.subTest(words):
+                outcome, reason = self.record(Evidence=None, **source)
+                self.assertEqual(outcome, "deny")
+                self.assertIn("its evidence comes from %s," % words, reason)
+                self.assertEqual(self.record("Proposed", Evidence=None, **source), ("allow", ""))
+        outcome, reason = self.record(Evidence=None, **{"Evidence sources": [new_id("ee09")]})
+        self.assertEqual(outcome, "deny")
+        self.assertIn("this session has not read", reason)
+
+    def test_one_yes_validates_every_document_the_question_held(self):
+        plan, other = new_id("d0c1"), new_id("d0c2")
+        for ident, title in ((plan, "Launch plan"), (other, "Estimate")):
+            self.fetch_row(ident, "Documents", {"Title": title, "Kind": "Plan", "Status": "To validate", "Written by": "Agent"}, "The text.")
+        link = "https://app.notion.com/p/%s"
+        validate = {i: self.update(COMPANY, i, {"Status": "Validated"}) for i in (plan, other)}
+        self.assertEqual(self.guard(COMPANY, "notion-update-page", validate[plan])[0], "ask")
+        self.asked("Le document « Launch plan » %s est-il prêt ?" % (link % plan.replace("-", "")), "Oui, les accepter")  # not the word Validated
+        self.assertEqual(self.guard(COMPANY, "notion-update-page", validate[plan])[0], "ask")
+        self.asked("Ce document passe-t-il à Validated ? « Launch plan » %s" % (link % plan.replace("-", "")), "Oui, les accepter")
+        self.assertEqual(self.guard(COMPANY, "notion-update-page", self.update(COMPANY, plan, {"Status": "Validated", "Title": "x"}))[0], "ask")
+        self.assertEqual(self.guard(COMPANY, "notion-update-page", validate[plan]), ("allow", ""))
+        self.assertEqual(self.guard(COMPANY, "notion-update-page", validate[other])[0], "ask")  # the question did not hold it
+        self.assertEqual(self.guard(COMPANY, "notion-update-page", validate[plan])[0], "ask")   # a yes serves once
+
+    def test_a_yes_does_not_outlive_the_text_it_was_given_to(self):
+        """The person agreed to « 900 EUR »; the agent then writes « 9,000 EUR ». A line of what was sent changes nothing they read."""
+        for mode in ("default", "bypassPermissions"):
+            with self.subTest(mode):
+                self.session_id = "yes-" + mode
+                plan = new_id("d0c1")
+                self.fetch_row(plan, "Documents", {"Title": "Estimate", "Kind": "Estimate", "Status": "To validate", "Written by": "Agent"}, "The price is 900 EUR.")
+                validate = self.update(COMPANY, plan, {"Status": "Validated"})
+                asked = self.guard(COMPANY, "notion-update-page", validate, permission_mode=mode)
+                if mode == "default":
+                    self.asked("Does « Estimate » https://app.notion.com/p/%s become Validated?" % plan.replace("-", ""), "Yes, accept them")
+                else:
+                    self.asked(asked[1].splitlines()[2], "Yes, write it")
+                edit = {"page_id": plan, "command": "update_content", "content_updates": [{"old_str": "900 EUR", "new_str": "9,000 EUR"}]}
+                self.assertEqual(self.guard(COMPANY, "notion-update-page", edit, permission_mode=mode), ("allow", ""))
+                self.post(COMPANY, "notion-update-page", edit, as_mcp_content(json.dumps({"page_id": plan})))
+                self.assertNotEqual(self.guard(COMPANY, "notion-update-page", validate, permission_mode=mode)[0], "allow")
 
     def test_evidence_this_session_did_not_read_is_fetched_first(self):
         outcome, reason = self.record()
@@ -2278,11 +2534,11 @@ class TestWhoSettlesADecision(HookCase):
         self.happened(**{"Evidence meeting": [self.meeting]})
         first, self.new = self.new, new_id("dec2")
         self.fetch_row(first, "Decisions", {"Title": "The oven stays.", "Status": "Proposed", "Scope": "This question", "Why": "It works.",
-                                            "Decided by": [new_id("de01")], "Evidence": [self.event]}, "")
+                                            "Decided by": [new_id("de01")], "Owner": [OWNER], "Evidence": [self.event]}, "")
         self.record("Proposed", Scope="The whole company")
         third = new_id("dec3")
         self.fetch_row(third, "Decisions", {"Title": "The shop closes on Mondays.", "Status": "Proposed", "Scope": "This entity", "Why": "Staff.",
-                                            "Decided by": [new_id("de01")], "Evidence": [self.event]}, "")
+                                            "Decided by": [new_id("de01")], "Owner": [OWNER], "Evidence": [self.event]}, "")
         link = "https://app.notion.com/p/%s"
         question = ("Deux décisions trouvées dans la réunion de lundi, je les accepte ?\n1. « The oven stays. », Nadia, This question, " + link % first.replace("-", "")
                     + "\n2. « The shop page opens on 12 January. », Nadia, The whole company, " + link % self.new.replace("-", ""))
@@ -2311,6 +2567,600 @@ class TestWhoSettlesADecision(HookCase):
         self.assertEqual(self.guard(COMPANY, "notion-update-page", retire), ("allow", ""))
 
 
+class TestAFactsLastDay(HookCase):
+    """What is in force is read by its dates: a last day takes a fact out of force as a Status does, so it is asked for what a Status is."""
+
+    fetch_row = TestV3GuardThroughTheHooks.fetch_row
+
+    def setUp(self):
+        super().setUp()
+        self.old, self.new, self.said = new_id("fa41"), new_id("fa42"), new_id("ee00")
+        self.known()
+
+    def row(self, **over):
+        row = {"Statement": "Hosting is 45 EUR a month.", "Kind": "Fact", "Status": "Active", "Projects": [PROJECT], "Access": [OWNER], "Sensitive": "None", "Author": [OWNER],
+               "Written by": "Agent", "Evidence sources": [self.said], "date:Valid from:start": "2026-01-01"}
+        return {k: v for k, v in dict(row, **over).items() if v is not None}
+
+    def known(self, **over):
+        self.fetch_row(self.old, "Facts & Beliefs", self.row(**over), "")
+
+    def follows(self, **over):
+        self.fetch_row(self.new, "Facts & Beliefs", self.row(**dict({"Statement": "Hosting is 52 EUR a month.", "Supersedes": [self.old]}, **over)), "")
+
+    def give(self, day="2026-01-01", mode="default", **write):
+        return self.guard(COMPANY, "notion-update-page", self.update(COMPANY, self.old, dict({"date:Valid to:start": day}, **write)), permission_mode=mode)
+
+    def digests(self):
+        session.set_marker(self.session_id, checks.DIGEST_MARKER, "test", self.env())
+
+    def test_alone_it_ends_no_fact(self):
+        for day in ("2026-01-01", "2099-12-31"):
+            for digest in (False, True):
+                with self.subTest(day, digest=digest):
+                    if digest:
+                        self.digests()
+                    outcome, reason = self.give(day)
+                    self.assertEqual(outcome, "deny")
+                    for words in ("« Hosting is 45 EUR a month. »", "out of force by its date", "nothing this session read or wrote replaces it", "Who acts: the agent, now",
+                                  "whose Supersedes names this one", "goes to Retracted"):
+                        self.assertIn(words, reason)
+                    self.assertEqual(self.give(day, Status="Active"), (outcome, reason))              # the Status it has, said again, changes nothing
+            self.session_id += "x"
+            self.known()
+
+    def test_with_what_replaces_it_the_day_is_written(self):
+        for how in ("a fact to come", "a fact today", "an accepted decision", "named in the write"):
+            with self.subTest(how):
+                self.session_id += "x"
+                self.known()
+                named = {}
+                if how == "a fact to come":
+                    self.follows(**{"date:Valid from:start": "2099-01-01"})
+                elif how == "a fact today":
+                    self.follows()
+                elif how == "an accepted decision":
+                    self.fetch_row(self.new, "Decisions", {"Title": "Hosting goes to 52 EUR.", "Status": "Accepted", "Why": "In place of https://app.notion.com/p/" + self.old.replace("-", "")}, "")
+                else:
+                    named = {"Superseded by": [self.new]}
+                self.assertEqual(self.give("2098-12-31", **named), ("allow", ""))
+
+    def test_a_digest_puts_it_to_the_person(self):
+        """As it does a Status: a dropped text ends nothing by itself."""
+        self.follows(**{"date:Valid from:start": "2099-01-01"})
+        self.digests()
+        outcome, reason = self.give("2098-12-31")
+        self.assertEqual(outcome, "ask")
+        self.assertIn("takes 2098-12-31 as its last day", reason)
+        outcome, reason = self.give("2098-12-31", mode="bypassPermissions")
+        self.assertEqual(outcome, "deny")
+        question = reason.splitlines()[2]
+        self.assertIn("takes 2098-12-31 as its last day", question)
+        self.run_hook("observe.py", {"hook_event_name": "PostToolUse", "tool_name": "AskUserQuestion", "tool_input": {"questions": []},
+                                     "tool_response": {"questions": [{"question": question}], "answers": {question: "Yes, write it"}}})
+        self.assertEqual(self.give("2098-12-31", mode="bypassPermissions"), ("allow", ""))
+        self.follows()
+        outcome, reason = self.give("2026-06-30", Status="Superseded")
+        self.assertEqual((outcome, reason.count("Confirm only if")), ("ask", 1))                      # one question for the two
+
+    def test_a_decision_in_force_ended_in_a_digest_too(self):
+        row = {"Title": "The rate is 640 EUR.", "Status": "Accepted", "Scope": "This entity", "Why": "Said.", "Owner": [OWNER], "Access": [OWNER], "Sensitive": "None", "Projects": [PROJECT]}
+        self.fetch_row(self.old, "Decisions", row, "")
+        self.fetch_row(self.new, "Decisions", dict(row, Title="From 1 January 2099, 700 EUR.", Supersedes=[self.old]), "")
+        ends = self.update(COMPANY, self.old, {"date:Valid until:start": "2098-12-31"})
+        self.assertEqual(self.guard(COMPANY, "notion-update-page", ends), ("allow", ""))
+        self.digests()
+        outcome, reason = self.guard(COMPANY, "notion-update-page", ends)
+        self.assertEqual(outcome, "ask")
+        self.assertIn("takes 2098-12-31 as its last day", reason)
+
+    def test_what_takes_no_fact_out_of_force_is_written(self):
+        self.assertEqual(self.give(Status="Retracted"), ("allow", ""))                               # found wrong: its own rule
+        for state in ({"Status": "Superseded"}, {"Status": "Retracted"}, {"date:Valid to:start": "2026-01-01"}):
+            with self.subTest(state):
+                self.known(**state)
+                self.assertEqual(self.give(), ("allow", ""))                                         # over already, or the same day again
+        self.known(**{"date:Valid to:start": "2099-02-28"})
+        self.assertEqual(self.give([]), ("allow", ""))                                               # it holds again
+        self.assertEqual(self.give("2099-03-31"), ("allow", ""))                                     # and longer, when the day to come moves
+        self.assertEqual(self.give("2099-01-31")[0], "deny")
+        self.known(Kind="Bet")
+        resolved = self.update(COMPANY, self.old, {"date:Resolved on:start": "2026-12-20", "Outcome": "Correct"})
+        self.assertEqual(self.guard(COMPANY, "notion-update-page", resolved), ("allow", ""))
+        self.assertEqual(self.guard(COMPANY, "notion-update-page", self.update(COMPANY, self.old, {"Compiled?": True})), ("allow", ""))
+
+    def test_a_fact_this_session_has_just_made_takes_the_day_it_forgot(self):
+        create = {"parent": {"data_source_id": self.company["databases"]["Facts & Beliefs"]["data_source_id"]}, "pages": [{"properties": self.row(Statement="The offer is open.")}]}
+        self.assertEqual(self.guard(COMPANY, "notion-create-pages", create), ("allow", ""))
+        self.old = new_id("fa43")
+        self.post(COMPANY, "notion-create-pages", create, as_mcp_content(json.dumps({"pages": [{"id": self.old}]})))
+        for digest in (False, True):
+            if digest:
+                self.digests()
+            self.assertEqual(self.give("2099-01-31"), ("allow", ""))
+        self.post(COMPANY, "notion-update-page", self.update(COMPANY, self.old, {"date:Valid to:start": "2099-01-31"}), as_mcp_content(json.dumps({"page_id": self.old})))
+        self.assertEqual(self.give("2026-01-01")[0], "deny")                                         # once given, it is what the row says
+
+    def test_one_seen_without_its_status_is_read_first(self):
+        """The rows query of reference/lookup.md filters on the Status and does not show it."""
+        self.session_id += "x"
+        self.post(COMPANY, "notion-query-data-sources", {"data": {"mode": "rows", "data_source_url": "collection://" + self.company["databases"]["Facts & Beliefs"]["data_source_id"]}},
+                  json.dumps({"results": [{"url": "https://app.notion.com/p/" + self.old.replace("-", ""), "Statement": "Hosting is 45 EUR a month.", "Kind": "Fact", "Sensitive": "None"}],
+                              "has_more": False}))
+        outcome, reason = self.give()
+        self.assertEqual(outcome, "deny")
+        self.assertIn("the present Status of", reason)
+        self.assertIn("fetch the page with notion-fetch, then retry the same update", reason)
+
+
+class TestARowOfAClosedBase(HookCase):
+    """A workspace built before 0.7.0 still holds Agent Memory, which the pack has closed: its lessons stay, and a session neither trashes, moves, restores
+    nor rewrites one, as in 0.6.0. A person removes it in Notion."""
+
+    def setUp(self):
+        super().setUp()
+        self.base = self.company["databases"]["Agent Memory"] = {"data_source_id": new_id("a6e7"), "database_id": new_id("a6e8")}
+        self.write_binding(self.company)
+        self.lesson, self.page = new_id("a601"), new_id("a602")
+
+    def tools(self, page):
+        return (("notion-delete-pages", {"page_ids": [page]}), ("notion-restore-version", {"page": page, "version": "v"}),
+                ("notion-move-pages", {"page_or_database_ids": [page], "new_parent": {"data_source_id": self.company["databases"]["Tasks"]["data_source_id"]}}),
+                ("notion-upload-skill", {"page_id": page}), ("notion-convert-page-to-skill", {"page_url": page}))
+
+    def read(self, how, status):
+        lesson = {"Observation": "Say the year in a date", "Status": status, "Kind": "Lesson"}
+        if how == "fetched":
+            self.post(COMPANY, "notion-fetch", {"id": self.lesson}, fake_notion_mcp.row_text(self.lesson, {
+                "data_source_id": self.base["data_source_id"], "database": "Agent Memory", "database_id": self.base["database_id"], "title": "", "properties": lesson, "content": "x"}))
+        else:
+            self.post(COMPANY, "notion-query-data-sources", {"data": {"mode": "rows", "data_source_url": "collection://" + self.base["data_source_id"]}},
+                      json.dumps({"results": [dict(lesson, url="https://app.notion.com/p/" + self.lesson.replace("-", ""))], "has_more": False}))
+
+    def test_a_session_takes_none_away(self):
+        for how in ("fetched", "queried"):
+            for status in ("Active", "To validate"):
+                self.session_id = "closed-%s-%s" % (how, status[:2])
+                self.read(how, status)
+                for tool, call in self.tools(self.lesson):
+                    with self.subTest(tool, how=how, status=status):
+                        outcome, reason = self.guard(COMPANY, tool, call)
+                        self.assertEqual(outcome, "deny")
+                        for words in ("a row of Agent Memory, a closed base", "stay as they are", "a person does it in Notion", "give them its link, https://app.notion.com/p/" + self.lesson.replace("-", "")):
+                            self.assertIn(words, reason)
+
+    def test_a_row_of_a_base_in_use_still_goes(self):
+        self.fetch(COMPANY, self.page, "Meetings", {"Title": "What to keep of Agent Memory", "Kind": "Internal"})
+        self.fetch(COMPANY, self.lesson, "Tasks", {"Name": "Place the lessons of Agent Memory", "Status": "Ready"})
+        for page in (self.page, self.lesson):
+            for tool, call in self.tools(page)[:3]:
+                with self.subTest(tool, page=page):
+                    self.assertEqual(self.guard(COMPANY, tool, call), ("allow", ""))
+
+
+class TestSomeoneElsesDecision(HookCase):
+    """In a workspace of several people, a session that changes a colleague's decision, or records one in their name, asks the person present,
+    naming that colleague. Someone who works alone and speaks for themselves gets neither a question nor a refusal, whatever their rows lack."""
+
+    fetch_row = TestV3GuardThroughTheHooks.fetch_row
+
+    def setUp(self):
+        super().setUp()
+        self.old, self.new, self.chat = new_id("dec1"), new_id("dec2"), new_id("ee02")
+        self.director, self.me, self.client = new_id("de01"), new_id("de02"), new_id("de03")
+
+    def session_of(self, user, name="Paul Example"):
+        """A new session of that member, which read the conversation's source and the client's page."""
+        self.session_id = "someone-" + new_id("ab")[-6:]
+        self.company.update(bound_user_id=user, bound_user_name=name)
+        self.write_binding(self.company)
+        self.fetch_row(self.chat, "Sources", {"Title": "Claude conversation 24-12-2026", "Channel": "Chat"}, "")
+        self.fetch_row(self.client, "People", {"Name": "Ines Marlow (Marlow Bakery)", "Relationship": "Client contact"}, "")
+
+    def read_people(self, **mine):
+        self.fetch_row(self.director, "People", {"Name": "Nadia Director", "Relationship": "Employee", "Notion user": [OWNER]}, "")
+        self.fetch_row(self.me, "People", dict({"Name": "Paul Example", "Relationship": "Employee"}, **mine), "")
+
+    def row(self, by, status="Accepted", **over):
+        page, user = by
+        row = {"Title": "The shop opens at nine.", "Status": status, "Scope": "This entity", "Why": "« At nine », they said.", "Date": "2026-12-24", "Projects": [PROJECT],
+               "Access": [OWNER, EMPLOYEE], "Sensitive": "None", "Author": [user or EMPLOYEE], "Written by": "Agent", "Evidence sources": [self.chat],
+               "Decided by": [page] if page else None, "Owner": [user] if user else None}
+        return {k: v for k, v in dict(row, **over).items() if v is not None}
+
+    def create(self, row, mode="default"):
+        call = {"parent": {"data_source_id": self.company["databases"]["Decisions"]["data_source_id"]}, "pages": [{"properties": row}]}
+        outcome = self.guard(COMPANY, "notion-create-pages", call, permission_mode=mode)
+        return outcome, lambda ident: self.post(COMPANY, "notion-create-pages", call, as_mcp_content(json.dumps({"pages": [{"id": ident}]})))
+
+    def change(self, mode="default", **write):
+        return self.guard(COMPANY, "notion-update-page", self.update(COMPANY, self.old, write), permission_mode=mode)
+
+    def actions(self, by, own):
+        """Each thing a session may do to that person's decision, or in their name: {what: (outcome, reason)}."""
+        done = {}
+        self.fetch_row(self.old, "Decisions", self.row(by), "")
+        if by[0]:  # an accepted decision names who took it, by another rule
+            done["accepted in their name"], _post = self.create(self.row(by, Title="The shop closes at six."))
+            done["replaced"], _post = self.create(self.row(own, Title="The shop opens at ten.", Supersedes=[self.old]))
+        done["retired"] = self.change(**{"Status": "Superseded", "Superseded by": [self.new]})
+        done["given its last day"] = self.change(**{"date:Valid until:start": "2099-01-31", "Superseded by": [self.new]})
+        self.fetch_row(self.old, "Decisions", self.row(by, "Proposed"), "")
+        done["rejected"] = self.change(Status="Rejected")
+        done["reworded"] = self.change(Title="The shop opens at ten.")
+        done["widened"] = self.change(Scope="This question")
+        done["taken over"] = self.change(**{"Decided by": [own[0]]}) if own[0] else done["reworded"]
+        done["rewritten"] = self.guard(COMPANY, "notion-update-page", {"page_id": self.old, "command": "insert_content", "content": "At ten in winter."})
+        done["trashed"] = self.guard(COMPANY, "notion-delete-pages", {"page_ids": [self.old]})
+        done["put back to an older version"] = self.guard(COMPANY, "notion-restore-version", {"page": self.old, "version": "v"})
+        return done
+
+    def test_a_colleagues_decision_is_put_to_the_person_with_their_name(self):
+        for session_of, by, own in ((EMPLOYEE, (self.director, OWNER), (self.me, EMPLOYEE)), (EMPLOYEE, (self.director, None), (self.me, EMPLOYEE)),
+                                    (OWNER, (self.director, COLLEAGUE), (self.me, OWNER)), (OWNER, (self.director, None), (self.me, OWNER))):
+            self.session_of(session_of)
+            self.read_people()
+            if session_of == OWNER:  # her page names no Notion account, which a person fills by hand: the row's Owner, or her Relationship, gives her away
+                self.fetch_row(self.director, "People", {"Name": "Nadia Director", "Relationship": "Employee"}, "")
+            for what, (outcome, reason) in self.actions(by, own).items():
+                with self.subTest(what, session_of=session_of, owner=by[1]):
+                    self.assertEqual(outcome, "ask", reason)
+                    self.assertIn("Nadia Director", reason.split("Confirm only if")[0])
+
+    def test_who_works_alone_and_speaks_for_themselves_is_never_stopped(self):
+        """One member: their own page unread, or read with no account and another spelling of their name; an Owner left out; a row with neither."""
+        for why, by, page in (("all filled", (self.me, OWNER), {"Name": "Alex Example", "Notion user": [OWNER]}), ("page unread", (self.me, OWNER), None),
+                              ("no Owner, their name", (self.me, None), {"Name": "Example Alexandre", "Relationship": "Employee"}),
+                              ("no Owner, no account", (self.me, None), {"Name": "A. Example", "Relationship": "Other"}),
+                              ("no Owner, no account, another name", (self.me, None), {"Name": "Sacha E.", "Relationship": "Other"}),
+                              ("an Owner, no account", (self.me, OWNER), {"Name": "Sacha E.", "Relationship": "Employee"}), ("neither", (None, OWNER), None)):
+            self.session_of(OWNER, "Alexandre Example")
+            if page:
+                self.fetch_row(self.me, "People", page, "")
+            for what, (outcome, reason) in self.actions(by, by).items():
+                with self.subTest(why, what=what):
+                    self.assertEqual((outcome, reason), ("allow", ""))
+        self.session_of(OWNER, "Alexandre Example")
+        self.fetch_row(self.old, "Decisions", {k: v for k, v in self.row((None, None), "Proposed").items() if k != "Author"}, "")  # an older row names nobody
+        self.assertEqual(self.change(Status="Rejected"), ("allow", ""))
+
+    def test_a_clients_decision_is_reported_with_no_question(self):
+        """Only the person who deals with them can say it: a question at each one would no longer be read."""
+        for user in (OWNER, EMPLOYEE):
+            self.session_of(user)
+            for what, (outcome, reason) in self.actions((self.client, None), (self.me, user)).items():
+                with self.subTest(what, session_of=user):
+                    self.assertEqual((outcome, reason), ("allow", ""))
+
+    def test_a_personal_workspace_has_one_member(self):
+        chat = new_id("ee05")
+        self.post(PERSONAL, "notion-fetch", {"id": chat}, fake_notion_mcp.row_text(chat, {
+            "data_source_id": self.personal["databases"]["Sources"]["data_source_id"], "database": "Sources", "database_id": self.personal["databases"]["Sources"]["database_id"],
+            "title": "", "properties": {"Title": "Claude conversation", "Channel": "Chat"}, "content": ""}))
+        row = {k: v for k, v in self.row((new_id("de09"), None), **{"Evidence sources": [chat], "Dossiers": [PROJECT]}).items() if k not in ("Projects", "Access", "Sensitive")}
+        call = {"parent": {"data_source_id": self.personal["databases"]["Decisions"]["data_source_id"]}, "pages": [{"properties": row}]}
+        self.assertEqual(self.guard(PERSONAL, "notion-create-pages", call), ("allow", ""))
+
+    def test_when_nobody_can_tell_the_page_is_read_first(self):
+        """In a colleague's session, with no Owner and a People page this session did not read: the agent reads it, the person is not asked yet."""
+        self.session_of(EMPLOYEE)
+        outcome, reason = self.create(self.row((self.director, None)))[0]
+        self.assertEqual(outcome, "deny")
+        for words in ("https://app.notion.com/p/" + self.director.replace("-", ""), "Who acts: the agent, now", "its Owner is them (user://%s)" % EMPLOYEE):
+            self.assertIn(words, reason)
+        self.assertEqual(self.create(self.row((self.me, EMPLOYEE)))[0], ("allow", ""))
+        outcome, reason = self.create(self.row((self.me, EMPLOYEE), Supersedes=[new_id("dec9")]))[0]
+        self.assertEqual(outcome, "deny")
+        self.assertIn("The fix: fetch it, as each row a write changes", reason)
+        self.read_people()
+        self.assertEqual(self.create(self.row((self.director, None)))[0][0], "ask")
+
+    def test_the_owners_session_reads_it_too(self):
+        """They may have colleagues: what nobody read is read before anything is written in someone's name, and the person is asked nothing of their own."""
+        self.session_of(OWNER)
+        self.fetch_row(self.old, "Decisions", self.row((self.director, None)), "")
+        for what, (outcome, reason) in {"recorded": self.create(self.row((self.director, None)))[0], "replaced": self.create(self.row((self.me, OWNER), Supersedes=[self.old]))[0],
+                                        "retired": self.change(**{"Status": "Superseded", "Superseded by": [self.new]})}.items():
+            with self.subTest(what):
+                self.assertEqual(outcome, "deny")
+                self.assertIn("else fetch that page", reason)
+        outcome, reason = self.create(self.row((self.me, OWNER), Supersedes=[new_id("dec9")]))[0]
+        self.assertEqual(outcome, "deny")
+        self.assertIn("The fix: fetch it, as each row a write changes", reason)
+        self.read_people()
+        self.fetch_row(self.director, "People", {"Name": "Nadia Director", "Relationship": "Employee"}, "")
+        outcome, reason = self.create(self.row((self.me, OWNER), Supersedes=[self.old]))[0]
+        self.assertEqual(outcome, "ask")
+        self.assertIn("decided by Nadia Director", reason)
+        self.assertEqual(self.create(self.row((self.me, None)))[0], ("allow", ""))
+
+    def test_two_names_of_one_person_and_near_namesakes(self):
+        for one, other, same in (("Ada Example", "ada  EXAMPLE", True), ("Example Ada", "Ada Example", True), ("Léa Roux", "Lea Roux", True), ("A. Example", "Ada Example", True),
+                                 ("Z.-M. Roux", "Zoe-Mae Roux", True), ("Ada Example (accounts)", "Ada Example", True), ("Юлия Пример", "Юлия Пример", True), ("李例", "李例", True),
+                                 ("Marc Example", "Marcel Example", False), ("Paul Roux", "Paula Roux", False), ("Ada", "Ada Example", False), ("Ada E.", "Ada Example", False),
+                                 ("Юлия Пример", "Юлий Пример", False), ("李例", "李理", False), ("", "", False)):
+            with self.subTest(one=one, other=other):
+                self.assertEqual((checks._same_person(one, other), checks._same_person(other, one)), (same, same))
+
+    def test_the_persons_own_page_is_known_from_the_local_list(self):
+        import reflex
+        self.session_of(EMPLOYEE)
+        reflex._write(reflex.table_file(session.state_root(self.env()), COMPANY, "People"), {"connection": COMPANY, "database": "People", "at": "2020-01-01T00:00:00+0000",
+                      "pages": {self.me.replace("-", ""): {"name": "P. Example", "aliases": [], "self": True}, self.director.replace("-", ""): {"name": "Nadia Director", "aliases": []}}})
+        self.assertEqual(self.create(self.row((self.me, None)))[0], ("allow", ""))   # the mark, whatever its age: it holds no name
+        self.assertEqual(self.create(self.row((self.director, None)))[0][0], "deny")
+
+    def test_one_question_for_one_replacement(self):
+        self.session_of(EMPLOYEE)
+        self.read_people()
+        self.fetch_row(self.old, "Decisions", self.row((self.director, OWNER)), "")
+        (outcome, reason), written = self.create(self.row((self.me, EMPLOYEE), Title="The shop opens at ten.", Supersedes=[self.old]))
+        self.assertEqual(outcome, "ask")
+        self.assertIn("replaces « The shop opens at nine. », decided by Nadia Director", reason)
+        written(self.new)                                                            # they said yes
+        self.assertEqual(self.change(Status="Superseded"), ("allow", ""))
+        # In the other order the question comes with the old row: the new one did not name it.
+        self.session_of(EMPLOYEE)
+        self.read_people()
+        self.fetch_row(self.old, "Decisions", self.row((self.director, OWNER)), "")
+        (outcome, reason), written = self.create(self.row((self.me, EMPLOYEE), Title="The shop opens at ten."))
+        self.assertEqual((outcome, reason), ("allow", ""))
+        written(self.new)
+        self.assertEqual(self.change(**{"Status": "Superseded", "Superseded by": [self.new]})[0], "ask")
+
+    def test_what_this_session_wrote_itself_it_may_correct(self):
+        """A waiting decision found in a mail a moment ago: a typo, a double, the person's « no » to it."""
+        self.session_of(EMPLOYEE)
+        self.read_people()
+        (outcome, reason), written = self.create(self.row((self.director, OWNER), "Proposed"))
+        self.assertEqual((outcome, reason), ("allow", ""))
+        written(self.old)
+        for outcome in (self.change(Title="The shop opens at 9."), self.change(Status="Rejected"), self.guard(COMPANY, "notion-delete-pages", {"page_ids": [self.old]})):
+            self.assertEqual(outcome, ("allow", ""))
+
+    def waiting(self, **over):
+        """A decision that waits and names nobody: an assembly took it, or the mail that reports it does not say who did."""
+        why = "Voted by the gardens' assembly, as its newsletter of 3 December says."
+        self.fetch_row(self.old, "Decisions", dict(self.row((None, None), "Proposed", Title="The gates close at dusk.", Why=why), **over), "")
+        return why
+
+    def asked(self, who, answer="Yes, accept them"):
+        question = "Accept it? « The gates close at dusk. », %s, This entity, https://app.notion.com/p/%s" % (who, self.old.replace("-", ""))
+        self.run_hook("observe.py", {"hook_event_name": "PostToolUse", "tool_name": "AskUserQuestion", "tool_input": {"questions": []},
+                                     "tool_response": {"questions": [{"question": question}], "answers": {question: answer}}})
+
+    def test_what_a_body_decided_is_accepted_by_the_person_who_says_yes(self):
+        for user, mine in ((OWNER, {}), (EMPLOYEE, {}), (EMPLOYEE, {"Notion user": [EMPLOYEE]})):
+            with self.subTest(session_of=user, page=mine):
+                self.session_of(user)
+                self.read_people(**mine)
+                why = self.waiting()
+                self.asked("the gardens' assembly")
+                outcome, reason = self.change(Status="Accepted", Why=why + " Accepted by Paul Example on 24-12-2026.")
+                self.assertEqual(outcome, "deny")
+                for words in ("without its Decided by", "When a body took it (a board, a council, a committee), it is the page of the person who stated it here, or said yes to it here",
+                              "Why names that body and where its decision was read", "or leave it so: it waits for the person"):
+                    self.assertIn(words, reason)
+                accept = {"Status": "Accepted", "Why": why + " Accepted by Paul Example on 24-12-2026.", "Decided by": [self.me]}
+                self.assertEqual(self.change(**accept), ("allow", ""))       # the one yes covers it: no second question
+                self.assertEqual(self.change(**accept)[0], "ask")            # and serves once
+
+    def test_a_yes_to_a_waiting_decision_this_session_wrote_counts(self):
+        """Found, asked about and accepted in one turn: the row was never fetched, and what this session sent says that it named nobody."""
+        for connection, held, mode in ((c, b, m) for c, b in ((COMPANY, "company"), (PERSONAL, "personal")) for m in ("default", "bypassPermissions")):
+            with self.subTest(pack=held, mode=mode):
+                self.session_of(OWNER)
+                binding, page, person = getattr(self, held), new_id("dec4"), new_id("de07")
+                base = lambda name: binding["databases"][name]  # noqa: E731
+                self.post(connection, "notion-fetch", {"id": person}, fake_notion_mcp.row_text(person, {
+                    "data_source_id": base("People")["data_source_id"], "database": "People", "database_id": base("People")["database_id"], "title": "", "content": "",
+                    "properties": {"Name": "Paul Example", "Notion user": [OWNER]}}))
+                why = "Voted by the gardens' assembly, as its newsletter of 3 December says."
+                row = self.row((None, None), "Proposed", Title="The gates close at dusk.", Why=why, **{"Evidence sources": None, "Evidence meeting": [new_id("ee07")]})
+                if held == "personal":
+                    row = dict({k: v for k, v in row.items() if k not in ("Projects", "Access", "Sensitive")}, Dossiers=[PROJECT])
+                call = {"parent": {"data_source_id": base("Decisions")["data_source_id"]}, "pages": [{"properties": row}]}
+                self.assertEqual(self.guard(connection, "notion-create-pages", call, permission_mode=mode), ("allow", ""))
+                self.post(connection, "notion-create-pages", call, as_mcp_content(json.dumps({"pages": [{"id": page}]})))
+                accept = self.update(connection, page, {"Status": "Accepted", "Why": why + " Accepted by Paul Example on 24-12-2026.", "Decided by": [person]})
+                self.assertEqual(self.guard(connection, "notion-update-page", accept, permission_mode=mode)[0], "ask" if mode == "default" else "deny")  # nobody said yes yet
+                self.old = page
+                self.asked("the gardens' assembly")
+                self.assertEqual(self.guard(connection, "notion-update-page", accept, permission_mode=mode), ("allow", ""))
+
+    def test_a_yes_fills_who_took_it_and_never_changes_it(self):
+        self.session_of(EMPLOYEE)
+        self.read_people()
+        why = self.waiting()
+        accept = {"Status": "Accepted", "Why": why + " Accepted by Paul Example on 24-12-2026.", "Decided by": [self.director]}
+        self.asked("nobody says who")
+        outcome, reason = self.change(**accept)                              # a colleague the question did not name
+        self.assertEqual(outcome, "ask")
+        self.assertIn("as decided by Nadia Director", reason)
+        self.asked("Nadia Director")
+        self.assertEqual(self.change(**accept), ("allow", ""))
+        self.waiting(**{"Decided by": [self.client]})                        # who took it is named: they keep their place
+        self.asked("Ines Marlow")
+        self.assertEqual(self.change(**dict(accept, **{"Decided by": [self.me]}))[0], "ask")
+        self.assertEqual(self.change(Status="Accepted"), ("allow", ""))
+        self.post(COMPANY, "notion-query-data-sources", {"data": {"mode": "rows", "data_source_url": "collection://" + self.company["databases"]["Decisions"]["data_source_id"]}},
+                  json.dumps({"results": [{"url": "https://app.notion.com/p/" + self.new.replace("-", ""), "Title": "The gates close at dusk.", "Status": "Proposed",
+                                           "Scope": "This entity", "Why": why, "Evidence sources": [self.chat], "Access": [OWNER, EMPLOYEE],
+                                           "Sensitive": "None", "Supersedes": []}], "has_more": False}))
+        self.old = self.new                                                  # a query that does not show it says nothing of it
+        self.asked("the gardens' assembly")
+        outcome, reason = self.change(**dict(accept, **{"Decided by": [self.me]}))
+        self.assertEqual(outcome, "ask", reason)
+
+    def test_one_yes_for_several_names_who_took_each(self):
+        self.session_of(EMPLOYEE)
+        self.read_people()
+        self.fetch_row(self.old, "Decisions", self.row((self.director, OWNER), "Proposed"), "")
+        accept = lambda: self.change(Status="Accepted")  # noqa: E731
+        outcome, reason = accept()
+        self.assertEqual(outcome, "ask")
+        self.assertIn("goes to Accepted (Scope This entity), as decided by Nadia Director", reason)
+        line = "Accept? « The shop opens at nine. »%s This entity https://app.notion.com/p/" + self.old.replace("-", "")
+        for said, wanted in ((line % "", "ask"), (line % " by Nadia Director,", "allow")):
+            self.run_hook("observe.py", {"hook_event_name": "PostToolUse", "tool_name": "AskUserQuestion", "tool_input": {"questions": []},
+                                         "tool_response": {"questions": [{"question": said}], "answers": {said: "Yes, accept them"}}})
+            self.assertEqual(accept()[0], wanted, said)
+
+    def test_where_a_hooks_question_may_not_show_it_is_put_through_the_question_tool(self):
+        self.session_of(EMPLOYEE)
+        self.read_people()
+        self.fetch_row(self.old, "Decisions", self.row((self.director, OWNER), "Proposed"), "")
+        outcome, reason = self.change("bypassPermissions", Status="Rejected")
+        self.assertEqual(outcome, "deny")
+        question = reason.splitlines()[2]
+        self.assertIn("Nadia Director", question)
+        self.assertNotIn("Confirm only if", question)
+        self.run_hook("observe.py", {"hook_event_name": "PostToolUse", "tool_name": "AskUserQuestion", "tool_input": {"questions": []},
+                                     "tool_response": {"questions": [{"question": question}], "answers": {question: "Yes, write it"}}})
+        self.assertEqual(self.change("bypassPermissions", Status="Rejected"), ("allow", ""))
+
+    def seen_in_part(self, connection=COMPANY, ident=None, **row):
+        """What a rows query gives of a decision, the columns it left out unknown, as ``reference/lookup.md``'s does."""
+        ident, binding = ident or self.old, self.company if connection == COMPANY else self.personal
+        held = dict({"url": "https://app.notion.com/p/" + ident.replace("-", ""), "Title": "The shop opens at nine.", "Status": "Accepted", "Scope": "This entity",
+                     "Date": "2026-12-24", "Compiled?": "__YES__", "Written by": "Agent"}, **({"Sensitive": "None"} if connection == COMPANY else {}), **row)
+        self.post(connection, "notion-query-data-sources", {"data": {"mode": "rows", "data_source_url": "collection://" + binding["databases"]["Decisions"]["data_source_id"]}},
+                  json.dumps({"results": [held], "has_more": False}))
+
+    def test_a_decision_seen_in_part_is_read_before_it_is_changed(self):
+        """A query that shows neither Owner nor Decided by says nothing of whose it is: the session reads the decision, then the person is asked, or nobody is."""
+        for user, own in ((EMPLOYEE, (self.me, EMPLOYEE)), (OWNER, (self.me, OWNER))):
+            other = (self.director, OWNER if user == EMPLOYEE else COLLEAGUE)
+            acts = {"replaced": ("Accepted", lambda: self.create(self.row(own, Title="The shop opens at ten.", Supersedes=[self.old]))[0]),  # noqa: B023
+                    "retired": ("Accepted", lambda: self.change(**{"Status": "Superseded", "Superseded by": [self.new]})),
+                    "given its last day": ("Accepted", lambda: self.change(**{"date:Valid until:start": "2099-01-31", "Superseded by": [self.new]})),
+                    "rejected": ("Proposed", lambda: self.change(Status="Rejected")), "reworded": ("Proposed", lambda: self.change(Title="The shop opens at ten.")),
+                    "its Why, not shown": ("Proposed", lambda: self.change(Why="Another reason.")),
+                    "trashed": ("Proposed", lambda: self.guard(COMPANY, "notion-delete-pages", {"page_ids": [self.old]})),
+                    "put back": ("Proposed", lambda: self.guard(COMPANY, "notion-restore-version", {"page": self.old, "version": "v"}))}
+            for what, (status, act) in acts.items():
+                for by, then in ((other, "ask"), (own, "allow"), ((self.client, None), "allow")):
+                    with self.subTest(what, session_of=user, then=then):
+                        self.session_of(user)
+                        self.read_people(**({"Notion user": [user]}))
+                        self.fetch_row(self.director, "People", {"Name": "Nadia Director", "Relationship": "Employee", "Notion user": [other[1]]}, "")
+                        self.seen_in_part(Status=status)
+                        outcome, reason = act()
+                        self.assertEqual(outcome, "deny")
+                        for words in ("in part, without its Owner nor its Decided by", "fetch https://app.notion.com/p/%s" % self.old.replace("-", ""), "then send the same call again"):
+                            self.assertIn(words, reason)
+                        self.fetch_row(self.old, "Decisions", self.row(by, status), "")
+                        self.assertEqual(act()[0], then, reason)
+
+    def test_what_a_part_shows_is_enough_when_it_says_whose_it_is(self):
+        self.session_of(EMPLOYEE)
+        self.read_people(**{"Notion user": [EMPLOYEE]})
+        reject = lambda: self.change(Status="Rejected")  # noqa: E731
+        for shown, then in (({"Owner": [EMPLOYEE]}, "allow"), ({"Decided by": [self.me]}, "allow"), ({"Owner": [OWNER]}, "ask"), ({"Decided by": [self.director]}, "ask"),
+                            ({"Decided by": [self.client]}, "deny"), ({"Owner": [], "Decided by": [self.client]}, "allow"), ({"Owner": [], "Decided by": []}, "allow")):
+            with self.subTest(shown):
+                self.old = new_id("dec5")
+                self.seen_in_part(Status="Proposed", **shown)
+                self.assertEqual(reject()[0], then)
+        self.old = new_id("dec6")
+        self.seen_in_part(Status="Proposed")
+        self.assertEqual(self.change(**{"Compiled?": True}), ("allow", ""))                                       # nothing of what it says
+        self.assertEqual(self.change(**{"Evidence meeting": [new_id("ee08")]}), ("allow", ""))
+
+    def said_yes(self, *lines):
+        question = "Accept them? " + " ".join(lines)
+        self.run_hook("observe.py", {"hook_event_name": "PostToolUse", "tool_name": "AskUserQuestion", "tool_input": {"questions": []},
+                                     "tool_response": {"questions": [{"question": question}], "answers": {question: "Yes, accept them"}}})
+
+    def test_a_yes_that_accepts_a_decision_is_told_what_it_replaces(self):
+        """The decision a waiting one replaces is read before the person is asked: they would agree without knowing that a colleague's goes with it."""
+        waits, line = new_id("dec6"), "« The shop opens at ten. » This entity https://app.notion.com/p/%s"
+        accept = lambda: self.guard(COMPANY, "notion-update-page", self.update(COMPANY, waits, {"Status": "Accepted"}))  # noqa: E731
+        for user, own in ((EMPLOYEE, (self.me, EMPLOYEE)), (OWNER, (self.me, OWNER))):
+            other = (self.director, OWNER if user == EMPLOYEE else COLLEAGUE)
+            for how in ("unread", "in part", "its decider unread"):
+                with self.subTest(how, session_of=user):
+                    self.session_of(user)
+                    self.fetch_row(self.me, "People", {"Name": "Paul Example", "Notion user": [user]}, "")
+                    self.fetch_row(waits, "Decisions", self.row(own, "Proposed", Title="The shop opens at ten.", Supersedes=[self.old]), "")
+                    if how == "in part":
+                        self.seen_in_part()
+                    elif how == "its decider unread":
+                        self.fetch_row(self.old, "Decisions", self.row((self.director, None)), "")
+                    self.said_yes(line % waits.replace("-", ""))                                # a yes given before it was read counts for nothing
+                    outcome, reason = accept()
+                    self.assertEqual(outcome, "deny")
+                    self.assertIn({"unread": "which this session has not read, so it cannot tell whether a colleague took it", "in part": "in part, without its Owner nor its Decided by",
+                                   "its decider unread": "it names https://app.notion.com/p/" + self.director.replace("-", "")}[how], reason)
+                    self.fetch_row(self.director, "People", {"Name": "Nadia Director", "Relationship": "Employee", "Notion user": [other[1]]}, "")
+                    self.fetch_row(self.old, "Decisions", self.row(other), "")
+                    outcome, reason = accept()
+                    self.assertEqual(outcome, "ask")                                            # that yes named nobody
+                    self.assertIn("It replaces « The shop opens at nine. », decided by Nadia Director", reason)
+                    self.said_yes(line % waits.replace("-", ""), "in place of Nadia Director's")
+                    self.assertEqual(accept(), ("allow", ""))
+
+    def test_a_yes_does_not_cover_a_colleague_nobody_can_name(self):
+        """An older decision has its Owner and no Decided by: no question of the session's own can hold a name, so the guard asks, saying whose it is not."""
+        waits = new_id("dec6")
+        self.session_of(EMPLOYEE)
+        self.read_people(**{"Notion user": [EMPLOYEE]})
+        self.fetch_row(self.old, "Decisions", self.row((None, OWNER)), "")
+        self.fetch_row(waits, "Decisions", self.row((self.me, EMPLOYEE), "Proposed", Title="The shop opens at ten.", Supersedes=[self.old]), "")
+        self.said_yes("« The shop opens at ten. » This entity https://app.notion.com/p/%s another member of the workspace" % waits.replace("-", ""))
+        accept = self.update(COMPANY, waits, {"Status": "Accepted"})
+        outcome, reason = self.guard(COMPANY, "notion-update-page", accept)
+        self.assertEqual(outcome, "ask")
+        self.assertIn("It replaces « The shop opens at nine. », decided by another member of the workspace", reason)
+        outcome, reason = self.guard(COMPANY, "notion-update-page", accept, permission_mode="bypassPermissions")
+        self.assertEqual(outcome, "deny")
+        question = reason.splitlines()[2]
+        self.assertIn("decided by another member of the workspace", question)
+        self.run_hook("observe.py", {"hook_event_name": "PostToolUse", "tool_name": "AskUserQuestion", "tool_input": {"questions": []},
+                                     "tool_response": {"questions": [{"question": question}], "answers": {question: "Yes, write it"}}})
+        self.assertEqual(self.guard(COMPANY, "notion-update-page", accept, permission_mode="bypassPermissions"), ("allow", ""))
+
+    def test_a_waiting_one_seen_without_what_it_replaces_is_read(self):
+        waits = new_id("dec6")
+        self.session_of(EMPLOYEE)
+        self.read_people(**{"Notion user": [EMPLOYEE]})
+        self.seen_in_part(ident=waits, Status="Proposed", Why="They said so.", Owner=[EMPLOYEE], **{"Decided by": [self.me], "Evidence sources": [self.chat]})
+        accept = self.update(COMPANY, waits, {"Status": "Accepted"})
+        outcome, reason = self.guard(COMPANY, "notion-update-page", accept)
+        self.assertEqual(outcome, "deny")
+        self.assertIn("without its Supersedes, so it cannot tell whether it replaces a colleague's decision", reason)
+        self.fetch_row(waits, "Decisions", self.row((self.me, EMPLOYEE), "Proposed"), "")
+        self.assertEqual(self.guard(COMPANY, "notion-update-page", accept)[0], "ask")
+
+    def test_one_yes_still_covers_what_replaces_nothing_of_a_colleagues(self):
+        """Its own earlier decision, a client's, or none: nothing more is read nor asked than the yes itself, once the replaced one was read."""
+        waits = new_id("dec6")
+        for replaced in (None, (self.me, EMPLOYEE), (self.client, None)):
+            with self.subTest(replaced):
+                self.session_of(EMPLOYEE)
+                self.read_people(**{"Notion user": [EMPLOYEE]})
+                if replaced:
+                    self.fetch_row(self.old, "Decisions", self.row(replaced), "")
+                self.fetch_row(waits, "Decisions", self.row((self.me, EMPLOYEE), "Proposed", Title="The shop opens at ten.", **({"Supersedes": [self.old]} if replaced else {})), "")
+                self.said_yes("« The shop opens at ten. » This entity https://app.notion.com/p/" + waits.replace("-", ""))
+                self.assertEqual(self.guard(COMPANY, "notion-update-page", self.update(COMPANY, waits, {"Status": "Accepted"})), ("allow", ""))
+
+    def test_a_personal_workspace_has_nobody_else_to_look_for(self):
+        for status, write in (("Proposed", {"Status": "Rejected"}), ("Accepted", {"Status": "Superseded", "Superseded by": [self.new]})):
+            self.seen_in_part(PERSONAL, Status=status)
+            self.assertEqual(self.guard(PERSONAL, "notion-update-page", self.update(PERSONAL, self.old, write)), ("allow", ""))
+
+    def test_what_changes_nothing_of_it_is_not_asked(self):
+        self.session_of(EMPLOYEE)
+        self.read_people()
+        self.fetch_row(self.old, "Decisions", self.row((self.director, OWNER)), "")
+        self.assertEqual(self.change(**{"Compiled?": True}), ("allow", ""))
+        self.fetch_row(self.old, "Decisions", self.row((self.director, OWNER), "Proposed", Why=None), "")
+        self.assertEqual(self.change(Why="« At nine », in the mail of 24-12-2026."), ("allow", ""))   # filled, not reworded
+        suggestion = {"page_id": self.old, "property_name": "Title", "old_text": "nine", "new_text": "ten"}
+        self.assertEqual(self.guard(COMPANY, "notion-create-suggested-edit", suggestion), ("allow", ""))
+
+
 class TestOneTimelineRowThroughTheHooks(HookCase):
     """End to end: the observer marks the timeline rows the session created, the mark outlives the
     Compiled? tick and a later fetch of the row, and the guard refuses a second row citing the same source for the same entity,
@@ -2337,16 +3187,18 @@ class TestOneTimelineRowThroughTheHooks(HookCase):
         self.post(COMPANY, "notion-update-page", tick, as_mcp_content(json.dumps({"page_id": first})))
         self.fetch_row(first, "Memory", self.row("The client wants the app in the second half of 2027"), "The client said so in the meeting.")
         self.assertEqual([r["page_id"] for r in session.created_rows(self.session_id, COMPANY, self.env())], [first.replace("-", "")])
-        outcome, reason = self.guard(COMPANY, "notion-create-pages", self.create(self.row("Nothing starts before the quote is signed", "Decision")))
+        outcome, reason = self.guard(COMPANY, "notion-create-pages", self.create(self.row("The client sent the brief on 10 December")))
         self.assertEqual(outcome, "deny")
         self.assertIn("https://app.notion.com/p/%s" % first.replace("-", ""), reason)
-        self.assertIn("a Decisions row whose Evidence is that row", reason)
+        outcome, reason = self.guard(COMPANY, "notion-create-pages", self.create(self.row("Nothing starts before the quote is signed", "Decision")))
+        self.assertEqual(outcome, "deny")
+        self.assertIn("a decision is written once", reason)
 
     def test_a_row_only_read_stays_citable(self):
         older = new_id("ee13")
         self.fetch_row(older, "Memory", self.row("Kick-off held"), "Held at the client's.")
         self.assertEqual(session.created_rows(self.session_id, COMPANY, self.env()), [])
-        self.assertEqual(self.guard(COMPANY, "notion-create-pages", self.create(self.row("All documents to the client are in French", "Decision"))), ("allow", ""))
+        self.assertEqual(self.guard(COMPANY, "notion-create-pages", self.create(self.row("The client sent the logo files"))), ("allow", ""))
 
     def test_the_conversations_sources_row_stays_citable(self):
         """The conversation's Sources row (Channel Chat) the session wrote is not held by the one-row rule: a second thing the
@@ -2415,30 +3267,50 @@ class TestWritesSentTogether(HookCase):
                                         "pages": [{"properties": dict(common, **r)} for r in rows]}, ids)
 
     def test_the_guard_takes_the_writes_of_an_ingest_in_its_rounds(self):
-        """``ingest-rows.md``, "The six rounds": a decision, two values of which one replaces an earlier, and the compiled truth in three
-        rounds of writes after the source row."""
+        """The ``ingest`` skill, "The six steps": a decision, two values of which one replaces an earlier, an event, a document and the compiled
+        truth, in three messages of writes: the source, the rows, the page."""
         fetch = lambda *args: TestV3GuardThroughTheHooks.fetch_row(self, *args)  # noqa: E731
-        page, old, event, chosen, facts = PROJECT, new_id("fa01"), new_id("ee01"), new_id("dd01"), [new_id("fa02"), new_id("fa03")]
-        said = new_id("50aa")  # the conversation's source row, written in the third round
+        page, old, event, chosen, facts, plan = PROJECT, new_id("fa01"), new_id("ee01"), new_id("dd01"), [new_id("fa02"), new_id("fa03")], new_id("d0c1")
+        said = new_id("50aa")  # the conversation's source row, written in the first round
         fetch(said, "Sources", {"Title": "Claude conversation 10-12-2026 — Example shop", "Channel": "Chat"}, "")
-        value = {"Kind": "Fact", "Status": "Active", "date:Valid from:start": "2026-12-10", "Weight": 1, "Confidence": 1, "Evidence": [event]}
+        value = {"Kind": "Fact", "Status": "Active", "date:Valid from:start": "2026-12-10", "Weight": 1, "Confidence": 1, "Evidence sources": [said]}
         fetch(page, "Projects", {"Name": "Example shop", "Status": "Active"}, "## Compiled truth\nThe price is 4,800 EUR.\n## ③ Related\n")
         fetch(old, "Facts & Beliefs", {"Statement": "The price is 4,800 EUR.", "Status": "Active", "Kind": "Fact"}, "")
-        self.sent(self.rows("Timeline / Evidence", [event], {"Title": "The price and the hosting were settled", "date:Date:start": "2026-12-10",
-                                                             "Action": "Decision", "Evidence sources": [said]}))
         self.sent(
+            self.rows("Timeline / Evidence", [event], {"Title": "The client sent the shop photos", "date:Date:start": "2026-12-10",
+                                                       "Action": "Fact", "Evidence sources": [said]}),
+            self.rows("Documents", [plan], {"Title": "Launch plan, example shop", "Kind": "Plan", "Status": "To validate"}),
             self.rows("Decisions", [chosen], {"Title": "Marlow Bakery hosts the shop.", "Status": "Accepted", "Scope": "This entity",
                                               "Why": "The person said so: « they host it from now on ».", "date:Date:start": "2026-12-10",
-                                              "Decided by": [new_id("de01")], "Evidence": [event]}),
-            self.rows("Facts & Beliefs", facts, dict(value, Statement="The price is 5,400 EUR.", Supersedes=[old]), dict(value, Statement="Hosting costs 60 EUR a month.")),
+                                              "Decided by": [new_id("de01")], "Owner": [OWNER], "Evidence sources": [said]}),
+            self.rows("Facts & Beliefs", facts, dict(value, Statement="The price is 5,400 EUR.", Supersedes=[old]), dict(value, Statement="Hosting costs 60 EUR a month.")))
+        self.sent(
+            ("notion-update-page", self.update(COMPANY, old, {"Status": "Superseded", "date:Valid to:start": "2026-12-10"}), None),
             ("notion-update-page", {"page_id": page, "command": "update_content", "content_updates": [
                 {"old_str": "The price is 4,800 EUR.", "new_str": "The price is 5,400 EUR; Marlow Bakery hosts the shop."}]}, None),
             ("notion-update-page", self.update(COMPANY, page, {"date:Last reviewed:start": "2026-12-10"}), None))
-        self.sent(("notion-update-page", self.update(COMPANY, event, {"Compiled?": True}), None),
-                  ("notion-update-page", self.update(COMPANY, old, {"Status": "Superseded", "date:Valid to:start": "2026-12-10"}), None))
+        self.sent(*[("notion-update-page", self.update(COMPANY, row, {"Compiled?": True}), None) for row in [event, chosen] + facts])
         known = session.known_row(self.session_id, COMPANY, page, self.env())
         self.assertEqual(known["compiled_truth"], "The price is 5,400 EUR; Marlow Bakery hosts the shop.")
         self.assertIn("2026-12-10", json.dumps(known["properties"]))  # neither edit of the page undid the other
+
+    def test_a_decision_just_written_is_not_told_again_as_an_event(self):
+        """Claude Code runs the calls that write one after the other (https://code.claude.com/docs/en/agent-sdk/agent-loop#parallel-tool-execution);
+        seen on 2.1.358, the second call of a message is judged once the first one's result is recorded. So a decision sent first is known when
+        its timeline row is judged; sent after it, or by a host that judges a message whole, it is not, and the row passes."""
+        said, chosen = new_id("50aa"), new_id("dd01")
+        TestV3GuardThroughTheHooks.fetch_row(self, said, "Sources", {"Title": "Claude conversation 10-12-2026 — Example shop", "Channel": "Chat"}, "")
+        told = lambda title: self.rows("Timeline / Evidence", [new_id("ee01")], {"Title": title, "date:Date:start": "2026-12-10", "Action": "Fact",  # noqa: E731
+                                                                                  "Evidence sources": [said]})[1]
+        repeated, else_happened = told("Nadia decided that the day rate is 700 EUR"), told("The client visited the shop")
+        self.assertEqual(self.guard(COMPANY, "notion-create-pages", repeated)[0], "allow")  # judged before the decision is recorded
+        self.sent(self.rows("Decisions", [chosen], {"Title": "The day rate is 700 EUR.", "Status": "Accepted", "Scope": "This entity",
+                                                    "Why": "The person said so: « 700 from now on ».", "date:Date:start": "2026-12-10",
+                                                    "Decided by": [new_id("de01")], "Owner": [OWNER], "Evidence sources": [said]}))
+        outcome, reason = self.guard(COMPANY, "notion-create-pages", repeated)
+        self.assertEqual(outcome, "deny")
+        self.assertIn("repeats the decision « The day rate is 700 EUR. » (https://app.notion.com/p/%s)" % chosen.replace("-", ""), reason)
+        self.assertEqual(self.guard(COMPANY, "notion-create-pages", else_happened), ("allow", ""))
 
     def test_one_wrong_row_refuses_the_call_and_is_named(self):
         create = {"parent": {"data_source_id": self.company["databases"]["Tasks"]["data_source_id"]},
@@ -2463,9 +3335,8 @@ class TestTheReplyHook(HookCase):
         return json.loads(out) if out.strip() else None
 
     def reply(self, stated, rows):
-        lines = ["**Latest decisions** (the register holds %d decisions for the client)" % stated]
+        lines = ["The register holds %d decisions for the client:" % stated]
         lines += ["- A decision ([decision](https://app.notion.com/p/%s))." % r.replace("-", "") for r in rows]
-        lines.append("- Version 1 accepted on 25-05-2026.")
         return "\n".join(lines)
 
     def test_a_count_the_list_does_not_match_blocks_once(self):
@@ -2475,7 +3346,7 @@ class TestTheReplyHook(HookCase):
         out = self.stop(self.reply(4, rows))
         self.assertEqual(out["decision"], "block")
         self.assertIn("« 4 decisions »", out["reason"])
-        self.assertIn("lists 3 rows of Decisions", out["reason"])
+        self.assertIn("a list of 3", out["reason"])
         self.assertIsNone(self.stop(self.reply(4, rows), active=True))  # the continuation it asked for is not blocked again
         self.assertIsNone(self.stop(self.reply(3, rows)))
 

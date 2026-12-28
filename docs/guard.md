@@ -6,11 +6,12 @@ It has three answers: let the call through, ask you, or refuse it with the reaso
 
 Reading and searching are never restricted.
 
-The guard is on unless you [turn it off](troubleshooting.md#switches) with `ABRAIN_GUARD=off`.
+The guard is on unless you [turn it off](troubleshooting.md#switches) with `ABRAIN_GUARD=off`. Every rule of this page is then only an instruction, which Claude can miss.
 
 - [Before any write](#before-any-write)
 - [On an entity page](#on-an-entity-page)
 - [On evidence, decisions and facts](#on-evidence-decisions-and-facts)
+- [On documents](#on-documents)
 - [On the Inbox](#on-the-inbox)
 - [On wiki pages](#on-wiki-pages)
 - [On your own pages](#on-your-own-pages)
@@ -45,32 +46,43 @@ A subagent writes with the skills its parent session loaded.
 | Refused | Why |
 |---|---|
 | Replacing the whole page | Its layout and views would go with it. Only the compiled truth is rewritten |
-| A compiled truth over 2,048 bytes | It has to stay readable at a glance. The refusal says how many bytes to cut, and each read or edit of the section says how much room is left. A rewrite aims at about 1,700 bytes, so that it passes the first time; that is a target, and no exception or condition is cut to reach it |
+| A compiled truth over 2,048 bytes. A link counts for its words, not for its address | It has to stay readable at a glance. The refusal says how many bytes to cut, and each read or edit of the section says how much room is left. A rewrite aims at about 1,700 bytes, so that it passes the first time; that is a target, and no exception or condition is cut to reach it |
 | Moving the page, or sending it to the Trash | Its history would be lost. A page is retired, not deleted |
 | Restoring an old version, turning the page into a Notion skill | These change the text without passing through the guard |
-| On an entity page marked `Written by: Person`, [finishing an earlier session's update](how-it-works.md#an-update-left-unfinished) when this session records nothing new about it | Nobody asked for that change. Claude proposes it with a suggested edit |
+| On an entity page marked `Written by: Person`, [finishing an earlier session's update](how-it-works.md#an-update-left-unfinished) when this session records nothing new about it, whether a decision, a fact or a timeline row was left open | Nobody asked for that change. Claude proposes it with a suggested edit |
 
 ## On evidence, decisions and facts
 
 | Refused | Why |
 |---|---|
 | Editing a timeline row (its `Compiled?` box and its access excepted) | A record that can change proves nothing. A new row corrects it |
-| A timeline row with no source | Nobody could check it |
+| A timeline row, a fact or a belief with no source | Nobody could check it |
 | A Sources row that does not say where its original is: its `Original link`, or a line `Original: ...` with the file's path or the message's id. A conversation with Claude needs none | Someone must be able to go back to it |
-| A timeline row that says "maybe", "probably", "I think", "to verify" | A doubt belongs in Facts & Beliefs, as a hunch. English and French words are known. In the row's text, words between quotes are not checked; the title always is |
-| A second timeline row in one session for the same source and entity | One event, one row |
-| A decision without `Scope` or `Why` | Someone would read it as a rule for every case |
-| An accepted decision without `Decided by` or `Evidence` | Nobody could trace it. It can wait as `Proposed` |
+| A second timeline row in one session for the same source and the same entity, a conversation with Claude excepted | All that one source tells of an entity is one row. What is found later in it is a new row that replaces the first |
+| A timeline row that repeats a decision, in a workspace built with 0.7.0 or later: any row whose `Action` is Decision, or a row whose title is [the sentence of a decision the session knows](#what-it-does-not-cover) about the same entity, alone or with "decided that" | [A decision is written once](workspace.md#one-thing-one-row), in Decisions |
+| A new decision whose `Status` is empty, `Superseded` or `Rejected` | It is in force (`Accepted`) or it waits for someone (`Proposed`). With no `Status`, nobody would be asked to settle it |
+| A decision without `Scope` or `Why`, or accepting one that lacks them | Someone would read it as a rule for every case |
+| An accepted decision without `Decided by`, or without its source (`Evidence sources`, `Evidence meeting` or `Evidence`) | Nobody could trace it. It can wait as `Proposed`. When a board or a council took it, `Decided by` is the person who said yes |
 | Creating as `Accepted` a decision whose evidence is a meeting, a mail, a file or a page | [It waits for your yes](workspace.md#the-rows-that-hold-evidence) |
+| A decision with an end (`Valid until`) that replaces one with no end, or one Claude has not read | It only sets the rule aside: after that day, the rule must be there still. One that has an end too can be replaced, for instance when its day was recorded wrongly |
 | Marking a decision superseded while the one that replaces it is still `Proposed` | The old one stays in force until then |
-| Rewriting an accepted decision. The session that created it may still fill its `Supersedes` or `Evidence`, while empty | A new decision replaces it |
-| Moving or deleting one of these rows, or restoring an old version of it | The record would change without a trace |
-| Marking a decision or a fact superseded before its replacement exists | The current value would be lost |
+| Rewriting an accepted decision. The session that created it may still fill its `Supersedes` or its source, while empty | A new decision replaces it. One that starts later gives it its last day, in `Valid until`, and nothing else |
+| Marking a fact superseded before the value that replaces it starts, or a row that says it still holds | [Both stand until that day](workspace.md#what-deserves-a-decision), each with its dates |
+| Moving or deleting one of these rows, or restoring an old version of it, except a decision that still waits | The record would change without a trace |
+| Marking a decision or a fact superseded before its replacement exists. A fact may be replaced by an accepted decision whose `Why` links it | The current value would be lost |
+| Giving an active fact a last day (`Valid to`), or an earlier one, when nothing read or written in the session replaces it. A fact the session has just made may take the day it left out | Past that day it no longer counts as in force, with nothing in its place |
 | Any other change to an active fact, except retracting it or settling a bet | The old value stays readable |
-| An Agent Memory row with no scope or agent, or that enters `Superseded` | Other agents have to know whom it is for |
-| Several Agent Memory rows created `Active` in one call, or one with a text over 3,000 characters | You say yes to one text, shown whole. See [when it asks you](#when-it-asks-you) |
-| A new Agent Memory row with an empty page, or a title over 80 characters | The page holds the lesson. A whole remark in the title is cut in every list |
-| Moving or deleting an active lesson, or restoring an old version of it | Other agents follow it. It is changed or retired on the row |
+| Any row written in Agent Memory, and one of its rows sent to the Trash, moved or put back to an older version | [That base is closed](workspace.md#one-thing-one-row). Its rows stay readable, and you remove them yourself, in Notion |
+
+## On documents
+
+| Refused | Why |
+|---|---|
+| A new document that is `Validated`, `Sent` or `Archived` | Nobody has agreed to it yet. It enters as `Draft` or `To validate` |
+| Changing the text of a document that is `Validated` or `Sent`, or the file it links to | You agreed to it, or it went out as it stands. Claude sets it back to `To validate` first, then changes it. Adding a line to the table "Versions sent" at the end of the page is not refused |
+| Changing the text or the title of a document marked `Written by: Person` | It is yours. Claude [proposes the change](workspace.md#what-is-yours-what-is-claudes) |
+| Setting to `Sent` a document that is not `Validated` | Nobody has agreed to its text. Claude sets it to `Validated` first, which you are [asked to confirm](#when-it-asks-you), also when you sent it yourself |
+| Restoring an old version of a document that is `Validated` or `Sent`, moving it or sending it to the Trash | What you agreed to, or what went out, would change without a question |
 
 ## On the Inbox
 
@@ -174,14 +186,21 @@ After a change in the registry, `/abrain:connect` brings it to this Mac. When yo
 
 These shapes are refused in the title, the properties and the text of a page or a row that Claude creates or edits, and in a suggested edit. A comment, an attachment and a page copied as it is are not checked. Refused:
 
-- private keys, API tokens, JSON web tokens, and anything written like `api_key: ...` or `password: ...`;
+- private keys, JSON web tokens, and API tokens whose first letters say what they are (`ghp_`, `sk_live_`, `npm_`...);
+- a key or a token after its name: `OPENAI_API_KEY=...`, `Authorization: Bearer ...`, "the API key is ...";
+- a password after its name: `MYSQL_PASSWORD: ...`, "the wifi password is ...", « le mot de passe est … », in the table cell beside "Password", or after a login (`login paul / ...`);
+- a user and a password inside an address: `postgres://user:...@host`;
 - card numbers, IBANs and account numbers;
 - French and US social security numbers, tax reference numbers;
 - door codes, and a number that follows `PIN code`, `code PIN` or `PIN` in capitals.
 
 The refusal names the field and the word beside the match, with the value masked: `text, near « door code •••• »`. It never prints the value.
 
-It recognises shapes, not meaning. A secret written in an unusual way gets through.
+**When it refuses a note that holds no secret, say it in a sentence**, with no `:` nor `=` after the name: "the password is in 1Password". After a sign, begin with a short word: `Password: see 1Password, entry Shop`, `Password: ask it-support@example.com`, `token: see 2026-12-24-release-notes`. A first word of six letters or more with a capital is refused (`Password: Available in 1Password`). Straight after a plain name (`Password:`, `mdp :`, `token=`, `api_key:`), a date, a version, a path or a phrase is refused like the password that could be made of it: `Password: 1Password/Shop`, `Password: 2026-12-24`, `password: config.get('db.password')`. So is the bare name of a vault (`Password: Bitwarden`) or what a form says (`Password: Unchanged`), since the password may come right after it: `Password: see Bitwarden` passes.
+
+Beside any other wording, a value that only says where the secret is, or when it changed, passes: `DB_PASSWORD=${DB_PASSWORD}`, `**Password**: 1Password/Shop`, "the password is in the vault", a date, a length.
+
+It recognises shapes, not meaning, and not every shape: of fifty sentences that held a secret, written by someone who had not seen the code, nine passed. What gets through: a password with no word beside it that says so, one in a table whose column alone is named "Password", one made of words alone, with no digit (after a plain `Password:`, only when its letters are all small or all capitals), an option of a command (`mysql -p...`), the combination of a safe. Claude is told never to write one.
 
 ## On the databases themselves
 
@@ -196,14 +215,14 @@ It recognises shapes, not meaning. A secret written in an unusual way gets throu
 These writes are put to you, with the reason:
 
 - what an agent does [outside what it writes alone](#on-agents), and any change of an agent's rights;
-- accepting a decision that was `Proposed`. When Claude has just asked you about several at once with its question tool, that yes counts for each decision the question held, and you are not asked again;
+- accepting a decision that was `Proposed`. When Claude has just asked you about several at once with its question tool, that yes counts for each decision the question held, and you are not asked again. The question says which colleague's decision it replaces, if any, and Claude reads that one first. When the replaced row shows a colleague but not their name, the guard asks you itself;
 - an accepted decision whose scope is the whole company, or the whole workspace;
+- a colleague's decision, in a workspace of several people: recording one as `Accepted` in their name, or replacing, rejecting, rewording, moving or deleting one of theirs, or giving it a last day. The question names them. Your own decisions are never asked about, nor what a client or a supplier decided and you report. When Claude cannot tell whose it is, it is sent to read what says so, and you are not asked: the page of the person, or the decision itself when a query showed it in part;
 - adding someone to the `Access` of a sensitive row;
 - clearing the `Sensitive` mark of a row, or replacing it by one that more people may see. The row is judged as it was before the write, so clearing the mark and sharing the row in one go is asked too;
 - creating or sharing a row, or linking one to a new source, when a record it cites is marked `Sensitive` and some of the row's readers cannot open that record. The question names both;
-- in a session that digests the Inbox, rejecting or superseding a decision, and superseding or retracting a fact. Accepting one is asked in every session, above;
-- a new lesson of Agent Memory, before it is written: other agents follow it. The question shows its title and its whole text, and it is the only one: on a yes the row is `Active`, on a no there is no row. When nobody can answer, it is written `To validate` instead;
-- setting a waiting lesson to `Active`, or changing one that is active, its page's text included. The question shows the text, or what changes in it. Over 3,000 characters, it shows the start and gives the link. Retiring one is not asked;
+- in a session that digests the Inbox, rejecting or superseding a decision, superseding or retracting a fact, and giving either its last day. Accepting one is asked in every session, above;
+- setting a document to `Validated`: it says that you agreed to its text. When Claude has just asked you about its documents with its question tool, naming each with its link, that yes counts and you are not asked again, unless its text changes in between;
 - setting a wiki page to `Active`: it says that a person agreed. When Claude has just asked you about its pages with its question tool, naming each with its link, that yes counts and you are not asked again. The question does not show the page's text: open the link.
 
 How the question reaches you depends on Claude Code's permission mode:
@@ -212,7 +231,7 @@ How the question reaches you depends on Claude Code's permission mode:
 |---|---|
 | Manual, accept edits, auto | Claude Code [shows you the call and the reason](https://code.claude.com/docs/en/hooks#pretooluse-decision-control), and waits. In auto mode its documentation says "normally" |
 | Bypass permissions, plan | Claude Code's documentation does not say that a hook's question still shows in bypass mode, and [plan mode can run without prompts too](https://code.claude.com/docs/en/permission-modes#actions-no-mode-auto-approves). So the guard refuses the write and gives Claude a question to put to you with its question tool, which does wait for you. If you choose `Yes, write it`, that exact write goes through, once |
-| Don't ask, or a run with nobody there | The write is not made. Claude then writes a new lesson as `To validate`, and gives you its text and link |
+| Don't ask, or a run with nobody there | The write is not made. A decision stays `Proposed`, a document or a page `To validate`, and Claude gives you its link |
 
 This rests on Claude Code's documentation and on tests of the hooks. It has not been tried on every surface where Claude Code runs. It does not hold for a row changed in the Notion app or from a session without the plugin, nor if you installed something that answers Claude Code's questions for you.
 
@@ -220,6 +239,7 @@ This rests on Claude Code's documentation and on tests of the hooks. It has not 
 
 - **Edits made in the Notion app.** The guard is in Claude Code.
 - **Other AI tools**, and Claude Code sessions where the plugin is off.
+- **The same workspace through a second Notion connection** that `/abrain:connect` has not bound: the guard takes it for a workspace that is not abrain's, and lets the write pass.
 - **Notion's Custom Agents.** Claude can start one, and that agent then writes inside Notion with its own rights. The guard does not see it.
 - **Who asked.** When you ask Claude to change your own page, the guard still has it proposed. Claude may reject a suggestion; it is told to reject only its own, or one you say to reject.
 - **An unfinished update it did not see.** It knows the open timeline rows the session has read. A session that rewrites your entity page without reading them is not stopped.
@@ -232,8 +252,15 @@ This rests on Claude Code's documentation and on tests of the hooks. It has not 
 - **Whether a page is really finished.** Claude chooses between `Draft` and `To validate`.
 - **A wiki nobody recorded.** The guard knows a wiki by the binding. In another one, or in a page not turned into a wiki, only the typed line marks a page as yours.
 - **A private source repeated elsewhere, in most cases.** The guard asks only when the row links the source, the source is marked `Sensitive`, and Claude read it in the session. It says nothing of a sentence retyped with no link, of a source Claude did not read, or of one cited by a row that this row cites. A link in a row's text counts when the row is created, not when the text changes or the row is shared later. It also says nothing of a source that only you can open but that is not marked: the row of a conversation is always private to you, so it would ask at almost every write.
+- **A new client, person, deal or concept with no `Access`.** It passes, though Claude is told to fill it. In [a closed database](workspace.md#hide-the-private-rows), only the person who made it and the workspace owner then see it.
+- **A sensitive matter nobody marked.** The guard judges the `Sensitive` mark, not the words. A salary, a sick leave, a client's price or an opinion of a client passes in a row the whole company reads, when its mark says `None`. Claude is told to set the mark.
+- **A doubt written as an event.** Claude is told that a guess goes to Facts & Beliefs, as a hunch. No code checks it: a list of words refused true events ("The Might Agency signed") and missed real doubts ("likely to leave").
+- **A decision told again in other words.** The guard compares the title of a new timeline row with the decisions the session wrote before it, opened, or queried in Decisions alone. It misses a rewording, a decision written after the row, and a repetition in the row's text. It also misses a decision seen only in [the one read of an entity](how-it-works.md#looking-something-up), which is how most earlier decisions are read. A row whose `Action` is Correction may quote a decision.
+- **The day a decision starts.** "From 1 January, 700 EUR" is said in the decision's title, which the guard does not read. Claude is told to leave the present one in force until then; no code stops it from retiring that one at once.
+- **Whose decision it is, when nothing says so.** The guard reads `Owner`, then the People page that `Decided by` names: its `Notion user`, its `Relationship` (an `Employee` is a colleague, with or without a `Notion user`), else its name. In a company, Claude is sent to read that page first when it has not, in the owner's session too. In that session, a decision that shows none of these is taken for theirs.
+- **Whether you may settle it.** The guard asks whoever is present, and knows no list of who decides for the company.
 - **Whether you really said it.** To tell a decision you state from one found elsewhere, the guard looks at what the row cites: this conversation, or a meeting, a mail, a page. It cannot check that Claude cited the right one. When a row names its source in its text alone, the guard cannot tell, and lets it pass.
 - **Whether a sentence is true.** It checks shape, sources and access. The [second look](how-it-works.md#the-second-look), off unless you turn it on, compares the reply with what was read, and can miss things too.
-- **Who can really open a page.** It reads the `Access` property. Notion's sharing settings decide.
+- **Who can really open a page.** It reads the `Access` property. Notion's sharing settings decide: [what hides a row](workspace.md#hide-the-private-rows).
 
 It is a safety net for an assistant that means well. It is not a security boundary against someone who wants to get around it. To report a hole, see [SECURITY.md](../SECURITY.md).

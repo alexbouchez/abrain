@@ -16,12 +16,13 @@ Every member reads the main wiki, and its search shows excerpts of its pages. So
 
 The wiki's home lists its pages under headings, which are its people's own. A new page goes under the heading that fits it; when none fits, at the end of the home, and the reply says so. It is created as `knowledge.md` says (a page of the wiki itself by its data source, then given its title and its properties; a page below another under that page), and its line on the home is one sentence saying what it answers.
 
-A page is written as every wiki page is (`knowledge.md`): certain only, how things are today, the smallest edit, its Status and its Confidence, mentions where names occur, its `Sources` section last, verification left to a person. A page that leaves the wiki is retired as `ingest`'s « Retiring a page » says: its Status goes to Archived, with a Timeline / Evidence row on the entity it documents, or on the catch-all row for a page about the company as a whole.
+A page is written as every wiki page is (`knowledge.md`): certain only, how things are today, the smallest edit, its Status and its Confidence, mentions where names occur, its `Sources` section last, verification left to a person. A page that leaves the wiki is retired as `knowledge.md`, « Retiring a page », says: its Status goes to Archived, with a Timeline / Evidence row on the entity it documents, or on the catch-all row for a page about the company as a whole.
 
 ## The Brain manual
 
 The Brain manual is the wiki of how the brain works; its writing is locked to its admins, so a session reads it and never writes it.
 
 - **The README page** (`pages.readme`), created by the build and kept by the workspace's admin, says how this workspace is used.
-- **The explanatory pages** (« Where to file what », the verification charter, the access rules) are written for people: why the brain is shaped this way, what goes where, with examples. They link to the README page for each rule and restate none.
-- **The bootstrap page** « Bootstrap index and schema » (`pages.bootstrap` in the binding) lists each base, its id and its role, generated from the settings page: the place an agent starts.
+- **« Where to file what »** gives people the six questions of the `ingest` skill (« What it is, and where it goes »), in the same order, with examples: an admin who finds another order there corrects the page.
+- **The other explanatory pages** (the verification charter, the access rules) are written for people: why the brain is shaped this way, what goes where, with examples. They link to the README page for each rule and restate none.
+- **The bootstrap page** « Bootstrap index and schema » (`pages.bootstrap` in the binding) lists each base, its id and its role, written by the workspace's admin: the place an agent starts.

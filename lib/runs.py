@@ -29,9 +29,10 @@ import json
 import os
 import re
 import shlex
+import shutil
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 try:
     from . import checks, confirm, inbox, labels, notionread, pagetemplates, review, rights, session, starttext, viewdsl, workspace  # type: ignore
@@ -50,6 +51,8 @@ except ImportError:  # loaded as a top-level module, lib/ on sys.path
     import workspace  # type: ignore
 
 COMMANDS = ("build-workspace", "connect", "setup", "doctor", "add-entity-type", "module", "open", "digest")
+DOCUMENTS, TIMELINE = "Documents", "Timeline / Evidence"
+DIGEST_ROOM = 9900  # its first note holds no icon, which counts two: it goes nearer to the hook's 10,000 characters than LIMIT
 # A hook's additionalContext above 10,000 characters reaches Claude as a file and a preview
 # (https://code.claude.com/docs/en/hooks, "capped at 10,000 characters"); the notes keep 600 short
 # of it, an emoji counting two there (the company pack's dry run, with its icons).
@@ -62,7 +65,7 @@ USAGE = {
     "build-workspace": "/abrain:build-workspace --pack company|personal --connection <name> [--parent <page URL or id>] "
                        "--perimeter \"<one sentence>\" [--company \"<name>\"] [--modules <a,b>] [--company-group \"<group name>\"] "
                        "[--place \"<database>=<page URL or id>\"]... [--wiki \"<wiki>=<page URL or id>\"]... "
-                       "[--container \"<container>=<page URL or id>\"]... [--dry-run]",
+                       "[--container \"<container>=<page URL or id>\"]... [--finish] [--dry-run]",
     "connect": "/abrain:connect [--connection <name>] [--parent <page URL or id>] [--dry-run]",
     "setup": "/abrain:setup [--connection <name>] [--entity <entity page URL or name>]... [--untie <entity page URL or name>]... "
              "[--writes nothing|projects|keep|<field>] [--highest-level private|shared|internal] [--confirm <code>] [--dry-run]",
@@ -112,6 +115,8 @@ def parse_args(command: str, text: Optional[str]) -> Tuple[dict, List[str]]:
             opts["apply"] = True
         elif word == "--edits" and command == "digest":
             opts["edits"] = True
+        elif word == "--finish" and command == "build-workspace":
+            opts["finish"] = True
         elif word.startswith("--"):
             key, _, value = word[2:].partition("=")
             if key not in valued:
@@ -198,8 +203,32 @@ def journal(connection: str, env: Optional[dict] = None) -> Store:
     """What a build, module or add-entity-type run created in a workspace and has not yet written
     to its settings page, kept per connection beyond the session: a run stopped midway and
     typed again continues from what exists instead of making it twice. Emptied once the
-    settings page is written, which then holds every id."""
-    return Store(session.state_root(env) / "builds" / session._SAFE.sub("_", connection or "none"))
+    settings page is written, which then holds every id. One an earlier version left in the temporary folder is brought along."""
+    name = session._SAFE.sub("_", connection or "none")
+    folder, before = session.journal_root(env) / "builds" / name, session.state_root(env) / "builds" / name
+    if before != folder and before.is_dir() and not folder.exists():
+        try:
+            folder.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            shutil.move(str(before), str(folder))
+        except OSError:
+            return Store(before)
+    return Store(folder)
+
+
+def _journal_follows(book: Store, plan: dict, settings: dict) -> None:
+    """Keep a journal only while the settings page is the one it was begun on. Kept for as long as it takes, it may be found again after
+    another machine finished the build, or built anew: what it says then is old, and the parent page is read instead."""
+    said = {n: checks.normalize_id(str((e or {}).get("data_source_id") or "")) for n, e in (settings.get("databases") or {}).items()}
+    base = hashlib.sha256(json.dumps([settings.get("pack_version"), sorted(settings.get("modules") or []), said], sort_keys=True).encode("utf-8")).hexdigest()[:24]
+    if book.get("base") not in (None, base) or (book.get("base") is None and (book.keys("created-") or book.keys("page-"))):
+        book.clear()
+        book.put("plan", _journal_head(plan))
+    book.put("base", base)
+
+
+def _journal_head(plan: dict) -> dict:
+    """What a journal opens with, whose version is the one that made the databases it names: the present one's while it names none."""
+    return {"pack": plan["pack"], "parent": plan.get("parent"), "version": (_packs().get(plan["pack"]) or {}).get("version")}
 
 
 def _packs() -> Dict[str, dict]:
@@ -250,7 +279,10 @@ def on_expand(command: str, args_text: Optional[str], session_id: str, project_d
         text = handler(run, store, env)
     except checks.PackError as error:
         run["errors"] = [str(error)]
-        text = "abrain %s: %s. Nothing was written." % (command, error)
+        held = session.load_bindings(session.binding_folder(env))[0]
+        named = [opts["connection"]] if opts.get("connection") else sorted(held)
+        newer = next((n for n in (checks.newer_note(c, held.get(c), _packs()) for c in named) if n), "")
+        text = "abrain %s: %s. Nothing was written." % (command, newer or error)
     store.put("run", run)
     return text
 
@@ -279,6 +311,11 @@ def _compared(run: dict, what: str, left: str) -> None:
     run["compared"] = (what, left)
 
 
+def _call_code(hook_input: dict) -> str:
+    """One call: its tool and its arguments."""
+    return hashlib.sha256(json.dumps([hook_input.get("tool_name"), hook_input.get("tool_input")], sort_keys=True).encode("utf-8")).hexdigest()[:24]
+
+
 def shortened(run: dict, store: Store, hook_input: dict, note: str, response: Any, connection: str, env: Optional[dict]) -> Optional[str]:
     """The short text that takes a compared result's place, or None when it stays: nothing said it was compared whole, its note was cut,
     the model was given a file for it, the saving is small, or the same call was already answered short."""
@@ -287,7 +324,7 @@ def shortened(run: dict, store: Store, hook_input: dict, note: str, response: An
     if (not compared or not note or not ident or "not shown." in note or size < SHORT_FROM or notionread.stubbed(response)
             or str((env if env is not None else os.environ).get(WHOLE_SWITCH) or "").strip().lower() in ("on", "1", "true", "yes")):
         return None
-    call = "short-" + hashlib.sha256(json.dumps([hook_input.get("tool_name"), hook_input.get("tool_input")], sort_keys=True).encode("utf-8")).hexdigest()[:24]
+    call = "short-" + _call_code(hook_input)
     if store.get(call):
         return None
     text = SHORT % ("{:,}".format(size), compared[0], compared[1])
@@ -327,10 +364,14 @@ def on_tool(hook_input: dict, env: Optional[dict] = None, short: Optional[list] 
     response, problem = notionread.full_result(response, hook_input.get("transcript_path"))
     if problem:
         # Never read as an empty result: the call is made again smaller.
+        call = "over-" + _call_code(hook_input)
+        again = store.get(call) or (tool == "notion-fetch" and "a fetch gives one page whole")
+        store.put(call, "it came back so already")
         return ("abrain %s, %s: this %s result was over Claude Code's output limit (%s) and was saved to a file the hook "
-                "cannot read (%s). Nothing of it is taken as read, and it is not an empty result: make the call again smaller "
-                "(a query with data.limit 25 in rows mode or page_size 25 in view mode, or a narrower filter; a fetch of one "
-                "database or page at a time)." % (run["command"], connection, tool, big["size"], problem))
+                "cannot read (%s). Nothing of it is taken as read, and it is not an empty result: %s." % (
+                    run["command"], connection, tool, big["size"], problem,
+                    "%s, so the same call would say the same: do not make it again, and report this step as unread" % again if again else
+                    "make the call again smaller (a query with data.limit 25 in rows mode or page_size 25 in view mode, or a narrower filter)"))
     note = handler(run, store, env, connection, tool, tool_input, response, bindings) or ""
     text = shortened(run, store, hook_input, note, response, connection, env) if short is not None and not big else None
     if text:
@@ -376,13 +417,23 @@ def _expand_connect(run: dict, store: Store, env: Optional[dict]) -> str:
         # Since packs 3.0.5 the settings page sits in « Agents », beside the parent page, where a search narrowed to the parent
         # page does not reach: the search runs on the whole workspace.
         lines.append("With --parent, the \"abrain settings\" page bound is the one whose settings name %s as their parent page: notion-search "
-                     "for \"abrain settings\" with no page_url (the settings page may sit beside that page, in « Agents »), then notion-fetch "
+                     "for \"abrain settings\" with no page_url and page_size 50 (the settings page may sit beside that page, in « Agents »), then notion-fetch "
                      "of each page found until one names it. A settings page of a structure built under another page, or naming no parent "
                      "page, is not bound." % workspace.dashed(checks.normalize_id(str(run["opts"]["parent"])) or str(run["opts"]["parent"])))
+    for name in targets:
+        known = _structure(bindings.get(name), _parent_meant(run, bindings.get(name))).get("settings")
+        if known:
+            lines.append("- %s: its present binding names the settings page, %s: notion-fetch it first, and search only when Notion refuses it or a note says it is not bound." % (
+                name, workspace.dashed(known)))
     lines.append("A connection's binding is written once its notion-get-self, the fetch of its \"abrain settings\" page "
                  "and the query of its Agents registry have been read. A connection whose tools are absent from this "
                  "session is not connected here and stays unbound.")
     return "\n".join(lines)
+
+
+def _parent_meant(run: dict, binding: Optional[dict]) -> Optional[str]:
+    """The parent page of the workspace to bind: --parent, else the one this machine is bound to, never swapped for another the search happens to list."""
+    return checks.normalize_id(str(run["opts"].get("parent") or (binding or {}).get("parent_page_id") or ""))
 
 
 def _tool_connect(run, store, env, connection, tool, tool_input, response, bindings) -> str:
@@ -401,20 +452,29 @@ def _tool_connect(run, store, env, connection, tool, tool_input, response, bindi
         if me.get("user_type") == "bot":
             text += " This connection acts as a bot, not a person: page-level rules on Access never grant it rows."
         return text + _connect_finish(run, store, env, connection, bindings)
-    wanted = checks.normalize_id(str(run["opts"].get("parent") or ""))
+    wanted = _parent_meant(run, bindings.get(connection))
+    bound = _structure(bindings.get(connection))
+    known = bound if bound.get("parent") == wanted else {}
     if tool == "notion-search":
         if wanted:
             hits, _found = _settings_hits(response)
             if checks.normalize_id(str(tool_input.get("page_url") or "")):
                 return ("abrain connect, %s: this search was narrowed to a page, and the settings page may sit beside it (in « Agents »), so "
                         "its results are not used. Next: notion-search for \"%s\" with no page_url." % (connection, workspace.SETTINGS_TITLE))
-            store.put("candidates-" + connection, {"hits": hits, "tried": []})
+            tried = (store.get("candidates-" + connection) or {}).get("tried") or []
+            hits = sorted((h for h in hits if h not in tried), key=lambda h: h != known.get("settings"))
+            store.put("searched-" + connection, True)
+            store.put("candidates-" + connection, {"hits": hits, "tried": tried})
             if not hits:
-                return ("abrain connect, %s: no page titled \"%s\" was found, so no structure is bound. A search ranks its results and "
-                        "may miss a page: search again once, or the admin runs /abrain:build-workspace." % (connection, workspace.SETTINGS_TITLE))
+                return "abrain connect, %s: the search found no page titled \"%s\", and may miss one. %s" % (
+                    connection, workspace.SETTINGS_TITLE, _connect_beside(run, store, connection, wanted, known))
             return "abrain connect, %s: %d page(s) titled \"%s\". Next: notion-fetch %s; the one whose settings name %s as their parent page is bound." % (
                 connection, len(hits), workspace.SETTINGS_TITLE, ", then ".join(hits), workspace.dashed(wanted))
         hits, _found = _settings_hits(response)
+        if not hits:
+            return ("abrain connect, %s: the search found no page titled \"%s\", and may miss one. Nothing is bound. When this workspace carries abrain, the person types "
+                    "/abrain:connect --connection %s --parent <its page « Data foundation »>, which reads the page itself; when it does not, its admin builds it with "
+                    "/abrain:build-workspace." % (connection, workspace.SETTINGS_TITLE, connection))
         if len(hits) > 1:
             store.put("several-" + connection, hits)
             return ("abrain connect, %s: this workspace holds %d pages titled \"%s\", so %d structures. Without --parent the command cannot tell "
@@ -424,20 +484,33 @@ def _tool_connect(run, store, env, connection, tool, tool_input, response, bindi
         return ""
     if tool == "notion-fetch":
         settings = notionread.parse_settings(response)
-        if not settings:
-            return _connect_trashed(run, store, env, connection, notionread.parse_database(response))
         page_id = notionread.fetched_page_id(response)
+        if not settings and (_titled_settings(response) or (page_id and page_id == known.get("settings"))) and not store.get("settings-" + connection):
+            held = store.get("candidates-" + connection) or {"hits": [], "tried": []}
+            store.put("candidates-" + connection, dict(held, tried=list(held.get("tried") or []) + [page_id]))
+            left = [h for h in held.get("hits") or [] if h not in store.get("candidates-" + connection)["tried"]]
+            return "abrain connect, %s: %s. %s" % (connection, SETTINGS_UNREAD % (workspace.SETTINGS_TITLE, workspace.dashed(page_id) or page_id), (
+                "Next: notion-fetch %s." % left[0]) if left else _connect_beside(run, store, connection, wanted, known) if page_id and page_id == known.get("settings") else
+                "Its binding is not written, and fetching that page again would say the same: the command is typed again after that.")
+        if not settings:
+            return (_connect_listed(run, store, connection, wanted, known, page_id, response)
+                    or _connect_trashed(run, store, env, connection, notionread.parse_database(response)))
         theirs = checks.normalize_id(str(settings.get("parent_page_id") or ""))
-        if wanted and theirs != wanted:
+        gone = _in_the_trash(response)
+        if wanted and (theirs != wanted or gone):
             # A positive match only: a settings page naming no parent page is not bound under --parent either.
             held = store.get("candidates-" + connection) or {"hits": [], "tried": []}
             tried = list(dict.fromkeys(list(held.get("tried") or []) + [checks.normalize_id(str(page_id or ""))]))
             store.put("candidates-" + connection, dict(held, tried=tried))
             left = [h for h in held.get("hits") or [] if h not in tried]
-            why = ("belongs to a structure built under another page (%s)" % workspace.dashed(theirs) if theirs else "names no parent page")
-            return ("abrain connect, %s: the settings page %s %s, not the page --parent names: it is not bound. %s" % (
-                connection, page_id, why, ("Next: notion-fetch %s." % left[0]) if left else
-                "No other page titled \"%s\" was found: no structure built under %s is bound." % (workspace.SETTINGS_TITLE, workspace.dashed(wanted))))
+            why = ("is this workspace's and is in Notion's trash" if theirs == wanted else
+                   "belongs to a structure built under another page (%s), not %s" % (workspace.dashed(theirs), workspace.dashed(wanted)) if theirs else "names no parent page")
+            if theirs == wanted:
+                store.put("in-trash-" + connection, page_id)
+            elif theirs:
+                store.put("seen-" + connection, (store.get("seen-" + connection) or [bound]) + [_structure(settings)])
+            return "abrain connect, %s: the settings page %s %s: it is not bound. %s" % (
+                connection, page_id, why, ("Next: notion-fetch %s." % left[0]) if left else _connect_beside(run, store, connection, wanted, known))
         several = store.get("several-" + connection)
         if several and not wanted:
             bound = checks.normalize_id(str((((bindings.get(connection) or {}).get("pages") or {}).get("settings") or {}).get("page_id") or ""))
@@ -453,7 +526,8 @@ def _tool_connect(run, store, env, connection, tool, tool_input, response, bindi
             len(settings.get("databases") or {}), registry or "not named")
         if problems:
             text += " The settings page is incomplete: %s." % "; ".join(problems)
-        return text + _connect_finish(run, store, env, connection, bindings)
+        end, newer = _connect_finish(run, store, env, connection, bindings), checks.newer_note(connection, settings, _packs())
+        return text + (" %s." % checks._sentence(newer) if newer and newer not in end else "") + end
     if tool == "notion-query-data-sources":
         held = store.get("settings-" + connection)
         if not held:
@@ -470,12 +544,68 @@ def _tool_connect(run, store, env, connection, tool, tool_input, response, bindi
         except checks.PackError:  # named by the settings page's own problems
             relations = []
         agents = workspace.agents_from_rows(rows, relations)
+        offset, limit, mode = _reflex().query_window(tool_input)
+        if mode == "sql":  # the pages of a registry over 100 rows, each added to the ones before
+            agents = dict((store.get("registry-" + connection) or {}).get("agents") or {}, **agents)
+            has_more = len(rows) >= limit > 0 or has_more
         store.put("registry-" + connection, {"agents": agents, "has_more": bool(has_more)})
         text = "abrain connect, %s: %d agent row(s) read from the Agents registry." % (connection, len(agents))
-        if has_more:
-            text += " The query had more rows than it returned: the agents left out are unregistered on this machine until a query returns them."
+        if has_more:  # rows mode gives no cursor (28-12-2026): the whole registry is read again in SQL, in a fixed order
+            url = "collection://%s" % workspace.dashed(registry)
+            text += " More rows are left, and their agents are unregistered on this machine until they are read. Next: notion-query-data-sources with data %s." % json.dumps(
+                {"mode": "sql", "data_source_urls": [url], "query": 'SELECT * FROM "%s" ORDER BY createdTime, url LIMIT 100 OFFSET %d' % (url, offset + limit if mode == "sql" else 0)})
         return text + _connect_finish(run, store, env, connection, bindings)
     return ""
+
+
+def _connect_beside(run: dict, store: Store, connection: str, wanted: str, known: dict) -> str:
+    """What follows a page that is not the settings page of the workspace to bind, when none is left to read: the search, then the pages that
+    would list it, « Agents » as the present binding names it and the parent page; then the stop, with what the person does."""
+    if not store.get("searched-" + connection):
+        return "Next: notion-search through %s for \"%s\" with no page_url and page_size 50." % (connection, workspace.SETTINGS_TITLE)
+    looked, dash = store.get("looked-" + connection) or {}, workspace.dashed
+    seen = store.get("seen-" + connection) or [known]
+    another = "" if run["opts"].get("parent") else " To bind this machine to another workspace: --parent %s." % (
+        " or ".join(dict.fromkeys(dash(o["parent"]) for o in seen if o and o["parent"] != wanted)) or "<its page « %s »>" % HOME)
+    if wanted not in looked:
+        tried = (store.get("candidates-" + connection) or {}).get("tried") or []
+        left = [(known.get("settings") if not looked and known.get("settings") not in tried else None, "the settings page of the present binding"),
+                (known.get(AGENTS), "its page « %s »" % AGENTS), (wanted, "the parent page")]
+        return ("Next: notion-fetch %s: the page a settings page sits on lists it, where a search may miss it. Should Notion refuse the last one, that page is gone or closed to "
+                "this person: nothing is bound, and a binding this machine already has stays as it is.%s" % (", then ".join(
+                    "%s (%s)" % (dash(p), w) for p, w in left if p and p not in looked), another))
+    page, gone = looked[wanted], store.get("in-trash-" + connection)
+    meant = _meant(wanted, page["listed"], bool(page["held"]), seen)
+    if meant:
+        what = "The page --parent names is not the parent page of the workspace it is part of: that one is %s. The same command is typed again with --parent %s." % (dash(meant), dash(meant))
+    elif gone:
+        what = "It is in Notion's trash (%s): a person restores it there, then the same command is typed again." % dash(gone)
+    elif page["held"]:
+        what = ("That page holds databases of the pack (%s). In use, the workspace has its settings page somewhere: a person looks for it in the app, in « %s », under that page and in "
+                "Notion's trash, and gives its address: a notion-fetch of it goes on from here. One closed to this person is shared with them by the admin. A first build "
+                "that stopped before it wrote that page is finished first: its admin types the /abrain:build-workspace line again, with --finish on another machine "
+                "than the one that began it." % (", ".join(page["held"]), AGENTS))
+    else:
+        what = ("That page holds no database of the pack: it is another page than the one the workspace was built under, or the workspace is not set up yet, which its "
+                "admin does with /abrain:build-workspace.")
+    return ("The \"%s\" page of the workspace under %s was not found, by the search or on the pages read: no structure is bound, and a binding this machine already has "
+            "stays as it is. %s%s" % (workspace.SETTINGS_TITLE, dash(wanted), what, another))
+
+
+def _connect_listed(run: dict, store: Store, connection: str, wanted: Optional[str], known: dict, page: Optional[str], response: Any) -> str:
+    """A page ``_connect_beside`` asked for: the settings page it lists, or the next page to read, or the stop. "" for any other page."""
+    if not wanted or not page or page not in (wanted, known.get(AGENTS)) or not store.get("searched-" + connection) or store.get("settings-" + connection):
+        return ""
+    held, looked, children = store.get("candidates-" + connection), dict(store.get("looked-" + connection) or {}), notionread.parse_child_databases(response)
+    names = {n for pack in _packs() for n in _pack_names(workspace.resolved_pack(pack, None, _packs()))}
+    looked[page] = {"held": [c["name"] for c in children if c["name"] in names],
+                    "listed": [c["database_id"] for c in children] + [i for _t, i in notionread.parse_child_pages(response)]}
+    store.put("looked-" + connection, looked)
+    found = [i for i in _settings_listed(response) if i not in (held.get("tried") or [])]
+    if found:
+        store.put("candidates-" + connection, dict(held, hits=list(held.get("hits") or []) + found))
+        return "abrain connect, %s: this page lists an \"%s\" page the search missed. Next: notion-fetch %s." % (connection, workspace.SETTINGS_TITLE, ", then ".join(found))
+    return "abrain connect, %s: this page lists no \"%s\" page to read. %s" % (connection, workspace.SETTINGS_TITLE, _connect_beside(run, store, connection, wanted, known))
 
 
 def _connect_finish(run, store, env, connection, bindings) -> str:
@@ -501,13 +631,19 @@ def _connect_finish(run, store, env, connection, bindings) -> str:
     room = _perimeter_note(connection, binding, old_bindings, run) + _wiki_note(binding)
     if not run["apply"]:
         return " Dry run: the binding of %s is not written. It would hold %s; changes from the present file: %s.%s%s%s" % (
-            connection, summary, "; ".join(changes) or "none", (" Problems: %s." % "; ".join(problems)) if problems else "", role_note, room)
+            connection, summary, "; ".join(changes) or "none", _problems_said(problems, checks.newer_note(connection, binding, _packs())), role_note, room)
     path = workspace.write_binding(folder, binding)
     store.put("done-" + connection, {"path": str(path)})
     return " The binding of %s is written to %s: %s; changes: %s.%s%s%s%s%s" % (
         connection, path, summary, "; ".join(changes) or "none",
-        (" Problems the guard will act on: %s." % "; ".join(problems)) if problems else "", role_note, room,
+        _problems_said(problems, checks.newer_note(connection, binding, _packs())), role_note, room,
         _beyond_note(binding), _reflex_calls(env, connection, binding, " Next, "))
+
+
+def _problems_said(problems: List[str], newer: str) -> str:
+    """The binding's problems for connect's note; that the workspace is newer than the plugin is a sentence of its own, no fault of the binding."""
+    left = [p for p in problems if p != newer]
+    return (" %s." % checks._sentence(newer) if newer else "") + (" Problems the guard will act on: %s." % "; ".join(left) if left else "")
 
 
 def _beyond_note(binding: dict) -> str:
@@ -646,12 +782,16 @@ def _perimeter_note(connection: str, binding: dict, old_bindings: Dict[str, dict
 # ---------------------------------------------------------------------------------------------
 # /abrain:digest (lib/inbox.py): typed, or loaded by the Skill tool when a scheduled task asks for it (hooks/observe.py)
 
+DIGEST_LEFT = "Not in this note, for its length: %s. Once these are digested, load abrain:digest again with --connection and one of these names."
+
+
 def _expand_digest(run: dict, store: Store, env: Optional[dict]) -> str:
     bindings, errors = session.load_bindings(session.binding_folder(env))
     targets = _check_targets(run, bindings, errors)
     run["targets"] = targets
     count = inbox.days(run["opts"].get("since")) or inbox.SINCE
     agent = session.agent_of(run.get("project_dir"), bindings)
+    edits, waiting = bool(run["opts"].get("edits")), []  # waiting: the workspaces to digest, with their pack
     lines = ["abrain digest: what waits to be ingested.%s Each read below is answered by the hook." % (
         " Dry run: list what waits, write nothing." if run["opts"].get("dry_run") else "")]
     if not targets:
@@ -661,15 +801,32 @@ def _expand_digest(run: dict, store: Store, env: Optional[dict]) -> str:
         if name in errors:
             lines.append("%s: its binding file cannot be read (%s): /abrain:connect rewrites it. Leave this workspace." % (name, errors[name]))
             continue
-        resolved = workspace.resolved_pack(str(bindings[name].get("pack")), bindings[name].get("modules"), _packs())
+        try:
+            resolved = workspace.resolved_pack(str(bindings[name].get("pack")), bindings[name].get("modules"), _packs())
+        except checks.PackError as error:  # the others are digested all the same
+            lines.append("%s: left out: %s." % (name, checks.newer_note(name, bindings[name], _packs()) or error))
+            continue
         rights = (bindings[name].get("agents") or {}).get(agent.get("agent_id"))
         if rights is not None and not (rights.get("enabled") and inbox.INBOX in (rights.get("may_write") or [])):
             # Said before the first write: the guard would refuse the drop after its evidence row was made, and the next digest make a second one.
             lines.append("%s: this repository's agent may not write the Inbox, so it could not close a drop: digest nothing here, and write no row "
                          "from a drop. A person ticks Enabled and adds Inbox to May write on its Agents registry row, then /abrain:connect reads it." % name)
             continue
-        lines += inbox.reads(name, _present(bindings[name], resolved), resolved, count, bool(run["opts"].get("edits")))
-    return _cap(lines)
+        waiting.append((name, _present(bindings[name], resolved), resolved))
+    whole = [line for at, (name, binding, resolved) in enumerate(waiting) for line in inbox.reads(name, binding, resolved, count, edits, again=bool(at))]
+    if len("\n".join(lines + whole)) < DIGEST_ROOM:
+        return "\n".join(lines + whole)
+    # Too long with each query whole (three workspaces): one that an earlier workspace gave is given by its address alone, and a
+    # workspace that still does not fit is left out whole and named, never cut among its queries.
+    given: Set[str] = set()
+    for at, (name, binding, resolved) in enumerate(waiting):
+        own = inbox.reads(name, binding, resolved, count, edits, again=bool(at), given=given)
+        rest = DIGEST_LEFT % ", ".join(n for n, _b, _r in waiting[at + 1:]) if waiting[at + 1:] else ""
+        if at and len("\n".join(lines + own + [rest])) >= DIGEST_ROOM:
+            lines.append(DIGEST_LEFT % ", ".join(n for n, _b, _r in waiting[at:]))
+            break
+        lines += own
+    return _cap(lines, DIGEST_ROOM)
 
 
 def _tool_digest(run, store, env, connection, tool, tool_input, response, bindings) -> str:
@@ -711,6 +868,7 @@ def _expand_doctor(run: dict, store: Store, env: Optional[dict]) -> str:
     lines = ["abrain doctor: compares each binding of %s with its pack and, through the reads below, with the live workspace. Doctor writes nothing in Notion; on this machine it refreshes only the alias table, and nothing in a dry run." % folder]
     if not targets:
         lines.append("No binding to compare: /abrain:connect binds this machine.")
+    lines += _stopped_here(run["opts"].get("connection"), env)
     for name in targets:
         if name in errors:
             lines.append("- %s: its binding file cannot be read (%s): the guard refuses every write through it." % (name, errors[name]))
@@ -738,23 +896,98 @@ def _expand_doctor(run: dict, store: Store, env: Optional[dict]) -> str:
             ds, db_id = entry.get("data_source_id"), entry.get("database_id")
             if db_id:
                 # A database's fetch holds its data source's schema and its views.
-                reads.append("notion-fetch %s (%s: its schema and its views)" % (db_id, db_name))
+                reads.append("notion-fetch %s (%s: schema, views)" % (db_id, db_name))
             elif ds:
                 reads.append("notion-fetch collection://%s (%s: its schema; no database id in the binding, so its views are not compared)" % (ds, db_name))
             else:
                 reads.append("%s: no id in the binding" % db_name)
         for db_name, db_id in workspace.beyond_pack(binding.get("databases"), resolved).items():
             reads.append("notion-fetch %s (%s, beyond the pack: whether it is in the trash)" % (workspace.dashed(db_id), db_name))
+        wikis = {n: e for n, e in workspace.wiki_report(binding, resolved)[0] if e.get("page_id") and e.get("data_source_id")}
+        reads += ["notion-fetch %s (the wiki %s: its properties)" % (workspace.dashed(e["page_id"]), n) for n, e in wikis.items()]
         for target in _check_icon_pages(binding, resolved):
-            reads.append("notion-fetch %s (%s: its icon)" % (target["id"], target["label"]))
+            if checks.normalize_id(target["id"]) not in {checks.normalize_id(e["page_id"]) for e in wikis.values()}:  # read above
+                reads.append("notion-fetch %s (%s: its icon)" % (target["id"], target["label"]))
         records = [n for n in workspace.build_order(resolved) if resolved["databases"][n]["kind"] == "record"]
-        rows = ["%s (collection://%s%s)" % (n, ((binding.get("databases") or {}).get(n) or {}).get("data_source_id"),
-                                            ", sorted by Date, newest first" if n == review.TIMELINE else "") for n in records]
+        # One with no address in the binding (a pack later than the workspace adds it) is in the list above, « no id in the binding »: no read of it.
+        rows = ["%s (collection://%s%s)" % (n, ds, ", sorted by Date, newest first" if n == review.TIMELINE else "")
+                for n, ds in ((n, ((binding.get("databases") or {}).get(n) or {}).get("data_source_id")) for n in records) if ds]
+        # One row of each other: a database whose rows answer is there, whatever its fetch said (skills/doctor, step 3). In few words: this note is near its limit.
+        rows += ["%s (collection://%s, limit 1)" % (n, binding["databases"][n]["data_source_id"]) for n in workspace.build_order(resolved)
+                 if resolved["databases"][n]["kind"] in ("registry", "catalogue") and ((binding.get("databases") or {}).get(n) or {}).get("data_source_id")]
         lines.append("Reads through %s, each answered by the hook: %s. Then the rows of each record database, with notion-query-data-sources "
                      "and data {mode rows, data_source_url, limit 100}: %s." % (name, "; ".join(reads), "; ".join(rows)))
         if not run["opts"].get("dry_run"):
             lines.append(_reflex_calls(env, name, bindings[name], "Then, for %s, " % name))
     return _cap([line for line in lines if line])
+
+
+def _stopped_here(connection: Optional[str], env: Optional[dict]) -> List[str]:
+    """A line for each build this machine began and did not finish, as its journal says (``journal``), bound or not."""
+    folder = session.journal_root(env) / "builds"
+    out = []
+    for path in sorted(p for p in folder.glob("*") if p.is_dir()) if folder.is_dir() else []:
+        book = Store(path)
+        if (connection and path.name != session._SAFE.sub("_", connection)) or not any(book.keys(k) for k in ("created-", "altered-", "renamed-", "computed-", "page-")):
+            continue
+        made = [str((book.get(k) or {}).get("name")) for k in book.keys("created-")]
+        out.append("- %s: a build stopped before its end on this machine%s. Nothing is lost: until it is finished, sessions follow what the settings page "
+                   "says; /abrain:build-workspace typed again goes on from there and makes nothing twice." % (
+                       path.name, " (it made %s)" % ", ".join(made) if made else ""))
+    return out
+
+
+def _halfway(store: Store, connection: str, binding: dict, resolved: dict, name: str, schema: dict) -> str:
+    """A build another machine began and did not finish, told from the workspace alone: the settings page names an earlier pack, and a
+    database already has what a later one adds. Said once."""
+    version = store.get("pack-" + connection)
+    built, props = checks._version(version), resolved["databases"][name]["properties"]
+    if not built or built >= checks._version(resolved.get("version")) or store.get("halfway-" + connection):
+        return ""
+    newer = [p for p in schema.get("properties") or {} if (props.get(p) or {}).get("active") and checks._version((props.get(p) or {}).get("since")) > built]
+    if not newer:
+        return ""
+    store.put("halfway-" + connection, True)
+    return ("abrain doctor, %s: a build stopped halfway: the settings page still names the pack %s, and %s already has %s. Nothing is lost: until it is "
+            "finished, sessions follow the earlier pack; /abrain:build-workspace typed again goes on from there." % (connection, version, name, ", ".join(newer)))
+
+
+def _unlisted(connection: str, binding: dict, resolved: dict, response: Any) -> str:
+    """The databases a page of the structure holds that bear the name of one of the pack's, and that the binding does not know."""
+    page = notionread.fetched_page_id(response)
+    ours = {checks.normalize_id(str(i or "")) for i in [binding.get("parent_page_id"), *[(e or {}).get("page_id") for e in (binding.get("containers") or {}).values()]]}
+    if not page or page not in ours:
+        return ""
+    found = [c["name"] for c in notionread.parse_child_databases(response) if c["name"] in workspace.build_order(resolved) and c["name"] not in (binding.get("databases") or {})]
+    return ("abrain doctor, %s: this page holds %s, which the settings page does not list: a build stopped after it made it. /abrain:build-workspace typed "
+            "again takes it as it is, and makes no second one." % (connection, " and ".join(found))) if found else ""
+
+
+def _check_wiki(connection: str, binding: dict, resolved: dict, database: dict, schema: Optional[dict]) -> Optional[str]:
+    """A recorded wiki, fetched by its page: whether the next build can give it the pack's properties, and whether it will ask first. None
+    when the database is no recorded wiki."""
+    tied = {w["name"]: ((binding.get("pages") or {}).get(w["page"]) or {}).get("data_source_id") for w in workspace.pack_wikis(resolved) if w.get("page")}
+    held = dict({n: e.get("data_source_id") for n, e in (binding.get("wikis") or {}).items() if isinstance(e, dict)}, **{n: s for n, s in tied.items() if s})
+    name = next((n for n, s in held.items() if checks.normalize_id(str(s or "")) in (database.get("data_source_ids") or [])), None)
+    if name is None:
+        return None
+    if ((binding.get("wikis") or {}).get(name) or {}).get(workspace.ASIDE):
+        return "abrain doctor, %s, the wiki %s: left aside by its admin, so it is not compared." % (connection, name)
+    if not schema:
+        return "abrain doctor, %s, the wiki %s: its properties could not be read from this fetch." % (connection, name)
+    ids = dict({n: {"data_source_id": "0" * 31 + "1"} for n in workspace.build_order(resolved)}, **(binding.get("databases") or {}))
+    statements, blocked = workspace.wiki_columns(resolved, name, schema, ids)
+    if blocked:
+        return ("abrain doctor, %s, the wiki %s: it cannot take a property of the pack: %s: /abrain:build-workspace stops on it before its first write "
+                "(fix: a person renames that property in the app%s)." % (
+                    connection, name, "; ".join(blocked), "" if name in tied else "; or --wiki \"%s=none\" leaves this wiki aside" % name))
+    if statements:
+        ours = {checks.normalize_id(str(i or "")) for i in [binding.get("parent_page_id"), *[(e or {}).get("page_id") for e in (binding.get("containers") or {}).values()]]}
+        named = name not in tied and not ours & set(database.get("above") or [])
+        return "abrain doctor, %s, the wiki %s: it lacks %s (fix: /abrain:build-workspace typed again adds them%s)." % (
+            connection, name, ", ".join(_column_of(s) for s in statements), ", with --wiki \"%s=%s\", since it sits outside the parent page" % (
+                name, workspace.dashed(database["database_id"])) if named else "")
+    return "abrain doctor, %s, the wiki %s: it has the properties the pack gives every wiki." % (connection, name)
 
 
 def _doctor_repository(run: dict, bindings: Dict[str, dict], env: Optional[dict]) -> List[str]:
@@ -846,7 +1079,7 @@ def _doctor_repository(run: dict, bindings: Dict[str, dict], env: Optional[dict]
     elif settings.get("autoMemoryEnabled") is not False:
         lines.append("- .claude/settings.json does not turn Claude Code's automatic memory off (autoMemoryEnabled false): /abrain:setup writes it "
                      "in every repository.")
-    marketplace = str(((bindings.get(agent.get("connection") or "") or {}).get("marketplace")) or "").strip()
+    marketplace = workspace.marketplace(bindings.get(agent.get("connection") or ""))
     if marketplace and state != "none":
         key = "%s@%s" % (workspace.plugin_name(), marketplace)
         if ((settings.get("enabledPlugins") or {}) if isinstance(settings.get("enabledPlugins"), dict) else {}).get(key) is not True:
@@ -883,7 +1116,7 @@ def _tool_doctor(run, store, env, connection, tool, tool_input, response, bindin
     try:
         resolved = workspace.resolved_pack(str(binding.get("pack")), binding.get("modules"), packs)
     except checks.PackError as error:
-        return "abrain doctor, %s: the binding's pack cannot be resolved (%s)." % (connection, error)
+        return "abrain doctor, %s: %s." % (connection, checks.newer_note(connection, binding, packs) or "the binding's pack cannot be resolved (%s)" % error)
     binding = _present(binding, resolved)
     if tool == "notion-get-self":
         me = notionread.parse_self(response)
@@ -899,6 +1132,11 @@ def _tool_doctor(run, store, env, connection, tool, tool_input, response, bindin
     if tool == "notion-fetch":
         settings = notionread.parse_settings(response)
         if settings:
+            settings = session.with_import(settings)
+            store.put("pack-" + connection, settings.get("pack_version"))
+            newer = checks.newer_note(connection, settings, packs)
+            if newer:  # compared with an earlier pack, its settings would only send to /abrain:connect or to the build
+                return "abrain doctor, %s: %s." % (connection, newer)
             return "\n".join(p for p in (_check_settings(connection, binding, settings, resolved), _check_version(connection, resolved, settings),
                                           _check_containers(connection, resolved, settings),
                                           _check_page_icon(connection, binding, resolved, response, settings)) if p)
@@ -909,6 +1147,9 @@ def _tool_doctor(run, store, env, connection, tool, tool_input, response, bindin
                      if database and database.get("deleted") and i == database["database_id"]), None)
         if gone:
             return "abrain doctor, %s: %s is in Notion's trash and still listed: the admin's /abrain:build-workspace, then /abrain:connect, take it off." % (connection, gone)
+        wiki = _check_wiki(connection, binding, resolved, database, schema) if database else None
+        if wiki is not None:
+            return wiki
         if database:
             parts.append(_check_views(connection, binding, database))
             parts.append(_check_database_icon(connection, binding, resolved, database))
@@ -920,7 +1161,7 @@ def _tool_doctor(run, store, env, connection, tool, tool_input, response, bindin
             parts.append("abrain doctor, %s, %s: %s" % (connection, name, unsaid) if unsaid else "")
         elif not schema:
             found = (_check_page_icon(connection, binding, resolved, response) or _check_row_icon(store, connection, binding, resolved, response),
-                     review.fetched(store, connection, response))
+                     review.fetched(store, connection, response), _unlisted(connection, binding, resolved, response))
             if notionread.fetched_page_id(response) in (store.get("sample-" + connection) or []) and found[0]:  # a row named for its icon alone
                 _compared(run, "whether this row has an icon", "its properties and its text")
             return "\n".join(p for p in found if p)
@@ -928,6 +1169,7 @@ def _tool_doctor(run, store, env, connection, tool, tool_input, response, bindin
             parts.append(_check_schema(connection, binding, resolved, schema))
             name, kind = checks._target_in_binding(binding, schema.get("data_source_id") or "")
             if kind == "database" and name in resolved["databases"]:
+                parts.append(_halfway(store, connection, binding, resolved, name, schema))
                 parts.append(review.schema_line(connection, name, resolved["databases"][name], schema))
                 if resolved["databases"][name]["active"]:
                     _compared(run, "its properties with the pack's%s" % (
@@ -955,6 +1197,8 @@ def _tool_doctor(run, store, env, connection, tool, tool_input, response, bindin
         if resolved["databases"][name]["kind"] == "entity" and _reflex().query_window(tool_input)[2] == "sql":
             # The alias table's query (SQL mode, three columns): never a row audit. A dry run refreshes nothing.
             return "" if run["opts"].get("dry_run") else _reflex_page("doctor", env, connection, bindings[connection], source, tool_input, response)
+        if resolved["databases"][name]["kind"] in ("registry", "catalogue"):
+            return "abrain doctor, %s, %s: its rows answer, so the database is there; one whose fetch was refused is closed to this person." % (connection, name)
         rows, has_more = notionread.parse_rows(response)
         if name == review.TIMELINE:
             review.keep_dates(store, connection, resolved, rows)
@@ -1010,6 +1254,8 @@ def _check_icon_pages(binding: dict, resolved: dict) -> List[dict]:
 def _icon_line(connection: str, label: str, have: Optional[str], want: Optional[str], how: str, fix: Optional[str] = None) -> str:
     if checks.same_icon(have, want):
         return "abrain doctor, %s, %s: its icon is the pack's, %s." % (connection, label, want)
+    if have:
+        return "abrain doctor, %s, %s: its icon is %s, the pack's is %s: no command changes an icon already there." % (connection, label, have, want)
     return "abrain doctor, %s, %s: its icon is %s; the pack gives %s (fix: %s)." % (
         connection, label, have or "none", want, fix or "/abrain:build-workspace typed again sets it, %s" % how)
 
@@ -1124,7 +1370,8 @@ def _check_settings(connection: str, binding: dict, settings: dict, resolved: di
               if settings.get(key) and settings.get(key) != binding.get(key)]
     for wiki, entry in sorted((settings.get("wikis") or {}).items()):  # a wiki the settings page records and the binding lacks
         bound = ((binding.get("wikis") or {}).get(wiki) or {})
-        if any(v and checks.normalize_id(str(v)) != checks.normalize_id(str(bound.get(k) or "")) for k, v in (entry or {}).items()):
+        if any(v and checks.normalize_id(str(v)) != checks.normalize_id(str(bound.get(k) or "")) for k, v in (entry or {}).items()) or bool(
+                (entry or {}).get(workspace.ASIDE)) != bool(bound.get(workspace.ASIDE)):
             others.append("the wiki %s" % wiki)
     boot = (((settings.get("pages") or {}).get(workspace.BOOTSTRAP) or {}).get("page_id"))
     if boot and checks.normalize_id(str(boot)) != checks.normalize_id(str((((binding.get("pages") or {}).get(workspace.BOOTSTRAP) or {}).get("page_id")) or "")):
@@ -1279,7 +1526,7 @@ def _expand_setup(run: dict, store: Store, env: Optional[dict]) -> str:
     if state == "damaged":
         run["errors"] = ["damaged markers"]
         return "abrain setup: %s: %s (%s). Nothing was written; /abrain:doctor reports it too." % (target.name, workspace.DAMAGED, what)
-    marketplace = str(binding.get("marketplace") or "").strip() or None
+    marketplace = workspace.marketplace(binding)
     pack = "company" if binding.get("pack") == "company" else "personal"
     run.update(root=str(root), connection=connection, agent_id=agent_id, pack=pack, side=pack,
                agent_name=(session.normalize_origin(origin) or root.name).rsplit("/", 1)[-1], repository=workspace.repository_url(origin or ""),
@@ -1459,7 +1706,7 @@ def _setup_summary(run: dict, store: Store, resolved: dict, row: Optional[dict],
     named = ["%s (%s)" % (e.get("title") or e["url"], e["database"]) for e in entities]
     others = [e.get("title") or e["url"] for e in entities if (e.get("side") or run["pack"]) != run["pack"]]
     files = "%s, its lines; .claude/settings.json, Claude Code's automatic memory off%s" % (
-        workspace.shown(Path(run["root"]), workspace.instruction_file(Path(run["root"]))), " and abrain on" if run.get("plugin_key") else "")
+        workspace.shown(Path(run["root"]), workspace.instruction_file(Path(run["root"]))), " and abrain on, from the marketplace « %s » the settings page names" % run["marketplace"] if run.get("plugin_key") else "")
     if not run.get("agent_id"):
         return ("This repository has no origin address, so it is no agent: what is written from it stays yours. Its lines will point to: %s. "
                 "On your yes, two files of the repository change: %s." % (", ".join(named) or "no page", files))
@@ -1485,7 +1732,7 @@ def _setup_summary(run: dict, store: Store, resolved: dict, row: Optional[dict],
             says.append("Its row still refuses it %s (May write)." % ", ".join(limit))
     level = run["opts"].get("highest-level") or ("internal" if not row else None)
     if level and resolved["levels"].get("access_property"):
-        says.append("What it writes can be read at most by %s." % {"private": "you alone", "shared": "the people of a project"}.get(level, "everyone in the company"))
+        says.append("What it writes is marked for %s at most." % {"private": "you alone", "shared": "the people of a project"}.get(level, "everyone in the company"))
     says.append("It can still read everything your Notion account can read.")
     says.append("Only a person changes this, by typing /abrain:setup here.")
     says.append("On your yes: %stwo files of this repository, %s." % ("" if _row_disabled(store) else "its row in the Agents registry; ", files))
@@ -1699,8 +1946,8 @@ def _setup_settings(run: dict) -> str:
         workspace.write_text(settings_path, settings_new)
         parts.append(".claude/settings.json: %s written." % "; ".join(written[k] for k in settings_changed))
     if not plugin_key:
-        parts.append("enabledPlugins is not written: the name of the marketplace abrain is installed from is in neither the binding nor the "
-                     "settings page (its key marketplace), so .claude/settings.json does not turn the plugin on for this repository.")
+        parts.append("enabledPlugins is not written: the binding and the settings page (its key marketplace) give no name of the marketplace abrain is "
+                     "installed from, or one that is not made of letters, digits, « . », « _ » and « - », so .claude/settings.json does not turn the plugin on for this repository.")
     return " ".join(parts)
 
 
@@ -1734,7 +1981,8 @@ def _setup_lines(run: dict, entities: List[dict], env: Optional[dict], chosen: O
     parts.append("These lines load in every session in this repository: about %d tokens (four characters a token, an estimate)%s." % (
         tokens, "; GBrain caps its pushed context pack at 4 entities, and %d are tied here" % len(entities) if len(entities) > 4 else ""))
     if run["apply"]:
-        install = ("claude plugin install %s --scope project" % run["plugin_key"]) if run.get("plugin_key") else "abrain from its marketplace"
+        install = ("claude plugin marketplace add %s, then claude plugin install %s --scope project" % (
+            workspace.marketplace_source(run["marketplace"]), run["plugin_key"])) if run.get("plugin_key") else "abrain from its marketplace"
         parts.append("To commit: %s and .claude/settings.json. Each collaborator installs abrain and runs /abrain:connect, never setup: %s, "
                      "then /abrain:connect on their machine. Everything takes effect from the next session." % (shown, install))
     return "abrain setup: " + " ".join(parts)
@@ -1872,27 +2120,36 @@ def _setup_fetch(run, store, env, connection, response, bindings) -> str:
 def _expand_build_workspace(run: dict, store: Store, env: Optional[dict]) -> str:
     opts = run["opts"]
     packs = _packs()
-    modules = [m.strip() for m in opts["modules"].split(",") if m.strip()] if opts.get("modules") else workspace.default_modules(opts["pack"], packs)
+    chosen = [m.strip() for m in opts["modules"].split(",") if m.strip()] if opts.get("modules") else None
+    modules = _bound_modules(opts, env) if chosen is None else chosen
     resolved = workspace.resolved_pack(opts["pack"], modules, packs)
     modules = [m for m in modules if m not in resolved["retired_modules"]]  # a retired module is not built, nor written to the settings page
+    parent, said = checks.normalize_id(str(opts.get("parent") or "")) or opts.get("parent"), ""
+    if not parent:
+        held = session.load_bindings(session.binding_folder(env))[0].get(opts["connection"]) or {}
+        parent = checks.normalize_id(str(held.get("parent_page_id") or "")) if held.get("pack") == opts["pack"] else None
+        said = " No --parent: the workspace this machine is bound to, under %s." % workspace.dashed(parent) if parent else ""
     places, problems = _places(opts.get("place"), resolved)
     wikis, bootstrap, wiki_problems = _wikis(opts.get("wiki"), resolved)
     problems += wiki_problems
-    given, container_problems = _containers_given(opts.get("container"), resolved)
+    given, container_problems = _containers_given(opts.get("container"), resolved, checks.normalize_id(str(parent or "")))
     problems += container_problems
     if problems:
         run["errors"] = ["container" if container_problems else "place" if not wiki_problems else "wiki"]
         return "abrain build-workspace: %s. Usage: %s. Nothing was read or written." % ("; ".join(problems), USAGE["build-workspace"])
-    run.update(plan={"pack": opts["pack"], "modules": modules, "connection": opts["connection"],
-                     "parent": checks.normalize_id(str(opts.get("parent") or "")) or opts.get("parent"),
+    run.update(plan={"pack": opts["pack"], "modules": modules, "chosen": chosen, "connection": opts["connection"],
+                     "parent": parent,
                      "perimeter": opts.get("perimeter"), "group_name": opts.get("company-group"), "company": opts.get("company"),
-                     "kind": "build", "places": places, "wikis": wikis, "bootstrap": bootstrap, "containers": given})
-    lines = ["abrain build-workspace: the %s pack %s with the modules %s, through %s." % (
-        opts["pack"], resolved.get("version"), ", ".join(modules) or "none", opts["connection"])]
+                     "kind": "build", "places": places, "wikis": {n: i for n, i in wikis.items() if i != NO_WIKI},
+                     "wikis_off": [n for n, i in wikis.items() if i == NO_WIKI], "bootstrap": bootstrap, "containers": given,
+                     "finish": bool(opts.get("finish"))})
+    lines = ["abrain build-workspace: the %s pack %s with the modules %s, through %s.%s" % (
+        opts["pack"], resolved.get("version"), ", ".join(modules) or "none", opts["connection"],
+        said + ("" if chosen is not None else " A workspace already built keeps the modules its settings page names."))]
     lines += _plan_summary(resolved, full_views=not run["apply"], places=places)
     if wikis or bootstrap:
         lines.append("Recorded on the settings page, each wiki's data source read from its fetch: %s." % "; ".join(
-            ["the wiki %s, %s" % (n, workspace.dashed(i)) for n, i in wikis.items()] + (["the Brain manual's bootstrap page, %s" % workspace.dashed(bootstrap)] if bootstrap else [])))
+            ["the wiki %s, %s" % (n, workspace.dashed(i)) if i != NO_WIKI else "the wiki %s left aside: nothing is written in it, and no list asks for it again" % n for n, i in wikis.items()] + (["the Brain manual's bootstrap page, %s" % workspace.dashed(bootstrap)] if bootstrap else [])))
     if _containers_line(resolved, given):
         lines.append(_containers_line(resolved, given))
     if not run["apply"]:
@@ -1901,6 +2158,63 @@ def _expand_build_workspace(run: dict, store: Store, env: Optional[dict]) -> str
     _plan_journal(run, env)
     nxt = _next_step(run, store, env)
     return _cap(lines, LIMIT - len(nxt) - 1) + "\n" + nxt  # the next call is never cut
+
+
+def _bound_modules(opts: dict, env: Optional[dict]) -> List[str]:
+    """The modules of a build typed without --modules, before its settings page is read: those of the structure this machine is bound to,
+    when it is the one --parent names, else the pack's defaults, a new workspace's."""
+    binding = session.load_bindings(session.binding_folder(env))[0].get(str(opts.get("connection"))) or {}
+    parent = checks.normalize_id(str(opts.get("parent") or ""))
+    same = binding.get("pack") == opts["pack"] and (not parent or parent == checks.normalize_id(str(binding.get("parent_page_id") or "")))
+    return list(binding["modules"]) if same and isinstance(binding.get("modules"), list) else workspace.default_modules(opts["pack"], _packs())
+
+
+def _modules_of(plan: dict, settings: dict) -> List[str]:
+    """The modules a run leaves on in a workspace that has a settings page: the page's, with the one /abrain:module switches, or those
+    --modules lists. A build never turns a module on or off by itself, and --modules never turns ``import`` off: its columns are there."""
+    held = [m for m in settings.get("modules") or [] if m not in ((_packs().get(plan["pack"]) or {}).get("retired_modules") or {})]
+    if plan.get("switch"):
+        name, state = plan["switch"]
+        return sorted(set(held) | {name}) if state == "on" else sorted(set(held) - {name})
+    if plan.get("chosen") is not None:
+        return list(plan["modules"]) + [m for m in held if m == session.IMPORT and m not in plan["modules"]]
+    return held
+
+
+def _keep_modules(run: dict, store: Store, modules: List[str]) -> str:
+    """Set the run's modules, and say so when they change."""
+    before = run["plan"]["modules"]
+    if sorted(modules) == sorted(before):
+        return ""
+    run["plan"] = dict(run["plan"], modules=modules)
+    store.put("run", run)
+    return " Its modules are %s." % (", ".join(modules) or "none")
+
+
+def _import_columns(resolved: dict, name: str, live: Optional[dict], version: Any) -> List[str]:
+    """The « Imported … » columns a live database holds; before packs 3.0.6, which gave them that name, under their earlier one. A column
+    whose name a person may have given (« Folder », and « Owner » since) says nothing."""
+    have, built = set((live or {}).get("properties") or {}), checks._version(version)
+    return [p for p, s in ((resolved["databases"].get(name) or {}).get("properties") or {}).items()
+            if s.get("carried") and (p in have or (built and built < checks._version("3.0.6") and have & set(s.get("formerly") or [])))]
+
+
+def _import_step(run: dict, store: Store, state: dict) -> bool:
+    """Whether the live databases, all read, change the run's modules. The columns of an old import were part of every workspace until
+    packs 3.2.0, and no page says so: one whose databases hold some keeps them, its module written down; one whose person deleted them all
+    does not get them back. Asked of the databases, never of the person; a choice written since is a person's, and stands."""
+    plan, settings = run["plan"], state["settings"]
+    if session.IMPORT not in ((_packs().get(plan["pack"]) or {}).get("modules") or {}) or plan.get("switch", [None])[0] == session.IMPORT:
+        return False
+    if settings and session.with_import(dict(settings, modules=[])).get("modules") == []:
+        return False  # written since the module exists
+    live = {n: _live_schema(state, store, n) for n in state["ids"]}
+    held = [n for n, schema in live.items() if schema and _import_columns(state["resolved"], n, schema, (settings or {}).get("pack_version"))]
+    on = session.IMPORT in plan["modules"]
+    if bool(held) == on or (not held and (not settings or session.IMPORT in (plan.get("chosen") or []))):
+        return False
+    _keep_modules(run, store, [m for m in plan["modules"] if m != session.IMPORT] + ([session.IMPORT] if held else []))
+    return True
 
 
 def _places(given: Any, resolved: dict) -> Tuple[Dict[str, str], List[str]]:
@@ -1923,10 +2237,13 @@ def _places(given: Any, resolved: dict) -> Tuple[Dict[str, str], List[str]]:
     return places, problems
 
 
+NO_WIKI = "none"  # --wiki "<wiki>=none": left aside (``workspace.ASIDE``)
+
+
 def _wikis(given: Any, resolved: dict) -> Tuple[Dict[str, str], Optional[str], List[str]]:
     """({wiki: page id}, the bootstrap page's id or None, problems) of the ``--wiki "<wiki>=<page>"`` values: each
-    names a wiki of the pack, made in the app (« Turn into wiki »), whose page the admin gives, or ``bootstrap``, the Brain
-    manual's « Bootstrap index and schema » page. A wiki the pack ties to one of its pages (the company's main wiki, its wiki
+    names a wiki of the pack, made in the app (« Turn into wiki »), whose page the admin gives (``none``: this one is left aside: the
+    settings page keeps it so, with what it knows of it, and it is not touched), or ``bootstrap``, the Brain manual's « Bootstrap index and schema » page. A wiki the pack ties to one of its pages (the company's main wiki, its wiki
     page) is recorded as that page already. The settings page then records them; never found by a title."""
     wikis: Dict[str, str] = {}
     bootstrap, problems = None, []
@@ -1942,16 +2259,24 @@ def _wikis(given: Any, resolved: dict) -> Tuple[Dict[str, str], Optional[str], L
             problems.append("--wiki names %s, which is not created by the %s pack (%s)" % (wiki["name"], resolved["name"], wiki.get("why") or wiki.get("fate")))
         elif wiki is not None and wiki.get("page"):
             problems.append("--wiki names %s, which is the wiki page the build makes: its data source is recorded from its fetch" % wiki["name"])
+        elif wiki is not None and page.strip().lower() == NO_WIKI:
+            wikis[wiki["name"]] = NO_WIKI
         elif not ident:
             problems.append("--wiki %s needs the page's URL or id after the equals sign" % name)
         elif wiki is None:
             bootstrap = ident
         else:
             wikis[wiki["name"]] = ident
-    return wikis, bootstrap, problems
+    return wikis, bootstrap, problems + _one_page_each("--wiki", "wiki", {n: i for n, i in wikis.items() if i != NO_WIKI})
 
 
-def _containers_given(given: Any, resolved: dict) -> Tuple[Dict[str, str], List[str]]:
+def _one_page_each(flag: str, what: str, given: Dict[str, str]) -> List[str]:
+    """The problem of an argument that names one page for several wikis, or several containers."""
+    return ["%s names the page %s for %s, and each %s is a page of its own" % (flag, workspace.dashed(page), " and ".join(n for n, i in given.items() if i == page), what)
+            for page in dict.fromkeys(given.values()) if list(given.values()).count(page) > 1]
+
+
+def _containers_given(given: Any, resolved: dict, parent: Optional[str] = None) -> Tuple[Dict[str, str], List[str]]:
     """({container: page id}, problems) of the ``--container "<container>=<page>"`` values (packs 3.0.5): each names a
     container of the pack beside the parent page (« Hubs », « Agents »), a page the admin made in the app; the parent container is
     the page --parent names. The settings page then records them; never found by a title."""
@@ -1969,9 +2294,11 @@ def _containers_given(given: Any, resolved: dict) -> Tuple[Dict[str, str], List[
             problems.append("--container names %s, which is the page --parent names" % container["name"])
         elif not ident:
             problems.append("--container %s needs the page's URL or id after the equals sign" % container["name"])
+        elif ident == parent:
+            problems.append("--container names for %s the page --parent names, and each container is a page of its own" % container["name"])
         else:
             held[container["name"]] = ident
-    return held, problems
+    return held, problems + _one_page_each("--container", "container", held)
 
 
 def _containers_line(resolved: dict, given: Dict[str, str]) -> str:
@@ -1996,7 +2323,7 @@ def _unplaced(resolved: dict, names: List[str], places: Optional[Dict[str, str]]
 
 def _unplaced_act(resolved: dict, names: List[str]) -> str:
     return ("these databases, which the pack places outside the parent page, were not built: the build never makes them under --parent, "
-            "and no Notion tool makes a teamspace: %s. Make each page in the app, where the pack places the database, then type "
+            "and no Notion tool makes a teamspace: %s. Make each page in the app, a plain page and not a wiki itself, where the pack places the database, then type "
             "/abrain:build-workspace again with --place \"<database>=<that page's URL or id>\"; the relations that point to them wait until then" % (
                 "; ".join("%s, %s" % (n, workspace.placed_elsewhere(resolved, n)) for n in names)))
 
@@ -2043,7 +2370,7 @@ def _plan_summary(resolved: dict, full_views: bool = True, places: Optional[Dict
             "%s, %s: %s" % (n, workspace.placed_elsewhere(resolved, n), ("built under %s (--place)" % workspace.dashed((places or {})[n]))
                            if n in (places or {}) else "not built in this run") for n in elsewhere),
             " (the admin makes its page in the app, then --place \"<database>=<page>\" builds it)" if _unplaced(resolved, order, places) else ""))
-    lines.append("Left to the admin in the app, after the build: %s." % "; ".join(_admin_acts(resolved, order, "build", brief=True)))
+    lines.append("Left to the admin in the app, after the build: %s." % "; ".join(_brief_acts(resolved, order)))
     problems = workspace.option_problems(resolved)
     if problems:
         lines.append("Pack values Notion's DDL refuses: %s." % "; ".join(problems))
@@ -2128,75 +2455,156 @@ def _altered(book: Store, name: str) -> Tuple[bool, set]:
     return False, set()
 
 
-def _admin_acts(resolved: dict, names: List[str], kind: str, extra_views: Optional[List[str]] = None,
-                refused: Optional[List[str]] = None, icons: Optional[List[str]] = None, unplaced: Optional[List[str]] = None,
-                layout: Optional[List[str]] = None, brief: bool = False, templates: Optional[List[str]] = None) -> List[str]:
-    """The admin's acts in the app, in order, numbered: sharing, the wiki, the databases placed
-    outside the parent page and not built, the properties and the views' parts the MCP does not set. ``brief``: the first
-    note's list, near its limit; the closing note says the rest."""
+# The label of No access with « Can also create pages » on, on the Business and Enterprise plans alone: https://www.notion.com/help/sharing-and-permissions
+CREATE_ONLY = "« Can only create »"
+HIDE_ROWS = "https://github.com/alexbouchez/abrain/blob/main/docs/workspace.md#hide-the-private-rows"
+
+
+def _with_access(resolved: dict, names: List[str]) -> List[str]:
+    prop = resolved["levels"].get("access_property")
+    return [n for n in names if prop and (resolved["databases"][n]["properties"].get(prop) or {}).get("active")]
+
+
+def _rights_act(resolved: dict, names: List[str], first: bool) -> Optional[str]:
+    """What hides a row, in the order it is set. A page-level rule only gives access, and « Notion respects the broadest level of access given to
+    a user » (https://www.notion.com/help/sharing-and-permissions): a group that keeps the database's own access reads every row."""
+    held = _with_access(resolved, names)
+    if not held:
+        return None
+    return ("%swho reads a row, before anything private is written: Access alone hides nothing. On a Business or Enterprise plan: colleagues out of the "
+            "teamspace that holds the databases, whose members open every one; they come in through the company group, added to %s with %s; then the rule on "
+            "Access; then a way in, « abrain settings » and a page of linked views shared with the group; then a look with a second account. On a smaller plan, "
+            "which has no such rule, the databases are shared whole with the group, or colleagues read nothing, and nothing private is kept there. Each step, as "
+            "it was tried: %s" % ("the teamspace and its members, then " if first else "", "each of %s" % ", ".join(held) if len(held) > 1 else held[0], CREATE_ONLY,
+                                  HIDE_ROWS))
+
+
+def _wikis_to_make(state: dict) -> Optional[str]:
+    """The wikis the pack counts on and no one recorded: made in the app, a tool making none."""
+    resolved = state["resolved"]
+    missing = [w for w in workspace.pack_wikis(resolved) if not w.get("page") and not (state["wikis"].get(w["name"]) or {}).get("data_source_id")
+               and not (state["wikis"].get(w["name"]) or {}).get(workspace.ASIDE)]
+    boot = not ((state["pages"].get(workspace.BOOTSTRAP) or {}).get("page_id") or state["plan"].get("bootstrap"))
+    if not missing and not boot:
+        return None
+    said = []
+    if missing:
+        private = [w["name"] for w in missing if any(s.get("name") == w.get("teamspace") and s.get("kind") == "Private" for s in resolved.get("teamspaces") or [])]
+        said.append("these wikis, which no tool makes: %s. Each is a page at the top of its teamspace, then ••• › Turn into wiki%s" % (
+            ", ".join(w["name"] for w in missing), " (%s in a private teamspace)" % " and ".join(private) if private else ""))
+    if boot:
+        said.append("in the Brain manual, a page « Bootstrap index and schema » that lists every database")
+    said.append("then /abrain:build-workspace again with %s, which records them%s; until then no session knows them" % (
+        " ".join(['--wiki "%s=<its page>"' % w["name"] for w in missing] + (['--wiki "bootstrap=<its page>"'] if boot else [])),
+        " and gives each wiki the properties every wiki has" if missing else ""))
+    own = ["%s: %s" % (w["name"], ", ".join(p for p, s in w["properties"].items() if not s.get("since"))) for w in missing]
+    if own:
+        said.append("their other properties are added by hand (docs/workspace.md, « Wikis »): %s" % "; ".join(own))
+    return ". ".join(s if i == 0 else s[0].upper() + s[1:] for i, s in enumerate(said))
+
+
+def _containers_act(state: dict) -> Optional[str]:
+    missing = _missing_containers(state)
+    if not missing:
+        return None
+    return ("the containers %s: no page was given for them (--container), so their databases sit under the parent page; make each "
+            "page in the app beside the parent page, move its databases into it (••• › Move to: the ids, rows, relations and views "
+            "stay), then type /abrain:build-workspace again with --container \"<container>=<page>\" so that the settings page "
+            "records it" % ", ".join("« %s »" % m for m in missing))
+
+
+def _brief_acts(resolved: dict, names: List[str]) -> List[str]:
+    """What the first note says of the hand steps, near its limit: the closing note says them whole."""
     acts = []
-    if kind == "build":
-        acts.append("the teamspace and its members, base access and page-level rules on each database" + (
-            (" (Business or Enterprise plan)" if brief else " (page-level rules need Notion's Business or Enterprise plan: without them "
-             "everyone who opens a database sees all its rows)") if any("Access" in db["properties"] for db in resolved["databases"].values()) else ""))
-        if (resolved["pages"].get("wiki") or {}).get("module") in {"core"} | set(resolved["modules_on"]):
-            acts.append("\"Turn into wiki\" on the wiki page, then /abrain:module wiki on")
-    if unplaced:
-        acts.append(_unplaced_act(resolved, unplaced))
+    if _with_access(resolved, names):
+        acts.append("the teamspace and its members, then on each database its access, « No access » first, and its page-level rule (both on a Business or Enterprise plan alone)")
+    if (resolved["pages"].get("wiki") or {}).get("module") in {"core"} | set(resolved["modules_on"]):
+        acts.append("\"Turn into wiki\" on the wiki page, then /abrain:module wiki on")
+    made = [w["name"] for w in workspace.pack_wikis(resolved) if not w.get("page")]
+    if made:
+        acts.append("the wikis %s, made in the app then recorded with --wiki" % ", ".join(made))
     hand = workspace.hand_summary(resolved, names)
     if hand:
         acts.append("these properties: %s" % "; ".join(hand))
-    periods = review.closing_act(resolved, names) if kind == "build" else None
-    if periods:
-        acts.append("the review periods (Verification)" if brief else periods)
-    if refused:
-        acts.append("these statements Notion refused, each made in the app: %s" % "; ".join(refused))
-    views = workspace.view_hand_steps(resolved, names) + list(extra_views or [])
+    if review.closing_act(resolved, names):
+        acts.append("the review periods (Verification)")
+    views = workspace.view_hand_steps(resolved, names)
     if views:
         acts.append("in these views: %s" % "; ".join(views))
-    if brief and workspace.templated_databases(resolved):
+    if workspace.templated_databases(resolved):
         acts.append("the page templates' button and default")
-    elif templates:
-        acts.append(pagetemplates.closing_act(templates))
-    if icons:
-        acts.append("these icons, set in the app (page menu, \"Add icon\"): %s" % "; ".join(icons))
-    acts += list(layout or [])  # packs 3.0.5: the containers, then the locks, last since Lock database refuses a page layout
     return ["(%d) %s" % (i + 1, a) for i, a in enumerate(acts)]
 
 
-def _layout_acts(state: dict) -> List[str]:
-    """Packs 3.0.5: what of the three containers is left to the admin in the app."""
-    resolved, kind = state["resolved"], state["plan"]["kind"]
-    found = workspace.containers(resolved)
-    if not found:
-        return []
-    acts = []
-    missing = _missing_containers(state)
-    if missing:
-        acts.append("the containers %s: no page was given for them (--container), so their databases sit under the parent page; make each "
-                    "page in the app beside the parent page, move its databases into it (••• › Move to: the ids, rows, relations and views "
-                    "stay), then type /abrain:build-workspace again with --container \"<container>=<page>\" so that the settings page "
-                    "records it" % ", ".join("« %s »" % m for m in missing))
+def _admin_acts(state: dict, facts: dict) -> List[str]:
+    """The admin's acts in the app, numbered, in the order they are done: where each page sits, then who reads what, then the wikis and
+    databases still to make, then what completes the databases, the locks last since Lock database refuses a page layout.
+    ``facts``: what the run left (``_left``), and of which kind it was: ``first``, a workspace from nothing; ``same``, one where nothing
+    was left to add, whose whole list is given again; ``more``, one this run completed: what it added, and what is seen to be missing."""
+    resolved, plan, run = state["resolved"], state["plan"], facts.get("run")
+    built, whole = list(facts.get("built") or []), run in ("first", "same")
+    build, order = plan["kind"] == "build", workspace.build_order(resolved)
+    names = [n for n in order if n not in (facts.get("unplaced") or [])] if run == "same" else built
+    there, types = facts.get("there") or {}, facts.get("types") or {}
+    wiki = state["pages"].get("wiki") or {}
+    has_wiki = (resolved["pages"].get("wiki") or {}).get("module") in {"core"} | set(resolved["modules_on"])
+    acts: List[Optional[str]] = []
+    acts.append(_containers_act(state))
+    if build and has_wiki and whole:
+        acts.append("the main wiki's page moved beside the containers, at the top level (••• › Move to)")
+    acts.append(_rights_act(resolved, [n for n in names if n != inbox.INBOX], first=whole))  # the Inbox has its own, next
+    if inbox.INBOX in names and resolved["levels"].get("access_property"):
+        acts.append("the Inbox's rights, before the first drop, which may hold anything: its access restricted, one inherited from Hubs included, and full "
+                    "access for the people who digest. On a Business or Enterprise plan, %s for the company group, then a page-level rule on Access; on a smaller "
+                    "plan, which has neither, nobody else is given access, and the others drop through a form (docs/feed-the-inbox.md)" % CREATE_ONLY)
+    if build and has_wiki and not wiki.get("data_source_id"):
+        acts.append("\"Turn into wiki\" on the wiki page, then /abrain:module wiki on")
+    if build:
+        acts.append(_wikis_to_make(state))
+    if facts.get("unplaced"):
+        acts.append(_unplaced_act(resolved, facts["unplaced"]))
+    if facts.get("conflicts"):
+        acts.append("these properties bear a name of the pack's with another type, and were left as they are: %s. Rename each in the app, then type "
+                    "the command again, which adds the pack's" % "; ".join(facts["conflicts"]))
+    if facts.get("refused"):
+        acts.append("these statements Notion refused, each made in the app: %s" % "; ".join(facts["refused"]))
+    hand = workspace.hand_summary(resolved, names, facts.get("gained"), there)
+    if hand:
+        acts.append("these properties: %s" % "; ".join(hand))
+    acts += _documents_acts(state, facts, built, run)
+    views = workspace.view_hand_steps(resolved, names, facts.get("views_added")) + list(facts.get("views_missing") or [])
+    if views:
+        acts.append("in these views: %s" % "; ".join(views))
+    acts.append(pagetemplates.closing_act(facts.get("templates") or []))
+    acts.append(review.closing_act(resolved, names, types, [n for n, e in state["wikis"].items() if e.get(workspace.ASIDE)]) if build else None)
+    if facts.get("icons"):
+        acts.append("these icons, set in the app (page menu, \"Add icon\"): %s" % "; ".join(facts["icons"]))
+    acts.append(_database_icons_line(resolved, facts.get("bare") or [] if build else [n for n in facts.get("bare") or [] if n in built]))
+    acts += list(facts.get("labels") or [])
     left = _callouts_left(state)
     if left:
         acts.append("the gray callout at the start of %s" % "; ".join(left))
-    if kind == "build" and (resolved["pages"].get("wiki") or {}).get("module") in {"core"} | set(resolved["modules_on"]):
-        acts.append("the main wiki's page moved beside the containers, at the top level (••• › Move to)")
-    if kind == "build":
+    if build and whole and workspace.containers(resolved):
         acts.append("Lock page on each container (••• › Lock page), Lock database on each base once its views and layout are set (it "
-                    "refuses a page-layout change), and, in a teamspace, the owner's switch that stops members editing its sidebar: no "
-                    "hosted tool sets them")
-    return acts
+                    "refuses a page-layout change)%s: no hosted tool sets them" % (
+                        ", and the teamspace owner's switch that stops members editing its sidebar" if resolved["levels"].get("access_property") else ""))
+    return ["(%d) %s" % (i + 1, a) for i, a in enumerate(a for a in acts if a)]
 
 
-def _inbox_acts(state: dict, new: List[str]) -> List[str]:
-    """The Inbox's rights, on a workspace with levels: a raw drop may hold anything, so few people read it before it is sorted.
-    No hosted tool sets a database's sharing (https://www.notion.com/help/sharing-and-permissions)."""
-    if inbox.INBOX not in new or not state["resolved"]["levels"].get("access_property"):
+def _documents_acts(state: dict, facts: dict, built: List[str], run: Optional[str]) -> List[str]:
+    """What a workspace built before packs 3.1.0, which brought Documents, needs beyond its new databases: said by the run that adds it and,
+    for the pack it was first built with, each time the whole list is given."""
+    first = checks._version(state["settings"].get("first_pack_version") or state["settings"].get("pack_version"))
+    if DOCUMENTS not in state["resolved"]["databases"] or not (DOCUMENTS in built and TIMELINE not in built or (
+            run == "same" and first and first < checks._version("3.1.0"))):
         return []
-    return ["the Inbox's rights, before the first drop: its access restricted (Notion applies the highest right a person has, "
-            "so one inherited from Hubs would open every drop), full access for the people who digest, « Can only create » for the company "
-            "group, and, on a Business or Enterprise plan, a page-level rule on Dropped by and one on Access (docs/feed-the-inbox.md)"]
+    acts = ["Documents added to May write, on the Agents registry row of each agent that makes some, then /abrain:connect on each machine",
+            "a linked view of Documents filtered on this page, in the page template of each entity database and on the pages that hold documents "
+            "(the build never changes a template already made; asked now, in this session, Claude can add them: the guard refuses it to another)"]
+    if facts.get("timeline_filtered"):
+        acts.append("in Timeline / Evidence, the filter of the view Timeline removed: made before packs 3.1.0, it shows the earlier system's rows alone "
+                    "(asked now, in this session, Claude can remove it)")
+    return acts
 
 
 def _expand_module(run: dict, store: Store, env: Optional[dict]) -> str:
@@ -2219,13 +2627,17 @@ def _expand_module(run: dict, store: Store, env: Optional[dict]) -> str:
         run["errors"] = ["module"]
         return "abrain module: the %s pack does not offer a module %s (it offers %s). Nothing was written." % (
             binding.get("pack"), name, ", ".join(m for m, s in declared.items() if s.get("offered", True) is not False))
+    if name == session.IMPORT and state == "off" and session.with_import({"pack_version": binding.get("pack_version"), "modules": []})["modules"]:
+        run["errors"] = ["not built"]
+        return ("abrain module: this workspace was built with the pack %s, before the module import existed, so nothing can say there that it is off: its admin types "
+                "/abrain:build-workspace, everyone /abrain:connect, then this line again. Nothing was written." % binding.get("pack_version"))
     current = list(binding.get("modules") or [])
     modules = sorted(set(current) | {name}) if state == "on" else sorted(set(current) - {name})
     resolved = workspace.resolved_pack(str(binding.get("pack")), modules, packs)
     before = workspace.resolved_pack(str(binding.get("pack")), current, packs)
     run.update(plan={"pack": binding.get("pack"), "modules": modules, "connection": connection,
                      "parent": checks.normalize_id(str(opts.get("parent") or "")) or None,
-                     "perimeter": None, "group_name": None, "kind": "module", "skip_schema": state == "off"})
+                     "perimeter": None, "group_name": None, "kind": "module", "switch": [name, state], "skip_schema": state == "off"})
     gained = [n for n in workspace.build_order(resolved) if n not in workspace.build_order(before)]
     lost = [n for n in workspace.build_order(before) if n not in workspace.build_order(resolved)]
     lines = ["abrain module: %s %s in %s; the modules become %s." % (name, state, connection, ", ".join(modules) or "none")]
@@ -2302,8 +2714,10 @@ def _plan_journal(run: dict, env: Optional[dict]) -> Store:
     if head and (head.get("pack") != plan["pack"] or (plan.get("parent") and head.get("parent") and head["parent"] != plan["parent"])):
         book.clear()
         head = {}
-    if not head:
-        book.put("plan", {"pack": plan["pack"], "parent": plan.get("parent")})
+    if not book.keys("created-"):
+        book.put("plan", _journal_head(dict(plan, parent=plan.get("parent") or head.get("parent"))))
+    elif session.with_import({"pack_version": head.get("version"), "modules": []})["modules"] and session.IMPORT not in plan["modules"]:
+        run["plan"] = dict(plan, modules=list(plan["modules"]) + [session.IMPORT])  # databases an earlier version began, with an import's columns
     return book
 
 
@@ -2330,11 +2744,20 @@ def _plan_state(run: dict, store: Store, env: Optional[dict]) -> dict:
         made = book.get("page-" + key)
         if made:
             pages[key] = dict(pages.get(key) or {}, **made)
+    if store.get("wiki-undone") and pages.get("wiki"):
+        pages["wiki"] = {"page_id": pages["wiki"].get("page_id")}
     wikis = {n: dict(e) for n, e in (settings.get("wikis") or {}).items() if isinstance(e, dict)}
-    for key in book.keys("wikiread-"):
-        read = book.get(key) or {}
+    for key in store.keys("wikiread-"):  # read again by each run: a page may have been turned into a wiki since, or back into a page
+        read = store.get(key) or {}
         if read.get("name"):
-            wikis[read["name"]] = dict(wikis.get(read["name"]) or {}, **{k: v for k, v in read.items() if k in ("page_id", "data_source_id") and v})
+            before = wikis.get(read["name"]) or {}  # another page than the one recorded, or another data source, brings nothing of it along
+            same = all(checks.normalize_id(str(before.get(k) or "")) == checks.normalize_id(str(read.get(k) or "")) for k in ("page_id", "data_source_id"))
+            wikis[read["name"]] = dict(before if same else {}, **{k: v for k, v in read.items() if k in ("page_id", "data_source_id") and v})
+            wikis[read["name"]].pop(workspace.ASIDE, None)
+            if before.get(workspace.ASIDE) and read["name"] not in (plan.get("wikis") or {}):  # named again by its page, it is left aside no more
+                wikis[read["name"]][workspace.ASIDE] = True
+    for name in plan.get("wikis_off") or []:  # what is known of it stays: the pages people wrote there are theirs still
+        wikis[name] = dict(wikis.get(name) or {}, **{workspace.ASIDE: True})
     for name, entry in list(wikis.items()) + [("wiki", pages.get("wiki") or {})]:  # its title and its title property, as its schema showed them
         shown = store.get("wikischema-" + (checks.normalize_id(str(entry.get("data_source_id") or "")) or "?")) or {}
         titled = next((n for n, s in (shown.get("properties") or {}).items() if s.get("type") == "title"), None)
@@ -2344,7 +2767,7 @@ def _plan_state(run: dict, store: Store, env: Optional[dict]) -> dict:
     held_containers = workspace.recorded_containers(settings, parent, resolved)
     held_containers.update({n: i for n, i in (plan.get("containers") or {}).items() if i})
     bound = session.load_bindings(session.binding_folder(env))[0].get(connection)
-    return {"bound": None if bound is None else {checks.normalize_id(str(e.get("data_source_id") or "")) for e in (bound.get("databases") or {}).values()},
+    return {"binding": bound, "here": _structure(bound, parent), "bound": None if bound is None else {checks.normalize_id(str(e.get("data_source_id") or "")) for e in (bound.get("databases") or {}).values()},
             "plan": plan, "connection": connection, "resolved": resolved, "settings": settings, "settings_page": held.get("page_id"),
             "containers": held_containers,
             "ids": ids, "pages": pages, "wikis": wikis, "self": store.get("self"), "groups": store.get("groups"), "search": store.get("search"),
@@ -2361,12 +2784,44 @@ def _group(state: dict) -> Tuple[Optional[str], Optional[str]]:
     settings = state["settings"]
     me = state["self"] or {}
     name = state["plan"].get("group_name") or settings.get("company_group_name") or (
-        "%s Internal" % me["workspace_name"] if me.get("workspace_name") else None)
+        "%s Internal" % me["workspace_name"] if me.get("workspace_name") and not settings.get("company_group_id") else None)
     found = None
     for group in state["groups"] or []:
         if name and group["name"].strip().lower() == name.strip().lower():
             found, name = group["id"], group["name"]
     return name, found or settings.get("company_group_id")
+
+
+def _structure(held: Optional[dict], parent: Any = None) -> dict:
+    """{"parent", "ids"} of a workspace as a binding or a settings page records it, with "settings" and "Agents", the page of its settings and
+    the one that lists it, when they are named; ``ids``: its parent page, its containers, its databases (``bases``). {} for another one than ``parent``'s."""
+    ident = lambda v: checks.normalize_id(str(v or ""))  # noqa: E731
+    held, under = held or {}, ident((held or {}).get("parent_page_id"))
+    if not under or (parent is not None and under != ident(parent)):
+        return {}
+    containers = {n: ident((e or {}).get("page_id")) for n, e in (held.get(workspace.CONTAINERS_KEY) or {}).items()}
+    found = {"parent": under, "settings": ident(((held.get("pages") or {}).get("settings") or {}).get("page_id")), AGENTS: containers.get(AGENTS), HOME: containers.get(HOME)}
+    bases = [i for i in (ident((e or {}).get("database_id")) for e in (held.get("databases") or {}).values()) if i]
+    return dict({k: v for k, v in found.items() if v}, ids=[i for i in [under, *containers.values()] if i] + bases, bases=bases)
+
+
+def _meant(typed: str, listed: List[str], holds: bool, known: List[dict]) -> Optional[str]:
+    """The parent page of the workspace the page --parent names is part of, when it is not that page: one of its containers, or a page above it.
+    ``holds``: databases of the pack sit on the typed page itself, which is a parent page then, whatever other page it lists, unless one of them
+    is that workspace's own, moved there. ``known``: the workspaces this run knows, by the binding and by the settings pages it read."""
+    for one in known:
+        if one and typed not in (one["parent"], one.get(HOME)) and (typed in one["ids"] or set(listed) & set(one["bases"] if holds else one["ids"])):
+            return one["parent"]
+    return None
+
+
+def _settings_listed(response: Any) -> List[str]:
+    """The pages titled "abrain settings" a fetched page lists: a search ranks its results and may miss one, the page that holds it does not."""
+    return [i for title, i in notionread.parse_child_pages(response) if title.lower() == workspace.SETTINGS_TITLE]
+
+
+def _in_the_trash(response: Any) -> bool:
+    return bool((notionread.page_tag(response) or {}).get("deleted"))
 
 
 def _settings_hits(response: Any) -> Tuple[List[str], bool]:
@@ -2387,6 +2842,24 @@ def _settings_hits(response: Any) -> Tuple[List[str], bool]:
     if listed is not None:
         return hits, bool(hits) or titled
     return hits, bool(hits) or any(workspace.SETTINGS_TITLE in t.lower() for t in notionread.texts(response))
+
+
+def _titled_settings(response: Any) -> Optional[str]:
+    """The id of a fetched page titled "abrain settings", or None."""
+    title = (notionread._top_result(response) or {}).get("title")
+    return notionread.fetched_page_id(response) if str(title or "").strip().lower() == workspace.SETTINGS_TITLE else None
+
+
+AGENTS, HOME = "Agents", "Data foundation"  # the container the build writes the settings page in, and the one that is the parent page
+
+SETTINGS_UNREAD = ("the page \"%s\" (%s) holds no settings that can be read. When it is abrain's, a person gives it back its text in the app (••• › "
+                   "Version history); when it is another page, a person renames it")
+
+
+def _settings_unread(pages: List[str]) -> str:
+    """Never taken for a workspace with no settings page: the build would make every database a second time."""
+    return "The run stops here, and nothing was made: %s. Then the same command is typed again." % " ".join(
+        SETTINGS_UNREAD % (workspace.SETTINGS_TITLE, workspace.dashed(p) or p) for p in pages[:1])
 
 
 def _other_structure(plan: dict, settings: dict) -> bool:
@@ -2443,7 +2916,12 @@ def _settings_for(state: dict) -> dict:
     if state["catch"]:
         catch["page_id"] = state["catch"].get("page_id")
     sensitive = (resolved["databases"].get(checks.current_name(resolved, "Memory"), {}).get("properties", {}).get("Sensitive") or {}).get("values")  # the database earlier packs name Memory
-    changes = dict(pack=resolved["name"], pack_version=resolved.get("version"), modules=sorted(resolved["modules_on"]),  # a retired module drops out
+    # A module turned off adds nothing, so a workspace built with an earlier pack stays one: its page keeps that pack's version.
+    # Nor does it name ``import`` there: the plugins that built it do not know that module, and would refuse every write.
+    version = (state["settings"].get("pack_version") if state["plan"].get("skip_schema") else None) or resolved.get("version")
+    implied = {session.IMPORT} if session.with_import({"pack_version": version, "modules": []})["modules"] else set()
+    changes = dict(pack=resolved["name"], pack_version=version,
+                   first_pack_version=state["settings"].get("first_pack_version") or state["settings"].get("pack_version") or resolved.get("version"), modules=sorted(set(resolved["modules_on"]) - implied),  # a retired module drops out
                    perimeter=state["plan"].get("perimeter") or state["settings"].get("perimeter"),
                    workspace_id=me.get("workspace_id") or state["settings"].get("workspace_id"),
                    workspace_name=me.get("workspace_name") or state["settings"].get("workspace_name"),
@@ -2456,32 +2934,75 @@ def _settings_for(state: dict) -> dict:
     if resolved["levels"].get("access_property"):
         changes.update(company_group_id=group_id, company_group_name=group_name)
     settings = workspace.merge_settings(state["settings"], **changes)
+    if "wiki" in state["pages"] and not state["pages"]["wiki"].get("data_source_id") and "wiki" in settings["pages"]:  # nor this one, once a page again
+        settings["pages"] = dict(settings["pages"], wiki={k: v for k, v in settings["pages"]["wiki"].items() if k != "data_source_id"})
+    if settings.get("wikis"):  # not merged: a wiki taken off, or named at another page, leaves nothing of its entry
+        settings["wikis"] = {n: {k: v for k, v in e.items() if v} for n, e in state["wikis"].items()}
+        if not settings["wikis"]:
+            del settings["wikis"]
     if state["trashed"]:
         settings["databases"] = {n: e for n, e in settings["databases"].items() if n not in state["trashed"]}
     return settings
 
 
+_AGAIN = (" It was written again from what %s said. Not recovered, from a binding: what changed on that page since this machine's last /abrain:connect (a module, a wiki), "
+          "what a person had added to it by hand, and the name of the company group, whose id is there: --modules, --wiki and --company-group give them back.")
+_REQUEST = re.compile(r"(?m)^Next\b[^\n]*\bnotion-[a-z-]+")
+
+
 def _next_step(run: dict, store: Store, env: Optional[dict]) -> str:
+    """The plan's next call (``_plan_step``), kept as the request made last (``_stuck``)."""
+    text = _plan_step(run, store, env)
+    starts = [m.start() for m in _REQUEST.finditer(text)]
+    store.put("asked", text[starts[-1]:] if starts else "")
+    return text
+
+
+def _stuck(run: dict, asked: str, tool: str, tool_input: dict, note: str) -> str:
+    """What stops a request that would come back without end: the call it names was made, and its answer left the same request, whether the
+    note says so or there is none, the last one then standing. "" when the run went on, or when the call was another than the one asked."""
+    named = re.search(r"notion-[a-z-]+", asked)
+    if not named or named.group(0) != tool or (note and asked not in note):
+        return ""
+    parent = tool_input.get("parent") if isinstance(tool_input.get("parent"), dict) else {}
+    on = {checks.normalize_id(str(v)) for v in [tool_input.get(k) for k in ("id", "page_id", "data_source_id", "database_id")] + list(parent.values()) if v}
+    on = (on | {session._query_source(tool_input)[0] if tool == "notion-query-data-sources" else None}) - {None}
+    wanted = {checks.normalize_id(i) for i in checks._UUID.findall(asked)}
+    if on and wanted and not on & wanted:
+        return ""
+    fix = ("The person looks at that page in the app (in the trash, a wiki or a database where a page is meant, another page than the one meant), and puts "
+           "it right, or the argument that names it" if tool == "notion-fetch" else
+           "The person looks at what that call made or changed, if anything")
+    return ("abrain %s: this %s was answered, and the plan could use nothing of the answer: it would ask for the same call again without end. The run stops "
+            "here: do not make it again. Report what was asked (%s) with what came back. %s; then the same command is typed again, and goes on "
+            "from what exists." % (run["command"], tool, asked[named.start():].split("\n", 1)[0][:300].rstrip(" .:"), fix))
+
+
+def _plan_step(run: dict, store: Store, env: Optional[dict]) -> str:
     """The plan's next call, from what the session has recorded: the build engine shared by
     build-workspace, module and add-entity-type."""
     state = _plan_state(run, store, env)
     plan, resolved, conn = state["plan"], state["resolved"], state["connection"]
     kind = plan["kind"]
     if store.get("settings-written"):
-        return "The settings page is written. %s" % _closing(state, workspace.settings_problems(store.get("settings-pending") or {}, _packs()),
-                                                             store.get("built"), store.get("views-missing"), store.get("computed-refused"),
-                                                             store.get("icons-left"), store.get("unplaced"), store.get("templates-left"), store.get("labels-left"))
+        return "The settings page is written.%s %s" % (_AGAIN % store.get("written-again") if store.get("written-again") else "", _closing(state, workspace.settings_problems(store.get("settings-pending") or {}, _packs()), store.get("left") or {}))
     if state["self"] is None:
         return "Next: notion-get-self through %s." % conn
     if not state["settings"]:
         if kind == "build":
             search = state["search"]
             under = checks.normalize_id(str(plan.get("parent") or ""))
+            known = state["here"].get("settings")
+            if search is None and known and not store.get("bound-read"):
+                # A search ranks its results and gives ten: in a workspace that holds more such pages than that, this structure's may be missed.
+                return ("Next: notion-fetch %s, the \"%s\" page this machine's binding names for the structure under %s. Should Notion refuse it, "
+                        "search %s for \"%s\" instead, with no page_url and page_size 50, and go on from there." % (
+                            workspace.dashed(known), workspace.SETTINGS_TITLE, workspace.dashed(under), conn, workspace.SETTINGS_TITLE))
             if search is None and under:
                 # The settings page may sit beside the parent page, in « Agents » (packs 3.0.5), where a
                 # search narrowed to the parent page does not reach: the whole workspace is searched, and only the settings page
                 # whose recorded parent is --parent is completed.
-                return ("Next: notion-search through %s for \"%s\" with no page_url: a structure whose settings name %s, the page --parent "
+                return ("Next: notion-search through %s for \"%s\" with no page_url and page_size 50: a structure whose settings name %s, the page --parent "
                         "names, as their parent page is completed rather than built twice, and one built elsewhere in the workspace is left "
                         "alone." % (conn, workspace.SETTINGS_TITLE, workspace.dashed(under)))
             if search is None:
@@ -2491,15 +3012,21 @@ def _next_step(run: dict, store: Store, env: Optional[dict]) -> str:
                         "nothing was made. Type the command again with --parent <the page that structure was built under>." % (
                             search["several"], workspace.SETTINGS_TITLE, search["several"]))
             if search.get("page_id"):
-                return "Next: notion-fetch %s, the \"%s\" page the search found." % (search["page_id"], workspace.SETTINGS_TITLE)
+                return "Next: notion-fetch %s, the \"%s\" page %s." % (search["page_id"], workspace.SETTINGS_TITLE, (
+                    "that page lists" if search["page_id"] in (search.get("listed") or []) else "the search found"))
+            last = _last_known(state, store) if search.get("unread") else None
+            if search.get("unread") and not (plan.get("finish") and last):
+                return _settings_unread(search["unread"]) + (_FINISH_AGAIN % last[1] if last else "")
             if search.get("found"):
                 return "Next: notion-fetch the \"%s\" page the search listed (the hook could not read its id), so the workspace is completed rather than built twice." % workspace.SETTINGS_TITLE
             if not state["parent"]:
                 return ("No \"%s\" page was found in this workspace, and no --parent says where to build one. The build stops here: nothing was "
                         "made. To build a new structure, type the command again with --parent <page>." % workspace.SETTINGS_TITLE)
-            adoption = _adoption_step(state, store)
-            if adoption:
-                return adoption
+            step = _structure_reads(state, store) or _no_settings_page(run, state, store, env) or _adoption_step(state, store)
+            if step:
+                return step
+        elif (store.get("search") or {}).get("unread"):
+            return _settings_unread(store.get("search")["unread"])
         else:
             bindings, _ = session.load_bindings(session.binding_folder(env))
             page = (((bindings.get(conn) or {}).get("pages") or {}).get("settings") or {}).get("page_id")
@@ -2512,12 +3039,17 @@ def _next_step(run: dict, store: Store, env: Optional[dict]) -> str:
         return _pages_step(state, store, env)
     existing = [n for n in workspace.build_order(resolved) if n in (state["settings"].get("databases") or {})]
     unread = [n for n in existing if store.get("schema-" + n) is None]
+    if not unread and _import_step(run, store, state):
+        return _next_step(run, store, env)
     if unread:
         beyond = {n: i for n, i in workspace.beyond_pack(state["settings"].get("databases"), resolved).items() if store.get("beyond-" + n) is None}
         first = ("Next: notion-fetch %s: beyond the pack; one in Notion's trash leaves the settings page. Then" % ", ".join(
             "%s (%s)" % (workspace.dashed(i), n) for n, i in beyond.items())) if beyond else "Next:"
         return "%s notion-fetch of each database already in the workspace, for its live schema: %s." % (first, "; ".join(
             "collection://%s (%s)" % (state["ids"][n].get("data_source_id"), n) for n in unread))
+    stop = _before_the_first_write(state, store)
+    if stop:
+        return stop
     for name in workspace.build_order(resolved):
         old = (state["ids"].get(name) or {}).get("formerly")
         if old and not state["journal"].get("renamed-" + name):
@@ -2529,9 +3061,6 @@ def _next_step(run: dict, store: Store, env: Optional[dict]) -> str:
     places = plan.get("places") or {}
     missing = [n for n in absent if n not in _unplaced(resolved, absent, places)]
     if missing:
-        under = [n for n in missing if n not in places]
-        if under and not state["parent"]:
-            return "The databases %s need a parent page, which the settings page does not name: run the command again with --parent <page>." % ", ".join(under)
         name = missing[0]
         db, said = resolved["databases"][name], labels.description(resolved, name)
         done = len(workspace.build_order(resolved)) - len(absent)
@@ -2568,18 +3097,44 @@ def _next_step(run: dict, store: Store, env: Optional[dict]) -> str:
     return _views_step(state, store, env)
 
 
+def _to_make(state: dict) -> List[str]:
+    """The databases this run makes: the pack's that no settings page and no journal knows, but one with no place given (``_unplaced``)."""
+    absent = [n for n in workspace.build_order(state["resolved"]) if n not in state["ids"]]
+    return [n for n in absent if n not in _unplaced(state["resolved"], absent, state["plan"].get("places"))]
+
+
+def _pages_wanted(state: dict) -> List[str]:
+    on = {"core"} | set(state["resolved"]["modules_on"])
+    return [p["name"] for p in state["resolved"]["pages"].values() if p["module"] in on and p["name"] != "settings"]
+
+
+def _before_the_first_write(state: dict, store: Store) -> Optional[str]:
+    """What could stop the run, looked at while nothing is written yet: a parent page nobody named, a database an earlier run made and no
+    settings page knows (``_adoption_step``), a wiki that cannot take the pack's properties or that sits elsewhere (``_wikis_step``). The
+    next read, or the stop; None once the way is clear."""
+    lacking = [n for n in _to_make(state) if n not in (state["plan"].get("places") or {})]
+    if not state["parent"] and lacking:
+        return "The databases %s need a parent page, which the settings page does not name: run the command again with --parent <page>." % ", ".join(lacking)
+    pages = [n for n in _pages_wanted(state) if not (state["pages"].get(n) or {}).get("page_id")]
+    if not state["parent"] and pages:
+        return "The %s page needs a parent page: run the command again with --parent <page>." % pages[0]
+    begun = _to_make(state) or store.get("written-again") or [n for n, e in state["ids"].items() if e.get("new")]
+    return (_adoption_step(state, store) if state["settings"] and begun else None) or _wikis_step(state, store)
+
+
 def _views_to_read(state: dict) -> List[str]:
     """The databases whose views this run reads from a fetch of the database, for the settings
     page's ``view_ids``: every one in a build; in a module or add-entity-type run, the new ones
     and those the settings page lists no view for. A database with no known database id is left
     out (its views stay unlisted, which only makes the guard ask for more fetches)."""
     resolved, book = state["resolved"], state["journal"]
-    names = []
+    names, gained = [], _modules_gained(state)
     for name in workspace.build_order(resolved):
         entry = state["ids"].get(name) or {}
         if not checks.normalize_id(str(entry.get("database_id") or "")) or book.get("views-" + name) is not None:
             continue
-        if state["plan"]["kind"] == "build" or entry.get("new") or not entry.get("view_ids"):
+        if (state["plan"]["kind"] == "build" or entry.get("new") or not entry.get("view_ids")
+                or any(v["module"] in gained or _later(state, v) for v in workspace.view_specs(resolved["databases"][name], resolved))):
             names.append(name)
     return names
 
@@ -2626,27 +3181,40 @@ def _views_todo(state: dict, name: str) -> List[Tuple[dict, Optional[dict], List
     return out
 
 
-def _views_added(state: dict, name: str) -> List[dict]:
-    """The views a pack newer than the workspace's adds (their ``since``) to a database it already has, and that no view there is
-    named after. Its other views are left as they are, one a person deleted included: they are theirs."""
+def _modules_gained(state: dict) -> Set[str]:
+    """The modules this run turns on in a workspace that has a settings page."""
+    return set(state["resolved"]["modules_on"]) - set(state["settings"].get("modules") or []) if state["settings"] else set()
+
+
+def _later(state: dict, view: dict) -> bool:
+    """Whether a view came with a pack later than the one this workspace was built with."""
     built = checks._version(state["settings"].get("pack_version"))
+    return bool(view.get("since") and built and built < checks._version(view["since"]))
+
+
+def _views_added(state: dict, name: str) -> List[dict]:
+    """The views a pack newer than the workspace's adds (their ``since``) to a database it already has, or that a module this run turns
+    on adds there, and that no view there is named after. Its other views are left as they are, one a person deleted included: they are theirs."""
+    gained = _modules_gained(state)
     present = {_view_key(v.get("name")) for v in state["journal"].get("viewnames-" + name) or []}
     refused = _view_refusals(state["journal"], name)
     return [v for v in workspace.view_specs(state["resolved"]["databases"][name], state["resolved"])
-            if v.get("since") and built and built < checks._version(v["since"]) and _view_key(v["name"]) not in present
+            if (_later(state, v) or v["module"] in gained) and _view_key(v["name"]) not in present
             and not (refused.get(_view_key(v["name"])) or {}).get("not_made")]
 
 
-def _added_views_step(state: dict) -> Optional[str]:
-    """Those views, asked once for each database, whose fetch is then asked again for its views' ids."""
+def _added_views_step(state: dict, store: Store) -> Optional[str]:
+    """Those views, asked once a run for each database, whose fetch is then asked again for its views' ids. A run stopped before they are made
+    leaves them to the next, which reads what is there."""
     book, conn = state["journal"], state["connection"]
     for name in workspace.build_order(state["resolved"]):
         entry = state["ids"].get(name) or {}
-        if entry.get("new") or book.get("views-" + name) is None or book.get("viewsadded-" + name):
+        if entry.get("new") or book.get("views-" + name) is None or store.get("viewsadded-" + name):
             continue
         added = _views_added(state, name)
         if added:
-            book.put("viewsadded-" + name, True)
+            store.put("viewsadded-" + name, True)
+            book.put("viewsadded-" + name, [v["name"] for v in added])
             for key in ("views-", "viewbodies-"):
                 book.put(key + name, None)
             return "\n".join(
@@ -2708,7 +3276,7 @@ def _views_step(state: dict, store: Store, env: Optional[dict]) -> str:
         return ("Next, once the views are made: notion-fetch of each database by its database id, so that the settings page records "
                 "its views (a query of a view the binding lists is read as a query of its database): %s." % "; ".join(
                     "%s (%s)" % (workspace.dashed(state["ids"][n]["database_id"]), n) for n in unread))
-    return _added_views_step(state) or labels.step(state) or pagetemplates.step(state) or _pages_step(state, store, env)
+    return _added_views_step(state, store) or labels.step(state) or pagetemplates.step(state) or _pages_step(state, store, env)
 
 
 def _views_left(state: dict) -> List[str]:
@@ -2775,36 +3343,88 @@ def _computed_for(state: dict, store: Store, name: str) -> List[Tuple[str, str]]
     return workspace.computed_statements(db, live) if live is not None else []
 
 
-def _adoption_step(state: dict, store: Store) -> Optional[str]:
-    """On a build from nothing, the pack's databases a stopped build already made under the parent
-    page (another machine's run, whose journal is not here): the parent page is fetched, each
-    child database bearing a pack database's exact name is fetched, and it is adopted when its
-    schema fits the pack (``_fit``), so that nothing is made twice. A database of that name whose
-    schema does not fit, or two of one name, stop the build: nothing is renamed or deleted."""
+def _structure_reads(state: dict, store: Store) -> Optional[str]:
+    """The pages a run looks at before it makes anything: the parent page, and each other page this run would make a database under."""
     parent = checks.normalize_id(str(state.get("parent") or ""))
     if not parent:
         return None
-    read = store.get("parent-read")
+    read, agents = store.get("parent-read"), state["here"].get(AGENTS)
+    if read is None and not state["settings"] and agents and agents not in (store.get("looked") or []) and agents not in state["containers"].values():
+        return ("Next: notion-fetch %s, the page « %s » this machine's binding names, which lists the \"%s\" page. Should Notion refuse it, go on with a "
+                "fetch of %s, the parent page." % (workspace.dashed(agents), AGENTS, workspace.SETTINGS_TITLE, workspace.dashed(parent)))
     if read is None:
         return ("Next: notion-fetch %s, the parent page, so that the pack's databases a stopped build already made under it are "
                 "adopted, not made twice." % workspace.dashed(parent))
+    if read.get("not_a_page"):
+        return _no_plain_page("the parent page", parent, read["not_a_page"], None if state["settings"] else ("beside it", "--parent <that page>"))
+    meant = None if state["settings"] or state["here"] else _meant(
+        parent, read.get("listed") or [], any(c["name"] in _pack_names(state["resolved"]) for c in read.get("children") or []),
+        [_structure(state["binding"])] + (store.get("seen") or []))
+    if meant:
+        return ("The page --parent names, %s, is not the parent page of the workspace it is part of: that one is %s. The build stops here: nothing was made. "
+                "Type the same command again with --parent %s. For a new workspace, --parent names an empty page." % (workspace.dashed(parent), workspace.dashed(meant), workspace.dashed(meant)))
     resolved = state["resolved"]
     # Packs 3.0.5: a container page the admin named (--container) is read too, its databases adopted as the parent's are.
     for container in workspace.containers(resolved):
         page = state["containers"].get(container["name"])
-        if container.get("role") != "parent" and page and page != parent and store.get("container-read-" + container["name"]) is None:
-            return ("Next: notion-fetch %s, the container « %s », so that the pack's databases already under it are adopted, not made "
-                    "twice." % (workspace.dashed(page), container["name"]))
-    order = workspace.build_order(resolved)
-    children = _adoption_children(state, store)
+        if container.get("role") != "parent" and page and page != parent:
+            read = store.get("container-read-" + container["name"])
+            if read is None:
+                return ("Next: notion-fetch %s, the container « %s », so that the pack's databases already under it are adopted, not made "
+                        "twice. Should Notion refuse it, the build stops here, and the person names another page with --container." % (workspace.dashed(page), container["name"]))
+            if read.get("not_a_page"):
+                return _no_plain_page("the container « %s »" % container["name"], page, read["not_a_page"], ("beside the parent page", "--container \"%s=<that page>\"" % container["name"])
+                                      if container["name"] in (state["plan"].get("containers") or {}) else None)
+    for name, page in (state["plan"].get("places") or {}).items():
+        read = store.get("container-read-" + name) if _place_read(state, name) else {}
+        if read is None:
+            return ("Next: notion-fetch %s, the page --place names for %s, so that one already under it is adopted, not made "
+                    "twice." % (workspace.dashed(page), name))
+        if read.get("not_a_page"):
+            return _no_plain_page("the page --place names for %s" % name, page, read["not_a_page"], (
+                "in that wiki or beside it" if read["not_a_page"] == "a wiki" else "where %s goes" % name, "--place \"%s=<that page>\"" % name))
+    return None
+
+
+def _place_read(state: dict, name: str) -> bool:
+    """Whether the page --place names for a database is read: the settings page does not name that database, and a stopped run may have made it there."""
+    return name not in state["ids"] or bool(state["ids"][name].get("new"))
+
+
+def _adoption_step(state: dict, store: Store) -> Optional[str]:
+    """The pack's databases a stopped run already made and no settings page knows (another machine's run, whose journal is not
+    here): the parent page is fetched, and each other page this run would make one under; each child database that bears the exact name
+    of one still to make is fetched, and it is adopted when its schema fits the pack (``_fit``), so that nothing is made twice, by a
+    first build as by an upgrade. A database of that name whose schema does not fit, or two of one name, stop the run: nothing is
+    renamed or deleted. With no settings page, ``_no_settings_page`` has said that they are a stopped build's."""
+    if not checks.normalize_id(str(state.get("parent") or "")):
+        return None
+    step = _structure_reads(state, store)
+    if step:
+        return step
+    resolved, children = state["resolved"], _adoption_children(state, store)
+    listed = {c.get("database_id") for c in children}
+    held = {n: checks.normalize_id(str(e.get("database_id") or "")) for n, e in state["ids"].items()}
+    lost = [n for n, e in state["ids"].items() if e.get("new") and held[n] and held[n] not in listed and store.get("still-" + n) is None]
+    if lost:
+        return _lost(state, lost)
+    unknown = [c["name"] for c in children if c["name"] in {*resolved["databases"], *_pack_names(resolved)} and c["database_id"] not in held.values()] if store.get("written-again") else []
+    if unknown:
+        return ("What %s says is older than the workspace, which holds what it does not know: %s. The build stops here: nothing was made or changed, and those databases stay "
+                "as they are. The person types the same command on the machine /abrain:connect served last, or restores the \"%s\" page from Notion's trash and types it "
+                "without --finish." % (store.get("written-again"), ", ".join(dict.fromkeys(unknown)), workspace.SETTINGS_TITLE))
+    order = [n for n in workspace.build_order(resolved) if n not in state["ids"]] if state["settings"] else workspace.build_order(resolved)
     names = [c["name"] for c in children]
     twice = sorted({n for n in names if n in order and names.count(n) > 1})
+    if twice and not state["settings"]:
+        return ("The parent page and the containers hold two databases named %s, and no settings page says which is this workspace's. "
+                "%s" % (" and ".join(twice), _ways(state, store)))
     if twice:
         return ("The parent page and the containers hold two databases named %s. The build stops here: nothing was made, renamed or deleted. "
-                "In the app, rename, move or remove the one that is not the build's, then type the command again." % " and ".join(twice))
+                "%s" % (" and ".join(twice), _ANOTHER_NAME))
     home = workspace.parent_container(resolved)
     held = {workspace.container_of(resolved, n) for n in names if n in order}
-    if home in held and "Hubs" not in held and workspace.containers(resolved) and not state["containers"].get("Hubs"):
+    if not state["settings"] and home in held and "Hubs" not in held and workspace.containers(resolved) and not state["containers"].get("Hubs"):
         # The parent page holds the back office but no hub, and no settings page names it: the hubs were most likely moved into
         # « Hubs » beside it, and building them again would make them twice.
         return ("The parent page holds databases of the pack's back office (%s) but no hub, and no settings page names it: its hubs may sit "
@@ -2819,11 +3439,137 @@ def _adoption_step(state: dict, store: Store) -> Optional[str]:
         if judged is None:
             return ("Next: notion-fetch %s, the database \"%s\" under the parent page, so that its schema is checked before it is "
                     "adopted." % (workspace.dashed(child["database_id"]), name))
+        if judged.get("misfit") and not state["settings"]:
+            return ("The database \"%s\" on the pages of this structure bears the pack's name but not its schema, so no stopped build left it so: %s. %s" % (
+                        name, "; ".join(judged["misfit"]), _ways(state, store)))
         if judged.get("misfit"):
             return ("The database \"%s\" under the parent page bears the pack's name but not its schema: %s. The build stops here: "
-                    "nothing was made, renamed or deleted. In the app, rename or move that database (or remove it if it is the leftover "
-                    "of an earlier attempt), then type the command again." % (name, "; ".join(judged["misfit"])))
+                    "nothing was made, renamed or deleted. %s" % (name, "; ".join(judged["misfit"]), _ANOTHER_NAME))
     return None
+
+
+_ANOTHER_NAME = ("One that is not this workspace's (somebody's own, or left by an earlier attempt) takes another name in the app, its rows, links and views staying as "
+                 "they are; then the same command is typed again.")
+
+
+def _lost(state: dict, names: List[str]) -> str:
+    """The stop on databases an earlier run made and no page read lists. In the trash, moved, closed to this person or gone cannot be told apart
+    for sure, and each guess made one twice or used one in the trash: the person says."""
+    text = ("An earlier run on this machine made %s, and no page this command reads lists %s any more: in Notion's trash, deleted, moved, closed to this account, or under a "
+            "page the line no longer names. The build stops here: nothing was made or changed. The person takes %s out of the trash or puts %s back" % (
+                (", ".join(names),) + ("it" if len(names) == 1 else "them",) * 3))
+    if state["settings"]:
+        return text + (", then types the same command again. Gone for good: they delete what this machine noted of the unfinished run (the folder %s), and the same "
+                       "command makes a new one." % state["journal"].folder)
+    return text + (", or names the page it is on now (--container, --place), then types the same command again. Or, when nobody has written in these databases "
+                   "yet, they begin again elsewhere: the same command, --parent and --container naming other pages, empty ones.")
+
+
+def _pack_names(resolved: dict) -> set:
+    """Every name a database of this pack has or had, the closed ones among them."""
+    return ({n for name in workspace.build_order(resolved) for n in [name] + list(resolved["databases"][name].get("formerly") or [])}
+            | set(workspace.closed_databases(resolved)))
+
+
+def _own_databases(state: dict) -> set:
+    """The databases this machine's journal says a first build made here itself."""
+    held = [state["journal"].get(k) or {} for k in state["journal"].keys("created-")]
+    return {checks.normalize_id(str(e.get("database_id") or "")) for e in held if not e.get("adopted")} if state["journal"].get("base") is None else set()
+
+
+def _last_known(state: dict, store: Store) -> Optional[Tuple[dict, str]]:
+    """(the settings of this workspace, where they were read) when its page is not to be found: the page in the trash holds them whole, this
+    machine's binding all but what ``workspace.settings_of`` says."""
+    gone = store.get("in-trash")
+    if gone:
+        return gone["settings"], "the one in the trash"
+    return (workspace.settings_of(state["binding"], state["resolved"]), "this machine's binding") if state["here"] else None
+
+
+def _no_settings_page(run: dict, state: dict, store: Store, env: Optional[dict]) -> Optional[str]:
+    """What a build does when no settings page was found, one rule: databases of the pack are a workspace in use and are left alone, until the
+    person says that its page does not exist (--finish). It is then written again from what is known of it; with nothing known, the
+    databases are a stopped first build's, if nobody has written a row in them. Those this machine's journal says it made need no word. None: go on."""
+    names, here = _pack_names(state["resolved"]), state["here"]
+    own = set() if here else _own_databases(state)
+    held = [c for c in _adoption_children(state, store) if c["name"] in names or c["database_id"] in here.get("ids", [])]
+    others = [c for c in held if c["database_id"] not in own]
+    last = _last_known(state, store) if held else None
+    if others and not state["plan"].get("finish") and (last or not own):
+        return ("The page \"%s\" of this workspace was not found, by the search or on the pages read, and its pages hold databases of the pack: %s. %s" % (
+            workspace.SETTINGS_TITLE, ", ".join(dict.fromkeys(c["name"] for c in held)), _ways(state, store)))
+    if last and state["plan"].get("finish"):
+        other = _not_this_run(state["plan"], state["connection"], last[0])
+        if other:
+            return checks._sentence(other)
+        store.put("written-again", last[1])
+        return "The \"%s\" page is written again from what %s says.%s\n%s" % (
+            workspace.SETTINGS_TITLE, last[1], _take_settings(run, store, env, last[0], None), _next_step(run, store, env))
+    for child in others:
+        source = child.get("data_source_id")
+        rows = store.get("rows-%s" % source)
+        if rows is None and source:
+            store.put("rows-asked", source)
+            return ("Next: notion-query-data-sources through %s with data %s, so that a database somebody has written in is never taken for a stopped build's." % (
+                state["connection"], json.dumps({"mode": "rows", "data_source_url": "collection://%s" % workspace.dashed(source), "limit": 3})))
+        if rows or not source:
+            return "No first build left this workspace so: %s holds %s. %s" % (child["name"], rows or "what cannot be read", _ways(state, store, True))
+    if not store.get("pages-taken"):
+        store.put("pages-taken", True)
+        _pages_found(state, [tuple(p) for p in store.get("parent-read").get("pages") or []], [c["name"] for c in held])
+    if state["binding"] and not session.guard_off(env):
+        there = checks.normalize_id(str(state["binding"].get("parent_page_id") or ""))
+        return ("This machine's connection %s is bound to the workspace under %s, and nothing of it is under the page --parent names. The build stops here: nothing was "
+                "made, since the guard would refuse the first row of a new workspace the binding does not know. For that new workspace, the person takes "
+                "the binding file out of its folder (%s), types the same command again, then /abrain:connect; put back, the file serves the other one again%s." % (
+                    state["connection"], workspace.dashed(there) if there else "another page", session.binding_folder(env) / ("%s.json" % state["connection"]),
+                    ". To upgrade that one, --parent %s" % workspace.dashed(there) if there and there != checks.normalize_id(str(state["parent"])) else ""))
+    return None
+
+
+_FINISH_AGAIN = " Gone for good, or not wanted back: the same command typed again with --finish writes that page again from what %s says."
+
+
+def _ways(state: dict, store: Store, worked: bool = False) -> str:
+    """The stop on databases of the pack with no settings page, and what the person does. Never to rename, move or set one aside: they may be a
+    workspace in use. ``worked``: somebody has written in them, so --finish was refused."""
+    gone, last = store.get("in-trash"), _last_known(state, store)
+    text = "The build stops here: nothing was made or changed, and those databases stay as they are. "
+    text += ("That page is in Notion's trash (%s): once a person has restored it there, the same command is typed again." % workspace.dashed(gone["page_id"]) if gone else
+             "The person looks for the \"%s\" page in the app, in « %s », under the parent page, and in Notion's trash, where they restore it; they give its address, "
+             "and a notion-fetch of it goes on from here." % (workspace.SETTINGS_TITLE, AGENTS))
+    if last:
+        return text + _FINISH_AGAIN % last[1]
+    if worked:
+        return text + " Gone for good: the same command typed with --finish on a machine that /abrain:connect bound to this workspace writes it again."
+    return text + ("" if state["plan"].get("finish") else " When a first build stopped before it wrote that page, they type the same command again with --finish.") + (
+        " For a new workspace, --parent and --container name pages that hold no database of these names.")
+
+
+def _rows_seen(state: dict, store: Store, tool_input: dict, response: Any) -> str:
+    """The answer to the query of ``_no_settings_page``: a row a first build does not write itself, or none. "" for another query, and for an
+    answer that lists no result: never read as an empty database."""
+    source = session._query_source(tool_input)[0]
+    listed = (notionread._top_result(response) or {}).get("results")
+    if not source or source != store.get("rows-asked") or store.get("rows-%s" % source) is not None or not isinstance(listed, list):
+        return ""
+    child = next((c for c in _adoption_children(state, store) if c.get("data_source_id") == source), {})
+    catch, db = state["resolved"].get("catch_all") or {}, state["resolved"]["databases"].get(child.get("name")) or {}
+    rows = notionread.parse_rows(response)[0]
+    titles = [str(checks.plain_text(checks._first(props.get(db.get("title")))) or "").strip() for _page, props in rows] + [""] * (len(listed) - len(rows))
+    found = ["« %s »" % t if t else "a row with no title" for t in titles if not (child.get("name") == catch.get("database") and t == catch.get("row"))]
+    store.put("rows-%s" % source, found[0] if found else "")
+    return "Recorded: %s holds %s." % (child.get("name"), found[0] if found else "no row of anybody's")
+
+
+def _no_plain_page(what: str, page: str, found: str, named: Optional[Tuple[str, str]]) -> str:
+    """The stop on a page the databases would go under and that is itself a wiki, or a database. Its fetch lists no child database, and Notion
+    refuses a page made directly under a wiki (« object_not_found », seen with ``notion-create-pages``); a database there was not tried.
+    ``named``: (where the person makes a plain page, the argument that names it), None for a page the settings page records."""
+    return "The run stops here, before its first write: nothing was made. %s (%s) is %s, and a database is made under a plain page. %s, then type the command again%s." % (
+        what[0].upper() + what[1:], workspace.dashed(page), found,
+        "In the app, make a page %s" % named[0] if named else "In the app, undo the wiki (••• › More › Undo wiki)" if found == "a wiki" else "Put a page there again",
+        " with %s" % named[1] if named else "")
 
 
 def _adoption_children(state: dict, store: Store) -> List[dict]:
@@ -2833,6 +3579,9 @@ def _adoption_children(state: dict, store: Store) -> List[dict]:
     for container in workspace.containers(state["resolved"]):
         read = store.get("container-read-" + container["name"]) or {}
         out += [dict(c, under=read.get("page_id")) for c in read.get("children") or []]
+    for name in state["plan"].get("places") or {}:  # there, only the database placed there is this run's
+        read = store.get("container-read-" + name) or {}
+        out += [dict(c, under=read.get("page_id")) for c in read.get("children") or [] if c.get("name") == name]
     return out
 
 
@@ -2851,8 +3600,7 @@ def _fit(state: dict, name: str, schema: Optional[dict]) -> List[str]:
 
 def _pages_step(state: dict, store: Store, env: Optional[dict]) -> str:
     resolved, plan, conn = state["resolved"], state["plan"], state["connection"]
-    on = {"core"} | set(resolved["modules_on"])
-    wanted = [p["name"] for p in resolved["pages"].values() if p["module"] in on and p["name"] != "settings"]
+    wanted = _pages_wanted(state)
     for name in wanted:
         if not (state["pages"].get(name) or {}).get("page_id"):
             if not state["parent"]:
@@ -2869,16 +3617,15 @@ def _pages_step(state: dict, store: Store, env: Optional[dict]) -> str:
     wiki = state["pages"].get("wiki") or {}
     if "wiki" in wanted and wiki.get("page_id") and not wiki.get("data_source_id") and not store.get("wiki-read"):
         return "Next: notion-fetch %s, the wiki page, to record its data source once it is a wiki." % wiki["page_id"]
-    for name, page in (plan.get("wikis") or {}).items():
-        if state["journal"].get("wikiread-" + name) is None:
-            return ("Next: notion-fetch %s, the wiki %s that --wiki names, so that the settings page records its data source (a page not "
-                    "turned into a wiki yet is recorded as a page)." % (workspace.dashed(page), name))
-    columns = _wiki_columns_step(state, store)
+    columns = None if plan.get("skip_schema") else _wiki_columns_step(state, store)
     if columns:
         return columns
     catch = resolved.get("catch_all") or {}
     if catch and not (state["catch"] or {}).get("page_id"):
         ds = (state["ids"].get(catch["database"]) or {}).get("data_source_id")
+        if (state["ids"].get(catch["database"]) or {}).get("adopted") and store.get("catch-read") is None:
+            return "Next: notion-query-data-sources through %s with data %s, so that the catch-all row a stopped build already made is taken, not made twice." % (
+                conn, json.dumps(_catch_query(resolved, ds), ensure_ascii=False))
         props = {resolved["databases"][catch["database"]]["title"]: catch["row"], "Kind": catch.get("kind"), "Status": "Active",
                  "date:Last reviewed:start": workspace.today(), "date:Last reviewed:is_datetime": 0, checks.WRITTEN_BY: "Agent"}
         if resolved["levels"].get("access_property"):
@@ -2911,6 +3658,45 @@ def _pages_step(state: dict, store: Store, env: Optional[dict]) -> str:
     return text
 
 
+def _catch_query(resolved: dict, source: Any) -> dict:
+    """The rows whose title holds the catch-all's: the hook takes the one whose title it is."""
+    catch = resolved["catch_all"]
+    title = resolved["databases"][catch["database"]]["title"]
+    return {"mode": "rows", "data_source_url": "collection://%s" % workspace.dashed(source), "limit": 100, "filter_properties": [title], "filter": {
+        "type": "group", "operator": "and", "filters": [{"type": "property", "property": title, "propertyType": "title", "operator": "string_contains",
+                                                         "value": {"type": "exact", "value": catch["row"]}}]}}
+
+
+def _catch_found(state: dict, store: Store, tool_input: dict, response: Any) -> str:
+    """The answer to ``_catch_query``: the row taken as this structure's, or none, which the build then makes."""
+    catch, resolved = state["resolved"].get("catch_all") or {}, state["resolved"]
+    source = checks.normalize_id(str((state["ids"].get(catch.get("database")) or {}).get("data_source_id") or ""))
+    if not source or session._query_source(tool_input)[0] != source or (state["catch"] or {}).get("page_id"):
+        return ""
+    title = resolved["databases"][catch["database"]]["title"]
+    found = [p for p, props in notionread.parse_rows(response)[0] if str(checks.plain_text(checks._first(props.get(title))) or "").strip() == catch["row"]]
+    store.put("catch-read", True)
+    if not found:
+        return "Recorded: no row %s in %s yet." % (catch["row"], catch["database"])
+    state["journal"].put("page-catch", {"page_id": found[0]})
+    return "Recorded: the catch-all row %s, made by a stopped build, %s." % (catch["row"], found[0])
+
+
+def _pages_found(state: dict, listed: List[Tuple[str, str]], named: List[str]) -> str:
+    """The README and the wiki page a stopped build left under the parent page, taken by their titles when that page also holds databases of the
+    pack: without them, a page of that name is somebody's own."""
+    if not named:
+        return ""
+    said = []
+    for name, title in (("readme", workspace.README_TITLE), ("wiki", _wiki_title(state))):
+        held = [i for t, i in listed if t == title]
+        if name in _pages_wanted(state) and not (state["pages"].get(name) or {}).get("page_id") and len(held) == 1:
+            state["journal"].put("page-" + name, {"page_id": held[0]})
+            state["pages"][name] = {"page_id": held[0]}
+            said.append("the %s page %s" % ("README" if name == "readme" else name, workspace.dashed(held[0])))
+    return " Taken as a stopped build made %s: %s." % ("it" if len(said) == 1 else "them", ", ".join(said)) if said else ""
+
+
 def _recorded_wikis(state: dict) -> List[Tuple[str, str]]:
     """(wiki, data source) of each wiki the settings page records; one the pack ties to a page (the company's main wiki) is there."""
     found = [(w["name"], (state["pages"].get(w["page"]) or {}).get("data_source_id")) for w in workspace.pack_wikis(state["resolved"]) if w.get("page")]
@@ -2923,25 +3709,92 @@ def _recorded_wikis(state: dict) -> List[Tuple[str, str]]:
     return list(out.items())
 
 
-def _wiki_columns_step(state: dict, store: Store) -> Optional[str]:
-    """The properties a pack adds to the wikis a workspace already has (``workspace.wiki_columns``), before the settings page
-    names that pack: from then on the guard counts on them. The other statements of a wiki are a person's."""
+def _wikis_due(state: dict) -> List[Tuple[str, str]]:
+    """The wikis whose properties this run settles (``workspace.wiki_columns``): every recorded one in a build; in another run, those no
+    earlier run settled."""
     wikis = {w["name"]: w for w in workspace.pack_wikis(state["resolved"])}
     built = checks._version(state["settings"].get("pack_version"))
     settled = {checks.normalize_id(str(e.get("data_source_id") or "")) for key in ("wikis", "pages") for e in (state["settings"].get(key) or {}).values()
                if isinstance(e, dict)}
+    out = []
     for name, source in _recorded_wikis(state):
+        if (state["wikis"].get(name) or {}).get(workspace.ASIDE):
+            continue
         added = [checks._version(p["since"]) for p in ((wikis.get(name) or {}).get("properties") or {}).values() if p.get("since")]
-        if not added or (state["plan"]["kind"] != "build" and source in settled and built and built >= max(added)):
-            continue  # an earlier run settled them: a module's switch reads no wiki again
+        if added and not (state["plan"]["kind"] != "build" and source in settled and built and built >= max(added)):
+            out.append((name, source))
+    return out
+
+
+def _wikis_step(state: dict, store: Store) -> Optional[str]:
+    """Each wiki read and judged before the first write. One that cannot take a property of the pack stops the run. So does one that sits
+    outside the parent page and the containers and that this command does not name, when it lacks some: --parent says where the structure
+    is, and a person says for each wiki elsewhere whether it is completed or left. The company's main wiki is the page the build made."""
+    plan = state["plan"]
+    main = checks.normalize_id(str((state["pages"].get("wiki") or {}).get("page_id") or ""))
+    for name, page in (plan.get("wikis") or {}).items():
+        if main and page == main:
+            return ("The run stops here, before its first write: nothing was changed. --wiki names for %s the page of the main wiki (%s), and each wiki is a page "
+                    "of its own. The same command is typed again with %s's own page, or without it." % (name, workspace.dashed(page), name))
+        if store.get("wikiread-" + name) is None:
+            return ("Next: notion-fetch %s, the wiki %s that --wiki names, so that the settings page records its data source (a page not "
+                    "turned into a wiki yet is recorded as a page)." % (workspace.dashed(page), name))
+    wiki = state["pages"].get("wiki") or {}
+    if "wiki" in _pages_wanted(state) and wiki.get("page_id") and not wiki.get("data_source_id") and not store.get("wiki-read"):
+        return "Next: notion-fetch %s, the wiki page, to record its data source once it is a wiki." % wiki["page_id"]
+    due, pages = _wikis_due(state), {n: e.get("page_id") for n, e in state["wikis"].items()}
+    tied = {w["name"] for w in workspace.pack_wikis(state["resolved"]) if w.get("page")}
+    pages.update({n: wiki.get("page_id") for n in tied})
+    unread = [(n, s) for n, s in due if store.get("wikischema-" + s) is None]
+    if unread:
+        name, source = unread[0]
+        return "Next: notion-fetch %s, the wiki %s, for its place and its properties: the pack gives some to every wiki." % (
+            workspace.dashed(pages.get(name)) or "collection://%s" % workspace.dashed(source), name)
+    # A database still to make counts as known: the property that points at it is added once it is there.
+    ids = dict({n: {"data_source_id": "0" * 31 + "1"} for n in workspace.build_order(state["resolved"])}, **state["ids"])
+    inside = {checks.normalize_id(str(i or "")) for i in [state["parent"], *state["containers"].values()]} - {None}
+    stopped, outside = [], []
+    for name, source in due:
+        statements, blocked = workspace.wiki_columns(state["resolved"], name, store.get("wikischema-" + source), ids)
+        if blocked:
+            stopped.append((name, blocked))
+        elif statements and name not in tied and name not in (plan.get("wikis") or {}) and not inside & set(store.get("wikiplace-" + source) or []):
+            outside.append((name, [_column_of(s) for s in statements]))
+    if not stopped and not outside:
+        return None
+    where = lambda n: "%s (%s)" % (n, workspace.dashed(pages.get(n)) or "its page is not recorded")  # noqa: E731
+    said = ["The run stops here, before its first write: nothing was changed."]
+    for name, why in stopped:
+        said.append("The wiki %s cannot take a property of the pack: %s: a person renames that property in the app%s." % (
+            where(name), "; ".join(why), "" if name in tied else ', or leaves the wiki as it is with --wiki "%s=none"' % name))
+    for name, columns in outside:
+        said.append("The wiki %s sits outside the page --parent names, and lacks %s, which the pack gives every wiki: the person says whether it is "
+                    "completed (these properties are added, no page of it changes), with --wiki \"%s=%s\", or left as it is, with --wiki \"%s=none\"." % (
+                        where(name), ", ".join(columns), name, workspace.dashed(pages.get(name)) or "<its page>", name))
+    said.append("Then the same command is typed again, with what was chosen for each%s." % (
+        "; « none » leaves a wiki aside: nothing is written in it, no list asks for it again, and the pages people wrote there stay theirs" if outside or any(n not in tied for n, _w in stopped) else ""))
+    return " ".join(said)
+
+
+def _column_of(statement: str) -> str:
+    """The property a statement adds, or the one whose values it completes."""
+    match = re.search(r'(ADD|ALTER) COLUMN\s+"((?:[^"]|"")+)"', statement)
+    return ("" if match.group(1) == "ADD" else "values of ") + match.group(2).replace('""', '"') if match else statement
+
+
+def _wiki_columns_step(state: dict, store: Store) -> Optional[str]:
+    """The properties a pack adds to the wikis a workspace already has (``workspace.wiki_columns``), once every database is there and
+    before the settings page names that pack: from then on the guard counts on them. ``_wikis_step`` judged them before the first write.
+    The other statements of a wiki are a person's."""
+    for name, source in _wikis_due(state):
         live = store.get("wikischema-" + source)
-        if live is None:
+        if live is None:  # a page this run itself found to be a wiki
             return ("Next: notion-fetch collection://%s, the data source of the wiki %s, for its properties: this pack adds some to every wiki." % (
                 workspace.dashed(source), name))
         statements, blocked = workspace.wiki_columns(state["resolved"], name, live, state["ids"])
         if blocked:
             return ("The wiki %s cannot take a property of the pack: %s. The build stops here, and the settings page keeps its earlier pack: "
-                    "once that is settled, the command is typed again." % (name, "; ".join(blocked)))
+                    "a person renames that property in the app, then the command is typed again." % (name, "; ".join(blocked)))
         left = [s for s in statements if _statement_key(s) not in (store.get("wikisent-" + source) or [])]
         if left:
             return "Next: notion-update-data-source through %s on the wiki %s (data_source_id collection://%s) with the statements:\n%s" % (
@@ -2955,7 +3808,29 @@ def _wiki_schema_seen(store: Store, source: Optional[str], response: Any) -> Opt
     if not schema or schema.get("data_source_id") != source:
         return None
     store.put("wikischema-" + source, schema)
+    database = notionread.parse_database(response)
+    if database:  # its own page's fetch, which says where it sits
+        store.put("wikiplace-" + source, database.get("above") or [])
     return schema
+
+
+def _recorded_wiki_read(run, store, env, response, database) -> Optional[str]:
+    """The note on a fetch of a wiki the settings page records, by its own page, or None when it is not one."""
+    state = _plan_state(run, store, env)
+    found = next((w for s in (database or {}).get("data_source_ids") or [] for w in [_wiki_of_source(state, s)] if w), None)
+    if not found:  # the page the settings page records, since turned back into a page, or into a wiki anew
+        page = (database or {}).get("database_id") or (notionread.page_tag(response) or {}).get("page_id")
+        name = next((n for n, e in state["wikis"].items() if page and e.get("data_source_id") and checks.normalize_id(str(e.get("page_id") or "")) == page), None)
+        if not name:
+            return None
+        source = _wiki_source(response, database)
+        _wiki_schema_seen(store, checks.normalize_id(str(source or "")), response)
+        store.put("wikiread-" + name, {"name": name, "page_id": page, "data_source_id": source})
+        return "Recorded: the wiki %s %s." % (name, "has another data source now, collection://%s" % source if source else
+                                              "is a page again, no longer a wiki: it is recorded as one, until « Turn into wiki » in the app and --wiki")
+    if not _wiki_schema_seen(store, found[1], response):
+        raise _Stop("the properties of the wiki %s could not be read from this fetch: the run stops here, before its first write; report it." % found[0])
+    return "Recorded: the place and the properties of the wiki %s." % found[0]
 
 
 def _wiki_of_source(state: dict, source: Any) -> Optional[Tuple[str, str]]:
@@ -2964,18 +3839,38 @@ def _wiki_of_source(state: dict, source: Any) -> Optional[Tuple[str, str]]:
 
 
 def _settings_done(store: Store, state: dict) -> None:
-    """The settings page now holds every id: the journal is emptied, and the databases this run
-    built, and the views still not made, are kept for the closing note."""
-    store.put("built", [n for n in workspace.build_order(state["resolved"]) if state["ids"].get(n, {}).get("new")])
-    store.put("views-missing", _views_left(state))
-    store.put("templates-left", pagetemplates.left(state))
-    store.put("labels-left", labels.left(state))
-    store.put("computed-refused", _computed_refused(state))
-    store.put("icons-left", _icons_left(state))
-    order = workspace.build_order(state["resolved"])
-    store.put("unplaced", _unplaced(state["resolved"], [n for n in order if n not in state["ids"]], state["plan"].get("places")))
+    """The settings page now holds every id: what the closing note says is kept, and the journal is emptied."""
+    store.put("left", _left(state, store))
     store.put("settings-written", True)
     state["journal"].clear()
+
+
+def _left(state: dict, store: Store) -> dict:
+    """What a run that ends leaves to a person, read from its journal and from the databases it fetched."""
+    resolved, book, order = state["resolved"], state["journal"], workspace.build_order(state["resolved"])
+    built = [n for n in order if state["ids"].get(n, {}).get("new")]
+    gained: Dict[str, List[str]] = {}
+    for name in [n for n in order if n not in built]:
+        sent = [k[len("column:"):] for k in _altered(book, name)[1] if k.startswith("column:")]
+        made = [p for p, _s in _computed_for(state, store, name) if book.get("computed-%s-%s" % (name, p))]
+        if sent or made:
+            gained[name] = sent + made
+    added = {n: held for n in order for held in [book.get("viewsadded-" + n)] if isinstance(held, list)}
+    version = str(state["settings"].get("pack_version") or "")
+    changed = built or gained or added or book.keys("renamed-") or store.keys("wikisent-") or version != str(resolved.get("version"))
+    run = "more" if state["plan"]["kind"] != "build" else "first" if not state["settings"] else "more" if changed else "same"
+    live = {n: (_live_schema(state, store, n) or {}).get("properties") or {} for n in order if n in state["ids"]}
+    conflicts = ["%s, on %s" % (f["detail"], n) for n, props in live.items() if props and n not in built
+                 for f in workspace.diff_database(resolved["databases"][n], {"properties": props}, state["ids"], state["pages"]) if f["kind"] in ("type", "relation-target")]
+    archive = [v for v in book.get("viewbodies-" + TIMELINE) or [] if v.get("name") == "Timeline"]
+    icons = {n: book.get("dbicon-" + n) for n in order}
+    unplaced = _unplaced(resolved, [n for n in order if n not in state["ids"]], state["plan"].get("places"))
+    return {"run": run, "built": built, "gained": gained, "views_added": added, "conflicts": conflicts,
+            "there": {n: list(p) for n, p in live.items()}, "types": {n: [s.get("type") for s in p.values()] for n, p in live.items()},
+            "views_missing": _views_left(state), "templates": pagetemplates.left(state, whole=run == "same"), "labels": labels.left(state),
+            "refused": _computed_refused(state), "icons": _icons_left(state), "unplaced": unplaced,
+            "bare": [n for n in order if n not in unplaced and not checks.same_icon((icons[n] or {}).get("icon"), resolved["databases"][n].get("icon"))],
+            "timeline_filtered": any((v.get("body") or {}).get(k) for v in archive for k in ("advancedFilter", "simpleFilters"))}
 
 
 def _computed_refused(state: dict) -> List[str]:
@@ -2988,31 +3883,38 @@ def _computed_refused(state: dict) -> List[str]:
     return out
 
 
-def _closing(state: dict, problems: List[str], built: Optional[List[str]] = None,
-             views_missing: Optional[List[str]] = None, refused: Optional[List[str]] = None,
-             icons: Optional[List[str]] = None, unplaced: Optional[List[str]] = None, templates: Optional[List[str]] = None,
-             label: Optional[List[str]] = None) -> str:
+def _closing(state: dict, problems: List[str], facts: dict) -> str:
     text = "Each person's /abrain:connect now reads it; the admin's own first."
-    problems = [p for p in problems if p not in {"no data source id for %s" % n for n in unplaced or []}]  # said with its page to make below
+    problems = [p for p in problems if p not in {"no data source id for %s" % n for n in facts.get("unplaced") or []}]  # said with its page to make below
+    lacking = [n for n in state["resolved"]["databases"] if state["plan"].get("skip_schema") and "no data source id for %s" % n in problems]
+    if lacking:  # a module turned off builds nothing: only the build adds what a later pack brings
+        problems = [p for p in problems if p not in {"no data source id for %s" % n for n in lacking}]
+        text += " Not in this workspace yet: %s, which the admin's /abrain:build-workspace adds." % ", ".join(lacking)
     if problems:
         text += " Still incomplete: %s; the command run again completes it." % "; ".join(problems)
     if state["trashed"]:
         text += " Taken off the settings page, being in Notion's trash: %s." % ", ".join(state["trashed"])
-    new = built if built is not None else [n for n in workspace.build_order(state["resolved"]) if state["ids"].get(n, {}).get("new")]
-    acts = _admin_acts(state["resolved"], new, state["plan"]["kind"], list(views_missing or []), refused, icons, unplaced,
-                       _inbox_acts(state, new) + list(label or []) + _layout_acts(state), templates=templates)
+    acts, run = _admin_acts(state, facts), facts.get("run")
     if acts:
-        text += " Left to the admin in the app, in this order: %s." % "; ".join(acts)
-    line = _database_icons_line(state["resolved"], workspace.build_order(state["resolved"]) if state["plan"]["kind"] == "build" else list(new))
-    if line:
-        text += " " + line
+        text += "%s\n%s." % ({"same": " Nothing was left to add. What a person sets in this workspace, whole, in this order (skip what is done; what can be seen "
+                                      "to be done is left out):", "first": " Left to the admin in the app, in this order:"}.get(
+                                          run, " Left to the admin in the app by what this run added, in this order:"), ";\n".join(acts))
+    if run == "more" and state["plan"]["kind"] == "build":
+        text += "\nThis list can be asked for again, with the rest of what a person sets in the workspace: the same line typed again gives it whole."
     return text
 
 
 def _tool_plan(run, store, env, connection, tool, tool_input, response, bindings) -> str:
-    plan = run.get("plan") or {}
-    if connection != plan.get("connection") or not run["apply"]:
+    if connection != (run.get("plan") or {}).get("connection") or not run["apply"]:
         return ""
+    asked = store.get("asked") or ""
+    note = _plan_answer(run, store, env, connection, tool, tool_input, response)
+    return _stuck(run, asked, tool, tool_input, note) or note
+
+
+def _plan_answer(run, store, env, connection, tool, tool_input, response) -> str:
+    """The note on a call's result: what the plan recorded of it, then its next call."""
+    plan = run["plan"]
     resolved = workspace.resolved_pack(plan["pack"], plan["modules"], _packs())
     note = ""
     if tool == "notion-get-self":
@@ -3040,7 +3942,7 @@ def _tool_plan(run, store, env, connection, tool, tool_input, response, bindings
             store.put("search", {"page_id": hits[0] if hits else None, "found": found, "candidates": hits, "tried": []})  # unreadable: fails closed
             note = "Recorded: %s." % ("%d page(s) titled \"%s\", each fetched until one names --parent as its parent page" % (len(hits), workspace.SETTINGS_TITLE)
                                       if hits else "an \"%s\" page among the results" % workspace.SETTINGS_TITLE if found else
-                                      "no \"%s\" page: the workspace is built from nothing" % workspace.SETTINGS_TITLE)
+                                      "no \"%s\" page among the results, which may miss one: the pages of the structure say whether it is new" % workspace.SETTINGS_TITLE)
         elif len(hits) > 1:
             store.put("search", {"page_id": None, "found": True, "several": len(hits)})
             return "abrain %s: Recorded: %d pages titled \"%s\".\n%s" % (run["command"], len(hits), workspace.SETTINGS_TITLE, _next_step(run, store, env))
@@ -3059,27 +3961,40 @@ def _tool_plan(run, store, env, connection, tool, tool_input, response, bindings
     elif tool == "notion-fetch":
         settings = notionread.parse_settings(response)
         database = None if settings else notionread.parse_database(response)
-        wiki_note = None if settings else (_wiki_read(run, store, env, response, database) or _wikis_read(run, store, env, response, database))
-        parent_note = None if (settings or database or wiki_note) else _parent_read(run, store, env, response)
-        icon_note = None if (settings or database or wiki_note or parent_note) else _icon_fetch(run, store, env, response)
-        if wiki_note:
-            note = wiki_note
-        elif parent_note:
-            note = parent_note
-        elif icon_note:
-            note = icon_note
-        elif settings and plan.get("kind") == "build" and _other_structure(plan, settings):
-            held = store.get("search") or {}
-            tried = list(dict.fromkeys(list(held.get("tried") or []) + [notionread.fetched_page_id(response)]))
-            left = [h for h in held.get("candidates") or [] if h not in tried]
-            store.put("search", dict(held, page_id=left[0] if left else None, found=bool(left), tried=tried))
+        try:
+            wiki_note = None if settings else (_wiki_read(run, store, env, response, database) or _wikis_read(run, store, env, response, database)
+                                               or _recorded_wiki_read(run, store, env, response, database))
+        except _Stop as stop:
+            return "abrain %s: %s" % (run["command"], stop)
+        # One page may be asked for more than once (a wiki --wiki names that --place names too, a container, the parent page): its fetch answers for each.
+        listed_note = None if settings or database else _settings_beside(run, store, env, response)
+        parent_note = None if settings else _parent_read(run, store, env, response, database)
+        icon_note = None if settings else _icon_fetch(run, store, env, response, database, new=bool(wiki_note or parent_note))
+        if wiki_note or parent_note or icon_note or listed_note:
+            note = "\n".join(n for n in (wiki_note, parent_note, icon_note, listed_note) if n)
+        elif settings and plan.get("kind") == "build" and (_other_structure(plan, settings) or _in_the_trash(response)):
+            page, left = notionread.fetched_page_id(response), _passed_over(store, response)
             theirs = checks.normalize_id(str(settings.get("parent_page_id") or ""))
-            note = ("this \"%s\" page %s, not the page --parent names: it is left alone and nothing of it is read%s" % (
-                workspace.SETTINGS_TITLE, "belongs to a structure built under another page (%s)" % workspace.dashed(theirs) if theirs else "names no parent page",
-                "" if left else "; no other one was found, so the workspace is built from nothing"))
+            if _other_structure(plan, settings):
+                store.put("seen", (store.get("seen") or []) + ([_structure(settings)] if theirs else []))
+                note = ("this \"%s\" page %s, not the page --parent names: it is left alone and nothing of it is read" % (
+                    workspace.SETTINGS_TITLE, "belongs to a structure built under another page (%s)" % workspace.dashed(theirs) if theirs else "names no parent page"))
+            else:
+                store.put("in-trash", {"page_id": page, "settings": settings})
+                note = "this \"%s\" page is this workspace's, and it is in Notion's trash" % workspace.SETTINGS_TITLE
+            note += "" if left else "; the search found no other one, and may miss one: the pages of the structure say whether it is new"
+        elif settings and _not_this_run(plan, connection, settings):
+            return "abrain %s: %s" % (run["command"], _not_this_run(plan, connection, settings))
         elif settings:
-            store.put("settings", {"settings": settings, "page_id": notionread.fetched_page_id(response)})
-            note = "Recorded: the present settings, %d databases." % len(settings.get("databases") or {})
+            note = "Recorded: the present settings, %d databases.%s" % (len(settings.get("databases") or {}), _take_settings(
+                run, store, env, settings, notionread.fetched_page_id(response)))
+        elif not store.get("settings") and not database and (_titled_settings(response) or (store.get("search") is None and notionread.fetched_page_id(response)
+                                                                                     and notionread.fetched_page_id(response) == _plan_state(run, store, env)["here"].get("settings"))):
+            page = notionread.fetched_page_id(response)
+            _passed_over(store, response)
+            if store.get("search") is not None:
+                store.put("search", dict(store.get("search"), unread=list(store.get("search").get("unread") or []) + [page]))
+            note = "the page \"%s\" %s holds no settings that can be read" % (workspace.SETTINGS_TITLE, workspace.dashed(page))
         elif database:
             state = _plan_state(run, store, env)
             beyond = next((n for n, i in workspace.beyond_pack(state["settings"].get("databases"), resolved).items() if i == database["database_id"]), None)
@@ -3107,6 +4022,11 @@ def _tool_plan(run, store, env, connection, tool, tool_input, response, bindings
                         break
             if not note:
                 return ""
+    elif tool == "notion-query-data-sources":
+        state = _plan_state(run, store, env)
+        note = _rows_seen(state, store, tool_input, response) or _catch_found(state, store, tool_input, response)
+        if not note:
+            return ""
     elif tool == "notion-create-database":
         created = notionread.parse_created_database(response)
         title = str(tool_input.get("title") or "").strip()
@@ -3118,6 +4038,7 @@ def _tool_plan(run, store, env, connection, tool, tool_input, response, bindings
                     "is not recorded yet. Do not create it again: notion-fetch the database this call made (its address is in the call's "
                     "result), and the hook records it." % (run["command"], name))
         _plan_journal(run, env).put("created-" + name, dict(created, name=name))
+        store.put("still-" + name, True)  # this run's own: the pages read before it do not list it
         note = "Recorded: %s, data source collection://%s." % (name, created["data_source_id"])
     elif tool == "notion-update-data-source":
         state = _plan_state(run, store, env)
@@ -3215,6 +4136,8 @@ def _wiki_read(run, store, env, response, database) -> Optional[str]:
     if source:
         state["journal"].put("page-wiki", {"page_id": wiki["page_id"], "data_source_id": source})
         return "Recorded: the wiki's data source, collection://%s." % source
+    if wiki.get("data_source_id") and database is None and notionread.page_tag(response):  # recorded as a wiki, since turned back into a page
+        store.put("wiki-undone", True)
     return "The wiki page is not a wiki yet (no data source): \"Turn into wiki\" is a person's act in the app; /abrain:module wiki on afterwards records it."
 
 
@@ -3237,7 +4160,7 @@ def _wikis_read(run, store, env, response, database) -> Optional[str]:
         return None
     source = _wiki_source(response, database)
     _wiki_schema_seen(store, checks.normalize_id(str(source or "")), response)
-    _plan_journal(run, env).put("wikiread-" + name, {"name": name, "page_id": fetched, "data_source_id": source})
+    store.put("wikiread-" + name, {"name": name, "page_id": fetched, "data_source_id": source})
     if source:
         return "Recorded: the wiki %s, data source collection://%s." % (name, source)
     return ("Recorded: %s as a page: it is not a wiki yet (no data source). \"Turn into wiki\" is a person's act in the app; the command "
@@ -3264,7 +4187,7 @@ def _adopt(run, store, env, state, database, schema) -> str:
             store.put("adopt-" + listed["name"], {"misfit": wrong})
             return "Not adopted: the database %s under the parent page: %s." % (listed["name"], "; ".join(wrong))
     name = next((n for n in workspace.build_order(state["resolved"]) if n == title and n not in state["ids"]), None)
-    home = workspace.home_page(state["resolved"], name, state["containers"], state.get("parent")) if name else None
+    home = ((state["plan"].get("places") or {}).get(name) or workspace.home_page(state["resolved"], name, state["containers"], state.get("parent"))) if name else None
     if not name or not database.get("data_source_ids") or not home or database.get("parent_page_id") != home or database.get("deleted"):
         return ""
     misfit = _fit(state, name, schema)
@@ -3281,6 +4204,7 @@ def _adopt(run, store, env, state, database, schema) -> str:
         state["journal"].put("viewsgiven-" + name, True)
     state["journal"].put("created-" + name, entry)
     store.put("adopt-" + name, {"adopted": True})
+    store.put("still-" + name, True)
     if child:
         state = _plan_state(run, store, env)
         _record_views(state, name, state["ids"][name], database)
@@ -3296,6 +4220,7 @@ def _record_views(state: dict, name: str, entry: dict, database: dict) -> str:
     book = state["journal"]
     book.put("views-" + name, views)
     book.put("viewnames-" + name, [{"name": v.get("name")} for v in own])
+    book.put("dbicon-" + name, {"icon": database.get("icon")})
     book.put("viewbodies-" + name, [{"view_id": v.get("view_id"), "name": v.get("name"), "body": v.get("body") or {}} for v in own])
     labels.seen(state, name, database)
     found = pagetemplates.seen(state, name, database)
@@ -3307,31 +4232,94 @@ def _record_views(state: dict, name: str, entry: dict, database: dict) -> str:
     return text + found
 
 
-def _parent_read(run, store, env, response) -> Optional[str]:
-    """The fetch of the parent page the adoption step asked for, or of a container page (packs 3.0.5): its child databases."""
+def _not_this_run(plan: dict, connection: str, settings: dict) -> str:
+    """The stop on settings this run would write wrong: those of another pack than its own, or of a later one, whose novelties this plugin would
+    leave out. "" when it goes on."""
+    held, newer = settings.get("pack"), checks.newer_note(connection, settings, _packs())
+    if held and held != plan["pack"]:
+        return ("this workspace is built with the %s pack, and this run is for the %s one. The build stops here: nothing was made or changed. This workspace's build is typed "
+                "with --pack %s; a workspace of the %s pack is another one, and --parent names an empty page for it." % (held, plan["pack"], held, plan["pack"]))
+    return newer + ". Nothing was written." if newer else ""
+
+
+def _take_settings(run, store, env, settings: dict, page_id: Optional[str]) -> str:
+    """The settings this run goes by, from their page, or from what is known of it when ``page_id`` is None: the page is then written anew."""
+    _journal_follows(_plan_journal(run, env), run["plan"], settings)
+    settings = session.with_import(settings)
+    store.put("settings", {"settings": settings, "page_id": page_id})
+    return _keep_modules(run, store, _modules_of(run["plan"], settings))
+
+
+def _passed_over(store: Store, response: Any) -> bool:
+    """A settings page read and not taken: the next one the search found. Whether there is one, or the search itself is still to make, this page
+    being the one the binding names."""
+    held, page = store.get("search"), notionread.fetched_page_id(response)
+    if held is None:
+        store.put("bound-read", True)
+        return True
+    tried = list(dict.fromkeys(list(held.get("tried") or []) + [page]))
+    left = [h for h in held.get("candidates") or [] if h not in tried]
+    store.put("search", dict(held, page_id=left[0] if left else None, found=bool(left), tried=tried))
+    return bool(left)
+
+
+def _settings_beside(run, store, env, response) -> Optional[str]:
+    """The "abrain settings" page a page of the structure lists (the parent page, a container the command names, the « Agents » the binding
+    names), read while the search has found none: the next one to fetch. A search may miss a page; the page it sits on lists it."""
+    held = store.get("search")
+    if run["plan"].get("kind") != "build" or store.get("settings") or held is None or held.get("page_id"):
+        return None
+    state = _plan_state(run, store, env)
+    fetched = notionread.fetched_page_id(response)
+    ours = {checks.normalize_id(str(i or "")) for i in [state.get("parent"), state["here"].get(AGENTS), *state["containers"].values()]}
+    if not fetched or fetched not in ours or fetched in (store.get("looked") or []):
+        return None
+    store.put("looked", list(store.get("looked") or []) + [fetched])
+    found = [i for i in _settings_listed(response) if i not in (held.get("tried") or [])]
+    if found:
+        store.put("search", dict(held, page_id=found[0], found=True, candidates=list(held.get("candidates") or []) + found, listed=found))
+        return "Recorded: this page lists an \"%s\" page the search missed, %s." % (workspace.SETTINGS_TITLE, workspace.dashed(found[0]))
+    return "Recorded: this page lists no \"%s\" page." % workspace.SETTINGS_TITLE if fetched == state["here"].get(AGENTS) else None
+
+
+def _parent_read(run, store, env, response, database=None) -> Optional[str]:
+    """The fetch of the parent page the adoption step asked for, or of a container page (packs 3.0.5): its child databases. ``database``: what the
+    fetch showed when the page is a wiki or a database, on which that step stops (``_no_plain_page``)."""
     state = _plan_state(run, store, env)
     parent = checks.normalize_id(str(state.get("parent") or ""))
-    fetched = notionread.fetched_page_id(response)
+    fetched = (database or {}).get("database_id") or notionread.fetched_page_id(response)
+    found = {"not_a_page": "a wiki" if database.get("wiki") else "a database"} if database else {}
+    said = []
+    for name, page in (state["plan"].get("places") or {}).items():
+        if page == fetched and _place_read(state, name) and store.get("parent-read") is not None and store.get("container-read-" + name) is None:
+            children = notionread.parse_child_databases(response)
+            store.put("container-read-" + name, dict({"page_id": page, "children": children}, **found))
+            said.append("Recorded: the page --place names for %s %s." % (name, "is " + found["not_a_page"] if found else "holds one already" if name in [
+                c["name"] for c in children] else "holds none yet"))
     for container in workspace.containers(state["resolved"]):
         page = state["containers"].get(container["name"])
         if (container.get("role") != "parent" and page and page == fetched and page != parent and store.get("parent-read") is not None
                 and store.get("container-read-" + container["name"]) is None):
             children = notionread.parse_child_databases(response)
-            store.put("container-read-" + container["name"], {"page_id": page, "children": children})
+            store.put("container-read-" + container["name"], dict({"page_id": page, "children": children}, **found))
             named = [c["name"] for c in children if c["name"] in workspace.build_order(state["resolved"])]
-            return "Recorded: the container « %s » holds %d database(s)%s." % (
-                container["name"], len(children), (", named as pack databases: %s" % ", ".join(named)) if named else "")
-    if not parent or store.get("parent-read") is not None or fetched != parent:
-        return None
+            said.append("Recorded: the container « %s » %s." % (container["name"], "is " + found["not_a_page"] if found else "holds %d database(s)%s" % (
+                len(children), (", named as pack databases: %s" % ", ".join(named)) if named else "")))
+    if said or not parent or store.get("parent-read") is not None or fetched != parent:
+        return "\n".join(said) or None
     children = notionread.parse_child_databases(response)
-    store.put("parent-read", {"children": children})
+    pages = notionread.parse_child_pages(response)
+    store.put("parent-read", dict({"children": children, "pages": pages, "listed": [c["database_id"] for c in children] + [i for _t, i in pages]}, **found))
+    if found:
+        return "Recorded: the parent page is %s." % found["not_a_page"]
     known, icon = notionread.page_icon(response)
     if known:
         _icon_seen(state, "parent", icon)
     order = workspace.build_order(state["resolved"])
     named = [c["name"] for c in children if c["name"] in order]
-    return "Recorded: the parent page holds %d database(s)%s." % (
-        len(children), (", %s of them named as pack databases: %s" % (len(named), ", ".join(named))) if named else ", none named as a pack database")
+    return "Recorded: the parent page holds %d database(s)%s.%s" % (
+        len(children), (", %s of them named as pack databases: %s" % (len(named), ", ".join(named))) if named else ", none named as a pack database",
+        _pages_found(state, pages, named) if state["settings"] else "")  # with no settings page, once the databases are known to be a build's
 
 
 def _add_columns(tool_input: dict) -> List[Tuple[str, str]]:
@@ -3571,23 +4559,27 @@ def _icon_seen(state: dict, key: str, icon: Optional[str], how: str = "fetched")
     return ""
 
 
-def _icon_fetch(run, store, env, response) -> str:
-    """The note on a fetch of a page this run gives an icon to (asked by the icons step)."""
+def _icon_fetch(run, store, env, response, database=None, new: bool = False) -> str:
+    """The note on a fetch of a page this run gives an icon to (asked by the icons step). A page since turned into a wiki is a ``database``:
+    its icon is the admin's. ``new``: only an icon not read yet, on a fetch another step asked for."""
     state = _plan_state(run, store, env)
-    page_id = notionread.fetched_page_id(response)
+    page_id = (database or {}).get("database_id") or notionread.fetched_page_id(response)
+    said = []
     for target in _icon_targets(state):
-        if target["kind"] == "page" and checks.normalize_id(target["id"]) == page_id:
-            known, icon = notionread.page_icon(response)
-            if not known:
-                state["journal"].put("icon-" + target["key"], {"icon": None, "how": "unknown"})
-                return "Recorded: the fetch of %s names no icon (not even null): it is sent as the pack gives it." % target["label"]
-            _icon_seen(state, target["key"], icon)
-            if target.get("container"):
-                content = notionread.page_content(response)
-                first = "callout" if content and "<callout" in content.lstrip()[:200] else "empty" if content is not None and not content.strip() else "other"
-                state["journal"].put("callout-" + target["container"], first)
-            return "Recorded: the icon of %s is %s." % (target["label"], icon or "none")
-    return ""
+        if target["kind"] != "page" or checks.normalize_id(target["id"]) != page_id or (new and state["journal"].get("icon-" + target["key"]) is not None):
+            continue
+        known, icon = (True, database.get("icon")) if database else notionread.page_icon(response)
+        if not known:
+            state["journal"].put("icon-" + target["key"], {"icon": None, "how": "unknown"})
+            said.append("Recorded: the fetch of %s names no icon (not even null): it is sent as the pack gives it." % target["label"])
+            continue
+        _icon_seen(state, target["key"], icon, how="database" if database else "fetched")
+        if target.get("container") and not database:
+            content = notionread.page_content(response)
+            first = "callout" if content and "<callout" in content.lstrip()[:200] else "empty" if content is not None and not content.strip() else "other"
+            state["journal"].put("callout-" + target["container"], first)
+        said.append("Recorded: the icon of %s is %s%s." % (target["label"], icon or "none", " (the page is a wiki: its icon is the admin's to set)" if database else ""))
+    return "\n".join(said)
 
 
 def _callout_text(container: dict) -> str:
@@ -3618,6 +4610,8 @@ def _icon_differs(state: dict, target: dict) -> bool:
     held = state["journal"].get("icon-" + target["key"]) or {}
     if held.get("how") in ("refused", "database"):  # a database's icon is never sent
         return False
+    if state["settings"] and held.get("how") == "fetched" and held.get("icon"):
+        return False  # a workspace already built: an icon there is somebody's choice, the pack's fills only a missing one
     return not checks.same_icon(held.get("icon"), target["icon"]) and held.get("how") != "set"
 
 
@@ -3709,7 +4703,7 @@ def _database_icons_line(state_or_resolved: dict, names: Optional[List[str]] = N
     if native:  # packs 3.0.5: the hidden bases take Notion's own icons, named as the Icons tab shows them
         items.append("Notion icons (the Icons tab), %s" % ", ".join(native))
     return ("Database icons, set by the admin (in the app, or through Notion's REST API), not by this build (the hosted Notion tool "
-            "keeps none): %s." % "; ".join(items))
+            "keeps none): %s" % "; ".join(items))
 
 
 def _native_words(icon: str) -> str:
@@ -3954,8 +4948,11 @@ def _tool_open(run, store, env, connection, tool, tool_input, response, bindings
                                                estimates=store.get("estimates") or {}, excepted=run.get("excepted") or [], sensitive=sensitive)
         widen_here = [w for w in widen if w["database"] == name]
         keep_here = [k for k in keep if k["database"] == name]
+        more = "" if not has_more else (" (the first ones only: the ones widened drop out, so the same query then gives more; those kept stay in it)" if widen_here else
+                                        " (the first ones only, and none is to widen, so the same query would give them again: a narrower filter, by date for "
+                                        "instance, reaches the others)")
         lines = ["abrain open, %s: %d row(s) read%s; %d to widen to %s, %d kept." % (
-            name, len(rows), " (the first ones only: query again for the rest)" if has_more else "", len(widen_here),
+            name, len(rows), more, len(widen_here),
             ", ".join(run["target"]), len(keep_here))]
         if run.get("project"):
             lines.extend(_open_project_row(run["project"], name, rows, sensitive, bool(has_more)))

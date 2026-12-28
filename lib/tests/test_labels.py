@@ -14,11 +14,11 @@ import notionread
 import workspace
 from test_build_replay import Replay as _Replay
 
-KEPT = ["Timeline / Evidence", "Decisions", "Facts & Beliefs", "Sources", "Agent Memory"]
+KEPT = ["Timeline / Evidence", "Decisions", "Facts & Beliefs", "Sources"]
 
 
 class TestThePacksSayWhichDatabases(unittest.TestCase):
-    def test_the_five_databases_of_both_packs(self):
+    def test_the_four_databases_of_both_packs(self):
         for name in PACKS:
             resolved = workspace.resolved_pack(name, workspace.default_modules(name, PACKS), PACKS)
             with self.subTest(name):

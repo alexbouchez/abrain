@@ -1,12 +1,10 @@
 # Meetings
 
-One row per meeting or call, written once: it is the evidence that the Timeline / Evidence rows of the entities it changed cite. A row written by a recorder's connector waits with Processed unticked until it is processed here.
+One row per meeting or call, a recorder's own row included. « I agreed it with Ines » names none.
 
 ## The row
 
-Find it by date and title, or create it: Title; Date with its time; Kind and Source (where the notes come from), from the values the pack declares; Recording (the recorder's link; the audio stays there); Duration (min); Author and Written by as `writes.md` says. Attendees are People rows, resolved as `entities.md` says; Speakers (raw) keeps the recorder's labels. Link every entity present: each project, client and person it concerned or that took part, not only the one whose state it changed. A meeting known only from what the person reports in a conversation gets its row too: Source `Notes`, the day alone when no time is given, no transcript; the conversation's Sources row never stands in for it.
-
-With several workspaces bound, the meeting follows its main entity; a part that belongs to another workspace is written there as its own row, with no link across.
+Find it by date and title, or create it: Title; Date with its time; Kind (`Client meeting`, `Call`, `Workshop`, `Internal`, `Review` or `Recording`); Source, where the notes come from (`Recorder`, `Notion notetaker`, `Notes` or `Calendar`); Recording (the recorder's link); Duration (min); Author and Written by as `writes.md` says. Attendees are People rows (none: `entities.md`); Speakers (raw) keeps the recorder's labels. Link each project, client and person it concerned or that took part, not only the one whose state it changed. One known only from what the person reports here gets its row too: Source `Notes`, the day alone when no time is given, no transcript; the conversation's Sources row never stands in for it.
 
 ## The page
 
@@ -14,12 +12,10 @@ In this order: our analysis; attendees; key decisions; action items; connections
 
 ## What came out of it
 
-Each pointing back to the meeting:
+- Each decision, value or opinion it brought has its own row, whose Evidence meeting is this one.
+- A Timeline / Evidence row only for what happened there beside them (a vote, an incident, a demonstration that failed), all of it in one, linked to every entity it concerns: the meeting itself is this row.
+- Each action is a task (`tasks.md`), Raised in set to this meeting.
 
-- each entity whose state it changed: ingested, one Timeline / Evidence row citing this row and linked to every entity it changed (GBrain's timeline merge), however many points;
-- each action: a task (`tasks.md`), with Raised in set to this meeting;
-- documentation it settles for certain: the entity's wiki page (`knowledge.md`), with this row in the page's `Sources`.
+## The end
 
-## Access and the end
-
-Company workspace: the company group by default; narrower only when the meeting is Sensitive or personal, or a client restricts it, then the people who need it. It is set by the person who held it, through their own session. Tick Processed once every entity it changed has its timeline row and every action has its task.
+In a company workspace, Access is the company group by default (`writes.md`), set through the session of the person who held the meeting. Tick Processed once every decision, fact and event has its row and every action its task.

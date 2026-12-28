@@ -110,11 +110,10 @@ class TestTheRowsItWritesAlone(RightsCase):
         self.assertEqual(write(Parent=[PROJECT_2]), "ask")  # the link shows on the other project's page
         self.assertEqual(write(Tasks=[THING]), "ask")       # and would make another's task its own
 
-    def test_agent_memory(self):
-        lesson = {"Observation": "x", "Agent": [url(REGISTRY_ROW)]}
-        self.assertEqual(self.new("Agent Memory", lesson), "allow")
-        self.assertEqual(self.new("Agent Memory", dict(lesson, Project=[PROJECT_2])), "ask")
-        self.assertEqual(self.new("Agent Memory", dict(lesson, Agent=[new_id("ab99")])), "ask")
+    def test_documents(self):
+        plan = {"Title": "Launch plan", "Kind": "Plan", "Status": "Draft"}
+        self.assertEqual(self.new("Documents", dict(plan, Projects=[PROJECT])), "allow")
+        self.assertEqual(self.new("Documents", dict(plan, Projects=[PROJECT_2])), "ask")
 
     def test_what_is_nobodys_is_asked(self):
         self.assertEqual(self.new("Brand Kit", {"Name": "Logo"}), "ask")

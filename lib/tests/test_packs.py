@@ -16,18 +16,18 @@ ARCHIVE = "Timeline / Evidence"  # the old Memory database, renamed in place by 
 OLD_ARCHIVE_NAMES = ["Memory archive (old OS)", "Memories", "Memory"]
 
 COMPANY_DATABASES = {"Projects", "People", "Organizations", "Deals", "Concepts", "Tasks", ARCHIVE, "Decisions", "Facts & Beliefs",
-                     "Agent Memory", "Confidential register", "Meetings", "Sources", "Content", "Brand Kit", "Agents registry",
+                     "Documents", "Confidential register", "Meetings", "Sources", "Content", "Brand Kit", "Agents registry",
                      "Générations", "Inbox"}  # the video module's base; the drops /abrain:digest reads
-PERSONAL_DATABASES = {"Dossiers", "People", "Organizations", "Tasks", ARCHIVE, "Decisions", "Facts & Beliefs", "Agent Memory",
+PERSONAL_DATABASES = {"Dossiers", "People", "Organizations", "Tasks", ARCHIVE, "Decisions", "Facts & Beliefs", "Documents",
                       "Meetings", "Sources", "Content", "Agents registry", "Inbox"}
 RECORDS = {"Tasks", ARCHIVE, "Meetings", "Sources", "Content"}  # the record databases that existed before v3
-NEW = {"company": {"Decisions", "Facts & Beliefs", "Agent Memory", "Confidential register", "Générations", "Inbox"},
-       "personal": {"Decisions", "Facts & Beliefs", "Agent Memory", "Inbox"}}
+NEW = {"company": {"Decisions", "Facts & Beliefs", "Documents", "Confidential register", "Générations", "Inbox"},
+       "personal": {"Decisions", "Facts & Beliefs", "Documents", "Inbox"}}
 HUBS = {"company": {"Projects", "People", "Organizations", "Deals", "Concepts"}, "personal": {"Dossiers", "People", "Organizations"}}
-COMPANY_COUNTS = {"databases": 18, "fields": 423, "relations": 128, "two_way_relations": 56, "inverse_properties": 54,
-                  "closed_selects": 90, "required_fields": 93, "rules": 18, "views": 84}
-PERSONAL_COUNTS = {"databases": 13, "fields": 273, "relations": 72, "two_way_relations": 26, "inverse_properties": 26,
-                   "closed_selects": 57, "required_fields": 54, "rules": 17, "views": 50}
+COMPANY_COUNTS = {"databases": 18, "fields": 435, "relations": 138, "two_way_relations": 57, "inverse_properties": 55,
+                  "closed_selects": 89, "required_fields": 92, "rules": 15, "views": 81}
+PERSONAL_COUNTS = {"databases": 13, "fields": 282, "relations": 78, "two_way_relations": 27, "inverse_properties": 27,
+                   "closed_selects": 56, "required_fields": 53, "rules": 14, "views": 47}
 SENSITIVE_VALUES = ["None", "HR and pay", "Health", "Personal data", "Money and legal", "Client confidence"]
 # GBrain's base pack link types at 555ccfb (src/core/schema-pack/base/gbrain-base-v2.yaml L425-L467) and its takes kinds (L50-L54).
 GBRAIN_LINK_TYPES = ["partner_of", "relates_to", "mentions", "discusses", "owes_to", "awaiting_reply_from", "founded", "works_at",
@@ -50,7 +50,7 @@ def resolved_with_structure(name, modules=None, as_declared=True):
     return workspace.resolved_pack(name, modules, PACKS, as_declared=as_declared)
 
 
-VERSIONS = {"company": "3.0.12", "personal": "3.0.13"}
+VERSIONS = {"company": "3.2.0", "personal": "3.2.0"}
 MARKED_SINCE = {"company": "3.0.8", "personal": "3.0.9"}  # the packs that gave « Written by » to the entity databases
 
 
@@ -179,6 +179,17 @@ class TestCompanyPack(unittest.TestCase):
         self.assertEqual({p for p, s in self.db["Concepts"]["properties"].items() if s.get("inverse_of", "").endswith(".Terms")},
                          {"Tasks", "Meetings", "Sources", "Content"})  # one back side per record, the Glossary's
 
+    def test_a_property_nobody_is_asked_for_is_known_where_it_is_and_missed_nowhere(self):
+        """Level: a workspace that has it keeps it and is told nothing; one that has not is not asked to make it."""
+        db = self.db["Decisions"]
+        live = {"properties": {n: {"type": s["type"]} for n, s in db["properties"].items() if s["active"]}}
+        self.assertIn("Level", live["properties"])
+        without = {"properties": {n: s for n, s in live["properties"].items() if n != "Level"}}
+        for held in (live, without):
+            self.assertEqual([f for f in workspace.diff_database(db, held, {}) if f["property"] == "Level"], [])
+        self.assertEqual([s for s in workspace.hand_steps(db) if "Level" in s], [])
+        self.assertTrue([s for s in workspace.hand_steps(self.db["Projects"]) if "Open tasks" in s])  # the others still are
+
     def test_tasks_exactly_one_project(self):
         projects = self.db["Tasks"]["properties"]["Projects"]
         self.assertEqual((projects["limit"], projects["required"]), (1, True))
@@ -264,7 +275,6 @@ class TestPersonalPack(unittest.TestCase):
             with self.subTest(name):
                 self.assertEqual([p for p in props if props[p].get("linked")], ["Dossiers", "People", "Organizations"])
                 self.assertEqual(props["Parent dossier"]["type"], "rollup")
-        self.assertNotIn("Parent dossier", self.db["Agent Memory"]["properties"])  # unlinked: no Dossiers to roll up
         tasks = self.db["Tasks"]["properties"]["Dossiers"]
         self.assertEqual((tasks["limit"], tasks["required"]), (1, True))
 
@@ -314,8 +324,7 @@ class TestTheRegistryRecordsTheEntities(unittest.TestCase):
 
 class TestRetiredModules(unittest.TestCase):
     """Packs 2.4.0 retired agent-memory and routines: a settings page or a binding that
-    still names one resolves without it, so the guard still judges its writes, and the resolved pack says which it named. 3.0.0's
-    Agent Memory database is core, not that module."""
+    still names one resolves without it, so the guard still judges its writes, and the resolved pack says which it named."""
 
     def test_a_retired_name_drops_out(self):
         for name, base in (("company", ["crm", "content", "wiki"]), ("personal", ["content"])):
@@ -325,7 +334,6 @@ class TestRetiredModules(unittest.TestCase):
                 self.assertEqual(old["modules_on"], sorted(base))
                 self.assertEqual(old["modules_retired"], ["agent-memory", "routines"])
                 self.assertEqual(resolved(name, base)["modules_retired"], [])
-                self.assertEqual(old["databases"]["Agent Memory"]["module"], "core")
         with self.assertRaises(checks.PackError):
             resolved("company", ["crm", "nonsense"])  # a name never declared is still refused
         clash = dict(PACKS["company"], retired_modules={"crm": "x"})
@@ -374,7 +382,7 @@ class TestExtends(unittest.TestCase):
         pack = checks.resolve_pack(child, None, catalog)
         self.assertIn("Properties", pack["databases"])
         self.assertEqual(pack["databases"][ARCHIVE]["properties"]["Properties"]["to"], "Properties")
-        self.assertNotIn("Properties", pack["databases"]["Agent Memory"]["properties"])  # unlinked
+        self.assertNotIn("Properties", pack["databases"]["Inbox"]["properties"])  # a catalogue is linked to nothing
         self.assertEqual(pack["databases"]["People"]["properties"]["Relationship"]["values"], ["Family", "Neighbour"])
         self.assertIn("Phone", pack["databases"]["People"]["properties"])
         # default_on is child-only, as GBrain's phases are: only what the child switches on is on.
@@ -393,7 +401,7 @@ class TestExtends(unittest.TestCase):
 class TestTheFolderProperty(unittest.TestCase):
     """The Folder property: plain text, the sub-path of the old folder a record came from, on
     every record database the import writes and on the entity database that carries a perimeter (Projects, Dossiers); filled
-    by the import, never required, never guarded. Timeline / Evidence and Decisions carry it hidden; Facts & Beliefs, Agent Memory and the register, which the import never writes, have none."""
+    by the import, never required, never guarded. Timeline / Evidence and Decisions carry it hidden; Facts & Beliefs, Documents and the register, which the import never writes, have none."""
     ENTITY = {"company": "Projects", "personal": "Dossiers"}
 
     def test_the_databases_that_gain_it(self):
@@ -403,7 +411,7 @@ class TestTheFolderProperty(unittest.TestCase):
             with self.subTest(name):
                 self.assertEqual(gain, RECORDS | {"Decisions", self.ENTITY[name]})
                 self.assertTrue(all("Original path" in pack["databases"][d]["properties"] for d in gain))
-                self.assertFalse(gain & {"People", "Organizations", "Agents registry", "Brand Kit", "Facts & Beliefs", "Agent Memory",
+                self.assertFalse(gain & {"People", "Organizations", "Agents registry", "Brand Kit", "Facts & Beliefs", "Documents",
                                          "Confidential register"})
 
     def test_plain_text_filled_by_the_import_never_required(self):
@@ -452,7 +460,7 @@ class TestTheZonesAndTheBases(unittest.TestCase):
         expected = {"company": {"front", "back", "agents", "confidential", "person"}, "personal": {"front", "back", "agents", "person"}}
         zone_of = {"Projects": "front", "Dossiers": "front", "People": "front", "Organizations": "front", "Deals": "front",
                    "Concepts": "front", "Tasks": "front", "Content": "front", "Brand Kit": "front", ARCHIVE: "back", "Decisions": "back",
-                   "Facts & Beliefs": "back", "Meetings": "front", "Sources": "back", "Agent Memory": "agents", "Agents registry": "agents",
+                   "Facts & Beliefs": "back", "Meetings": "front", "Sources": "back", "Documents": "front", "Agents registry": "agents",
                    "Confidential register": "confidential", "Générations": "back", "Inbox": "front"}
         for name in PACKS:
             pack = resolved_with_structure(name)
@@ -542,24 +550,57 @@ class TestTheZonesAndTheBases(unittest.TestCase):
                 self.assertEqual((props["Supersedes"]["to"], props["Supersedes"]["inverse"]), ("Facts & Beliefs", "Superseded by"))
                 self.assertTrue([p for p, s in props.items() if s.get("linked")])
 
-    def test_agent_memory(self):
-        """Observation, Scope, the agent as a relation to the Agents registry (one row, not a
-        multi-select), Person, Kind, Status with « To validate », Expires at; no linked entity; a reading filter, not access."""
+    def test_documents(self):
+        """What the work makes to be read or used: its kind, its state, who it is for, its parts as sub-items, the decisions it applies
+        and the heavy file; one-way to the hubs, whose fetch would otherwise list them all."""
         for name in PACKS:
-            db = resolved_with_structure(name)["databases"]["Agent Memory"]
+            db = resolved_with_structure(name)["databases"]["Documents"]
             props = db["properties"]
             with self.subTest(name):
-                self.assertEqual((db["zone"], db["fate"], db["title"]), ("agents", "new", "Observation"))
-                self.assertEqual(props["Scope"]["values"], ["Global", "Agent", "Person", "Project"])
-                self.assertEqual((props["Agent"]["type"], props["Agent"]["to"], props["Agent"]["limit"]), ("relation", "Agents registry", 1))
-                self.assertFalse(props["Agent"].get("inverse"))
-                self.assertEqual(props["Person"]["type"], "people")
-                self.assertEqual(props["Kind"]["values"], ["Preference", "Lesson", "Episode", "Guardrail"])
-                self.assertEqual(props["Status"]["values"], ["Active", "To validate", "Superseded"])
-                self.assertEqual(props["Expires at"]["type"], "date")
-                self.assertEqual(db["linked"], [])
-                self.assertIn("a reading filter", db["note"])
-                self.assertIn("not access", db["note"])
+                self.assertEqual((db["kind"], db["zone"], db["fate"], db["title"]), ("record", "front", "new", "Title"))
+                self.assertEqual(props["Kind"]["values"], ["Plan", "Brief", "Estimate", "Study", "Report", "Guide", "Presentation", "Media", "Other"])
+                self.assertEqual(props["Status"]["values"], ["Draft", "To validate", "Validated", "Sent", "Archived"])
+                self.assertTrue(props["Kind"]["required"] and props["Status"]["required"])
+                self.assertEqual((props["Parent document"]["to"], props["Parent document"]["inverse"], props["Parent document"]["notion_feature"]),
+                                 ("Documents", "Sub-documents", "sub-items"))
+                self.assertEqual((props["Rests on"]["to"], props["Rests on"].get("inverse")), ("Decisions", None))
+                self.assertEqual((props["File"]["type"], props["Recipient"]["type"]), ("url", "rich_text"))
+                linked = [p for p, s in props.items() if s.get("linked")]
+                self.assertTrue(linked and all(props[p]["one_way"] for p in linked))
+                self.assertEqual({"Access", "Sensitive"} <= set(props), name == "company")
+                self.assertTrue({"Author", "Written by", "Agent"} <= set(props))
+
+    def test_agent_memory_is_closed(self):
+        """No new workspace has it; one that holds it keeps its rows, says nothing of it as a problem, and takes no write there."""
+        from fixtures import COMPANY, bindings, call, company_binding
+        for name in PACKS:
+            pack = resolved_with_structure(name)
+            with self.subTest(name):
+                self.assertNotIn("Agent Memory", pack["databases"])
+                self.assertEqual(list(workspace.closed_databases(pack)), ["Agent Memory"])
+                self.assertEqual(checks.resolve_pack(PACKS[name], None, PACKS)["emptied"]["Agent Memory"]["closed"], workspace.closed_databases(pack)["Agent Memory"])
+        held = company_binding()
+        held["databases"]["Agent Memory"] = {"data_source_id": "d0" * 16}
+        verdict = call(COMPANY, "notion-create-pages", {"parent": {"data_source_id": "d0" * 16}, "pages": [{"properties": {"Observation": "x"}}]},
+                       context={"markers": [checks.WRITE_MARKER]}, all_bindings=bindings(company=held))
+        self.assertEqual((verdict.outcome, "emptied-database" in verdict.checks), ("deny", True), verdict.reason)
+        for words in ("Agent Memory is closed", "its rows stay readable", "goes to its repository", "Valid until"):
+            self.assertIn(words, verdict.reason)
+        said = workspace.binding_problems(held, PACKS) if hasattr(workspace, "binding_problems") else []
+        self.assertFalse([p for p in said if "Agent Memory" in p])
+
+    def test_a_decision_and_a_claim_carry_their_own_source(self):
+        """Since 3.1.0: no timeline row stands between a decision, or a claim, and where it comes from."""
+        for name in PACKS:
+            live = resolved_with_structure(name, as_declared=False)["databases"]
+            for db in ("Decisions", "Facts & Beliefs"):
+                props = live[db]["properties"]
+                with self.subTest("%s.%s" % (name, db)):
+                    self.assertEqual((props["Evidence sources"]["to"], props["Evidence meeting"]["to"], props["Evidence"]["to"]), ("Sources", "Meetings", ARCHIVE))
+                    self.assertFalse(any(props[p].get("hidden") for p in ("Evidence sources", "Evidence meeting", "Compiled?")))
+                    self.assertEqual((props["Evidence sources"]["since"], props["Compiled?"]["since"]), ("3.1.0", "3.1.0"))
+            self.assertEqual(live["Decisions"]["properties"]["Evidence sources"]["formerly"], ["Imported evidence sources"])
+            self.assertEqual((live["Decisions"]["properties"]["Valid until"]["type"], live["Decisions"]["properties"]["Valid until"]["since"]), ("date", "3.1.0"))
 
     def test_concepts_is_the_glossary_renamed(self):
         """Kind Offer, Tool or Term; the sources' Kind carried as Offer kind and Tool kind; Products and Tools emptied
@@ -616,12 +657,12 @@ class TestTheZonesAndTheBases(unittest.TestCase):
         """« Hubs », « Data foundation » (the parent page) and « Agents », in
         that order, each with its icon, its gray callout and Lock page; each database names its container, the Brand Kit and the
         Confidential register excepted (placed elsewhere); a hidden container and its bases take native icons."""
-        holds = {"company": {"Hubs": {"Projects", "People", "Organizations", "Deals", "Concepts", "Tasks", "Meetings", "Content", "Inbox"},
+        holds = {"company": {"Hubs": {"Projects", "People", "Organizations", "Deals", "Concepts", "Tasks", "Documents", "Meetings", "Content", "Inbox"},
                              "Data foundation": {ARCHIVE, "Decisions", "Facts & Beliefs", "Sources", "Générations"},
-                             "Agents": {"Agent Memory", "Agents registry"}},
-                 "personal": {"Hubs": {"Dossiers", "People", "Organizations", "Tasks", "Meetings", "Content", "Inbox"},
+                             "Agents": {"Agents registry"}},
+                 "personal": {"Hubs": {"Dossiers", "People", "Organizations", "Tasks", "Documents", "Meetings", "Content", "Inbox"},
                               "Data foundation": {ARCHIVE, "Decisions", "Facts & Beliefs", "Sources"},
-                              "Agents": {"Agent Memory", "Agents registry"}}}
+                              "Agents": {"Agents registry"}}}
         for name in PACKS:
             pack = resolved_with_structure(name)
             with self.subTest(name):
@@ -670,18 +711,25 @@ class TestTheContractApplied(unittest.TestCase):
                 self.assertEqual(workspace.v3_problems(live), [])
                 self.assertEqual(checks.icon_problems(live), [])
 
-    def test_the_map_is_the_tools_twenty_eight_twelve_and_eight(self):
+    def test_the_map_is_the_tools_twenty_eight_eleven_and_eight(self):
         self.assertEqual({k: len(v) for k, v in workspace.contract_renames(resolved_with_structure("company", as_declared=False)).items()},
-                         {ARCHIVE: 28, "Decisions": 12, "Concepts": 8})
+                         {ARCHIVE: 28, "Decisions": 11, "Concepts": 8})
         self.assertEqual({k: len(v) for k, v in workspace.contract_renames(resolved_with_structure("personal", as_declared=False)).items()},
-                         {ARCHIVE: 28, "Decisions": 12})
+                         {ARCHIVE: 28, "Decisions": 11})
         self.assertEqual(workspace.contract_renames(resolved_with_structure("company"))["Concepts"]["URL"], "Imported URL")
 
-    def test_the_views_and_rules_that_follow_the_rename_name_the_new_names(self):
+    def test_no_view_of_the_timeline_waits_for_an_import(self):
+        """Five of them filtered on what only an import fills, so a workspace that imported nothing opened « Timeline » on no row (issue 14)."""
+        for name in PACKS:
+            live = resolved_with_structure(name, as_declared=False)["databases"][ARCHIVE]
+            views = {v["name"]: v["dsl"] for v in live["views"]}
+            with self.subTest(name):
+                self.assertEqual([v for v, dsl in views.items() if '"Imported ' in dsl], [])
+                self.assertEqual(list(views), ["Timeline", "Corrections", "To compile"])
+                self.assertEqual(views["Timeline"], 'SORT BY "Date" DESC')  # every row, an imported one too
+
+    def test_the_rules_that_follow_the_rename_name_the_new_names(self):
         live = resolved_with_structure("company", as_declared=False)["databases"][ARCHIVE]
-        views = {v["name"]: v["dsl"] for v in live["views"]}
-        self.assertEqual(views["Decisions"], 'FILTER "Imported type" = "Decision" AND "Imported status" = "Active"; SORT BY "Date" DESC')
-        self.assertEqual(views["To check"], 'FILTER "Imported confidence" = "To check" AND "Imported status" = "Active"')
         rules = live["rules"]
         decision = next(r for r in rules if r.get("when") == {"Imported type": ["Decision"]} and r.get("require"))
         self.assertEqual(decision["require"], ["Imported owner", "Imported scope"])
@@ -810,7 +858,7 @@ class TestTheCarrySets(unittest.TestCase):
             readers = workspace.v3_readers(pack)
             with self.subTest(name):
                 conflicts = {db: sorted(readers[db] & set(renames.get(db) or {})) for db in readers if readers[db] & set(renames.get(db) or {})}
-                self.assertEqual(conflicts, {ARCHIVE: ["Confidence", "Owner", "Scope", "Status", "Type"]})
+                self.assertEqual(conflicts, {ARCHIVE: ["Owner", "Scope", "Type"]})
                 self.assertEqual(sorted(pack["contract"]["follows_the_rename"][ARCHIVE]), conflicts[ARCHIVE])
                 for db in (ARCHIVE, "Decisions"):
                     self.assertNotIn("Written by", renames[db])
@@ -870,7 +918,7 @@ class TestTheWikis(unittest.TestCase):
         self.assertEqual((wikis["Direction, HR & Legal"]["teamspace"], wikis["Direction, HR & Legal"]["verification"]["days"]),
                          ("Direction, HR & Legal", 90))
         for wiki in ("Brain manual", "Main wiki"):
-            self.assertEqual((wikis[wiki]["teamspace"], wikis[wiki]["teamspace_after_opening"]), ("Operations & Brain", "Général"))
+            self.assertEqual((wikis[wiki]["teamspace"], wikis[wiki]["teamspace_after_opening"]), ("Operations & Brain", "General"))
 
     def test_the_personal_wikis(self):
         wikis = self.wikis("personal")
@@ -911,19 +959,19 @@ class TestTheWikis(unittest.TestCase):
 
 
 class TestTheTeamspaces(unittest.TestCase):
-    """Company: Général (kept), Operations & Brain (renamed), Direction,
+    """Company: General (kept), Operations & Brain (renamed), Direction,
     HR & Legal (new, private, the owner alone); Tech & Product not created. The personal teamspace stays as it is."""
 
     def test_the_company_teamspaces(self):
         teams = {t["name"]: t for t in resolved_with_structure("company")["teamspaces"]}
         self.assertEqual({n: t["fate"] for n, t in teams.items()},
-                         {"Général": "kept", "Operations & Brain": "renamed", "Direction, HR & Legal": "new", "Tech & Product": "not created"})
-        self.assertIn("nothing until the workspace opens to the team", teams["Général"]["holds"])
+                         {"General": "kept", "Operations & Brain": "renamed", "Direction, HR & Legal": "new", "Tech & Product": "not created"})
+        self.assertIn("nothing until the workspace opens to the team", teams["General"]["holds"])
         self.assertIn("the owner alone", teams["Direction, HR & Legal"]["access"])
         self.assertIn("private", teams["Direction, HR & Legal"]["access"])
         # A closed teamspace's name is listed to every member, a private one's is not.
         self.assertEqual({n: t.get("kind") for n, t in teams.items() if t["fate"] != "not created"},
-                         {"Général": "Open", "Operations & Brain": "Closed", "Direction, HR & Legal": "Private"})
+                         {"General": "Open", "Operations & Brain": "Closed", "Direction, HR & Legal": "Private"})
         self.assertNotIn("closed", teams["Direction, HR & Legal"]["access"].lower())
 
     def test_no_personal_teamspace_is_made(self):
@@ -932,7 +980,7 @@ class TestTheTeamspaces(unittest.TestCase):
 
 class TestTheHubTemplate(unittest.TestCase):
     """« Compiled truth » under 2,048 bytes, the « + Log evidence » button made in the app, the existing ③
-    views kept, then three views at the bottom, each filtered on the page itself; no rollup; three helper lines
+    views kept, then four views at the bottom, each filtered on the page itself; no rollup; three helper lines
     in place of the 2.x templates'."""
 
     def test_the_hubs(self):
@@ -952,7 +1000,7 @@ class TestTheHubTemplate(unittest.TestCase):
                 self.assertEqual(hub["button"]["database"], ARCHIVE)
                 self.assertIn("in the app", hub["button"]["in_app"])
                 self.assertFalse(hub["rollup"]["built"])
-                self.assertEqual([v["heading"] for v in hub["views"]], ["Wiki pages", "Decisions and active facts", "Timeline"])
+                self.assertEqual([v["heading"] for v in hub["views"]], ["Documents", "Wiki pages", "Decisions and active facts", "Timeline"])
                 self.assertEqual({k: v for k, v in hub["replaces"].items() if k != "note"},
                                  {"current": "compiled_truth", "knowledge": "evidence_line", "around": "related"})
                 self.assertIn("on the templates only", hub["replaces"]["note"])
@@ -1013,7 +1061,7 @@ class TestTheHubTemplate(unittest.TestCase):
         pack["databases"]["Projects"]["template"]["around"][0]["relation"] = "Name"
         pack["databases"]["People"]["template"]["around"][0]["database"] = "Nowhere"
         pack["hub_template"]["compiled_truth"]["max_bytes"] = 4096
-        pack["hub_template"]["views"][1]["sources"] = ["Nowhere else"]
+        pack["hub_template"]["views"][2]["sources"] = ["Nowhere else"]
         problems = workspace.template_problems(pack)
         self.assertTrue(any("not a relation to Projects" in p for p in problems), problems)
         self.assertTrue(any("Nowhere" in p for p in problems), problems)
@@ -1046,18 +1094,19 @@ class TestTheHubTemplate(unittest.TestCase):
 
 class TestTheCockpits(unittest.TestCase):
     """The operational cockpit and the brain governance cockpit, linked views through the connection, a relative date
-    past the DSL's week and month set in the app; the personal « Accueil » completed as the operational cockpit."""
+    past the DSL's week and month set in the app; the personal « Home » completed as the operational cockpit."""
 
     def test_the_cockpits(self):
         company = {c["name"]: c for c in resolved_with_structure("company")["cockpits"]}
         personal = {c["name"]: c for c in resolved_with_structure("personal")["cockpits"]}
         self.assertEqual({n: c["fate"] for n, c in company.items()}, {"Operational cockpit": "written", "Brain governance cockpit": "written"})
-        self.assertEqual({n: c["fate"] for n, c in personal.items()}, {"Accueil": "kept", "Brain governance cockpit": "written"})
+        self.assertEqual({n: c["fate"] for n, c in personal.items()}, {"Home": "kept", "Brain governance cockpit": "written"})
         self.assertEqual([v["name"] for v in company["Operational cockpit"]["views"]], ["My projects", "Active clients", "Latest decisions"])
         governance = {v["name"]: v for v in company["Brain governance cockpit"]["views"]}
         self.assertEqual(governance["To compile"]["dsl"], 'FILTER "Compiled?" = FALSE AND "Written by" != "Import"; SORT BY "Date" DESC')
         self.assertIn("in_app", governance["Verification expired"])
-        self.assertEqual(governance["Agent memories to validate"]["dsl"], 'FILTER "Status" = "To validate"')
+        self.assertEqual(governance["Documents to validate"]["dsl"], 'FILTER "Status" = "To validate"')
+        self.assertIn('("Evidence" IS EMPTY OR "Evidence sources" IS NOT EMPTY OR "Evidence meeting" IS NOT EMPTY)', governance["Decisions to compile"]["dsl"])
         self.assertIn('"Written by" = "Agent"', governance["Decisions an agent proposed"]["dsl"])
         self.assertIn("in_app", next(v for v in company["Operational cockpit"]["views"] if v["name"] == "Active clients"))
 
@@ -1133,10 +1182,10 @@ class TestTheDryRender(unittest.TestCase):
     """A dry render of each workspace's build from the packs lists the new databases, wikis and teamspaces and nothing else; renames, added properties, pages written, moves,
     emptied databases and what is kept are listed apart, so that « nothing else » can be checked."""
     EXPECTED_NEW = {
-        "company": [("database", "Decisions"), ("database", "Facts & Beliefs"), ("database", "Générations"), ("database", "Agent Memory"),
+        "company": [("database", "Decisions"), ("database", "Facts & Beliefs"), ("database", "Documents"), ("database", "Générations"),
                     ("database", "Confidential register"), ("database", "Inbox"),
                     ("wiki", "Brain manual"), ("wiki", "Delivery & Clients"), ("wiki", "Direction, HR & Legal"), ("teamspace", "Direction, HR & Legal")],
-        "personal": [("database", "Decisions"), ("database", "Facts & Beliefs"), ("database", "Agent Memory"), ("database", "Inbox"), ("wiki", "Brain manual")],
+        "personal": [("database", "Decisions"), ("database", "Facts & Beliefs"), ("database", "Documents"), ("database", "Inbox"), ("wiki", "Brain manual")],
     }
 
     def test_the_new_objects_and_nothing_else(self):
@@ -1311,7 +1360,7 @@ class TestPacks303(unittest.TestCase):
                 props = lambda db: pack["databases"][db]["properties"]  # noqa: E731
                 self.assertEqual(props("Decisions")["Status"]["colors"], {"Proposed": "yellow", "Accepted": "blue", "Superseded": "gray", "Rejected": "gray"})
                 self.assertEqual(props("Facts & Beliefs")["Status"]["colors"], {"Active": "blue", "Superseded": "gray", "Retracted": "gray"})
-                self.assertEqual(props("Agent Memory")["Status"]["colors"], {"Active": "blue", "To validate": "yellow", "Superseded": "gray"})
+                self.assertEqual(props("Documents")["Status"]["colors"], {"Draft": "purple", "To validate": "yellow", "Validated": "blue", "Sent": "blue", "Archived": "gray"})
         for database in ("Projects", "People", "Organizations", "Tasks", ARCHIVE, "Decisions", "Facts & Beliefs", "Meetings", "Sources"):
             sensitive = resolved("company")["databases"][database]["properties"].get("Sensitive")
             if sensitive:
@@ -1324,12 +1373,12 @@ class TestPacks303(unittest.TestCase):
                 self.assertEqual(template["compiled_truth"]["heading"], "Compiled truth")  # matching stays on the plain words
                 self.assertEqual(template["compiled_truth"]["color"], "blue_bg")
                 self.assertEqual(template["related"]["color"], "gray_bg")
-                self.assertEqual([v["color"] for v in template["views"]], ["gray_bg"] * 3)
+                self.assertEqual([v["color"] for v in template["views"]], ["gray_bg"] * 4)
                 self.assertTrue(template["divider_before_views"])
                 cockpits = {c["name"]: c for c in resolved_with_structure(name)["cockpits"]}
                 governance = cockpits["Brain governance cockpit"]["views"]
                 self.assertEqual({v["name"]: v["color"] for v in governance}, {v["name"]: "gray_bg" if v["name"] == "Superseded facts" else "yellow_bg" for v in governance})
-                operational = cockpits["Operational cockpit"]["views"] if name == "company" else cockpits["Accueil"]["views"]
+                operational = cockpits["Operational cockpit"]["views"] if name == "company" else cockpits["Home"]["views"]
                 self.assertEqual({v["color"] for v in operational}, {"gray_bg"})
 
     def test_the_manual_pages_and_the_move_page_carry_an_icon(self):

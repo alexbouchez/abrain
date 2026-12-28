@@ -2,14 +2,12 @@
 replaced (lib/settle.py). The hooks run as Claude Code runs them; every name, value and id here is invented."""
 
 import json
-import re
 import unittest
 import unittest.mock
 from pathlib import Path
 
 from fixtures import COMPANY, PROJECT, PROJECT_2, checks, new_id
 from test_hooks import HookCase, as_mcp_content, fake_notion_mcp as fake, session
-import test_lookup
 import settle  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -22,61 +20,17 @@ def flat(name):
     return " ".join((ROOT / name).read_text(encoding="utf-8").split())
 
 
-def block(name):
-    """The first block of a reference file."""
-    return re.search(r"```(?:json)?\n(.*?)```", (ROOT / "reference" / name).read_text(encoding="utf-8"), re.DOTALL).group(1)
-
-
 class TestTheOpenRowsAreFound(unittest.TestCase):
-    """The query ingest already made, for a person's corrections, now returns the unticked rows too: no call is added."""
-
-    def query(self, ds):
-        """The timeline query of writes.md with what ingest-rows.md adds to it, as a session puts them together."""
-        text = block("writes.md").replace("[the Timeline / Evidence id]", ds)
-        text = text.replace("[the entity's database: Projects, Organizations, People…]", "Projects")
-        data = json.loads(text.replace("[the entity's page address, as the fetch gave it]", "https://app.notion.com/p/" + PROJECT.replace("-", "")))
-        data["filter"]["filters"] += json.loads("[%s]" % block("ingest-rows.md"))
-        shown = re.search(r'`limit` (\d+), `filter_properties` `(\[.*?\])`', (ROOT / "reference" / "ingest-rows.md").read_text(encoding="utf-8"))
-        return dict(data, limit=int(shown.group(1)), filter_properties=json.loads(shown.group(2)))
-
-    def test_it_returns_the_corrections_and_the_open_rows_and_no_import(self):
-        notion = fake.Notion({})
-        parent = json.loads(notion.call("notion-create-pages", {"pages": [{"properties": {"title": "Home"}}]}))["pages"][0]["id"]
-        notion.call("notion-create-database", {"title": "Projects", "parent": {"type": "page_id", "page_id": parent}, "schema": 'CREATE TABLE ("Name" TITLE)'})
-        projects = next(iter(notion.schemas))
-        notion.call("notion-create-database", {"title": "Timeline / Evidence", "parent": {"type": "page_id", "page_id": parent}, "schema": (
-            'CREATE TABLE ("Title" TITLE, "Date" DATE, "Compiled?" CHECKBOX, "Action" SELECT(\'Fact\', \'Decision\', \'Correction\'), "Source URL" URL, '
-            '"Written by" SELECT(\'Agent\', \'Person\', \'Import\'), "Projects" RELATION(\'%s\'))' % projects)})
-        ds = next(i for i in notion.schemas if i != projects)
-        here, other = [PROJECT], [PROJECT_2]
-        rows = [{"Title": "open", "Action": "Fact", "Written by": "Agent", "Projects": here},
-                {"Title": "added by hand", "Action": "Fact", "Projects": here},
-                {"Title": "carried", "Action": "Fact", "Written by": "Agent", "Compiled?": "__YES__", "Projects": here},
-                {"Title": "corrected by hand", "Action": "Correction", "Written by": "Agent", "Compiled?": "__YES__", "Projects": here},
-                {"Title": "older than the checkbox", "Written by": "Agent", "Projects": here},
-                {"Title": "imported", "Action": "Fact", "Written by": "Import", "Projects": here},
-                {"Title": "another project's", "Action": "Fact", "Written by": "Agent", "Projects": other}]
-        notion.call("notion-create-pages", {"parent": {"type": "data_source_id", "data_source_id": ds}, "pages": [{"properties": r} for r in rows]})
-        found = json.loads(notion.call("notion-query-data-sources", {"data": self.query(ds)}))["results"]
-        self.assertEqual({r["Title"] for r in found}, {"open", "added by hand", "corrected by hand"})
-
-    def test_notion_takes_it(self):
-        """Held against the tool's recorded input schema, and one nested group at most."""
-        query = self.query("0" * 32)
-        self.assertEqual(test_lookup.misfits({"data": query}, test_lookup.TestTheExamplesFitTheTool.SCHEMA), [])
-        nested = [f for f in query["filter"]["filters"] if f["type"] == "group"]
-        self.assertEqual([[f["type"] for f in n["filters"]] for n in nested], [["property", "property"]])
-        self.assertLessEqual(query["limit"], 25)
+    """The query a session makes on each entity it works on (``read-an-entity.md``, run in test_lookup.py) marks the rows no compiled
+    truth carries: no call is added."""
 
     def test_what_is_done_with_an_open_row_is_read_only_when_there_is_one(self):
-        rows = flat("reference/ingest-rows.md")
-        self.assertIn("read `unfinished.md`", rows)
-        self.assertNotIn("unfinished.md", flat("skills/ingest/SKILL.md"))
+        self.assertIn("| a row marked `missing` that this session did not write | `unfinished.md` |", flat("skills/ingest/SKILL.md"))
         text = flat("reference/unfinished.md")
-        for words in ("without asking", "in one line", "still `Proposed`", "« Waits for your yes »", "the ten newest",
+        for words in ("without asking", "in one line", "of Action `Decision`, an earlier version's: `older-workspaces.md`", "the ten newest",
                       "send the whole section as `old_str`", "Notion refuses", "fetch the page again", "only ticked",
                       "Tick a row only after", "`Written by: Person`", "`notion-create-suggested-edit`", "stays unticked",
-                      "Imported type", "older than the checkbox", "`notion-get-comments` first", "one that carries the row already waits"):
+                      "Imported type", "a row with no Action", "`notion-get-comments` first", "one that carries the row already waits"):
             self.assertIn(words, text)
         self.assertLess(len((ROOT / "reference" / "unfinished.md").read_bytes()), 2600)
 
@@ -129,6 +83,43 @@ class TestAPersonsEntityPageIsOnlyProposedTo(HookCase):
                 self.rows(**row)
                 self.assertEqual(self.rewrite(), ("allow", ""))
                 self.session_id += "x"
+
+    def register(self, database, ident=None, **over):
+        """A decision or a fact of an earlier session, as its fetch gives it."""
+        title = {"Decisions": "Title", "Facts & Beliefs": "Statement"}[database]
+        row = dict({title: "The opening moves to April", "Status": {"Decisions": "Accepted"}.get(database, "Active"), "Written by": "Agent", "Compiled?": "__NO__",
+                    "Projects": ["https://app.notion.com/p/" + PROJECT.replace("-", "")]}, **over)
+        entry = self.company["databases"][database]
+        self.post(COMPANY, "notion-fetch", {"id": ident or self.open}, fake.row_text(ident or self.open, {
+            "data_source_id": entry["data_source_id"], "database": database, "database_id": entry["database_id"], "title": "", "properties": row, "content": ""}))
+
+    def test_the_finish_of_a_fact_or_a_decision_is_proposed_too(self):
+        """They have no timeline row since 0.7.0: they say themselves that no page carries them."""
+        for database in ("Facts & Beliefs", "Decisions"):
+            with self.subTest(database):
+                self.page("Person")
+                self.register(database)
+                outcome, reason = self.rewrite()
+                self.assertEqual(outcome, "deny")
+                self.assertIn(self.open.replace("-", ""), reason)
+                self.session_id += "x"
+        for why, database, row in (("carried", "Facts & Beliefs", {"Compiled?": "__YES__"}), ("carried", "Decisions", {"Compiled?": "__YES__"}),
+                                   ("it waits", "Decisions", {"Status": "Proposed"}), ("replaced", "Facts & Beliefs", {"Status": "Superseded"}),
+                                   ("imported", "Decisions", {"Written by": "Import"}), ("followed by its timeline row", "Decisions", {"Evidence": [new_id("ee11")]}),
+                                   ("another entity's", "Facts & Beliefs", {"Projects": [PROJECT_2]})):
+            with self.subTest(why, database=database):
+                self.page("Person")
+                self.register(database, **row)
+                self.assertEqual(self.rewrite(), ("allow", ""))
+                self.session_id += "x"
+
+    def test_a_decision_the_person_accepts_here_is_written(self):
+        """Their yes, in this session, is what asks for the change."""
+        self.page("Person")
+        self.register("Decisions", Status="Proposed")
+        self.post(COMPANY, "notion-update-page", {"page_id": self.open, "command": "update_properties", "properties": {"Status": "Accepted"}},
+                  as_mcp_content(json.dumps({"page_id": self.open})))
+        self.assertEqual(self.rewrite(), ("allow", ""))
 
     def test_a_change_this_session_records_is_written(self):
         self.page("Person")
@@ -189,17 +180,18 @@ class ValueCase(HookCase):
 
 
 class TestTheSearchForTheOldValue(ValueCase):
-    """Ingest's rule 4, checked on the session's own calls: once a fact is replaced, a search that could find the pages still
+    """Ingest's step 4 (« A value that changes »), checked on the session's own calls: once a fact is replaced, a search that could find the pages still
     restating the old value is among them, else the session is told once, at once, then held once at the end of its turn."""
 
     def test_no_search_is_said_as_the_old_value_is_retired_then_holds_the_turn_once(self):
         note = self.replace()
-        for words in (OLD, NEW, "no search", "notion-ai-search", COMPANY):
+        for words in (OLD, "replaced by https://app.notion.com/p/%s" % self.new.replace("-", ""), "no search", "notion-ai-search", COMPANY, "links the new row in place of the value"):
             self.assertIn(words, note)
+        self.assertNotIn("6,100", note)  # more people may read the page than the row: its address, not its words
         self.assertEqual(self.retire(), "")  # said once
         out = self.stop()
         self.assertEqual(out["decision"], "block")
-        for words in (OLD, "notion-ai-search", "`Written by: Person`", "notion-create-suggested-edit", "after reading it whole", "reads alone"):
+        for words in (OLD, "notion-ai-search", "`Written by: Person`", "notion-create-suggested-edit", "After reading it whole", "reads alone"):
             self.assertIn(words, out["reason"])
         self.assertIsNone(self.stop())  # held once
 
@@ -261,6 +253,88 @@ class TestTheSearchForTheOldValue(ValueCase):
                 self.session_id += "x"
                 session.set_marker(self.session_id, checks.WRITE_MARKER, "test", self.env())
 
+    def decide(self, title, database="Decisions", was="The day rate is 640 EUR for every client", retire=True, **over):
+        """A decision that replaces another (its Supersedes), or a fact (its Why links it), then the old row to Superseded."""
+        said = {"Title": was, "Status": "Accepted"} if database == "Decisions" else {"Statement": was, "Kind": "Fact", "Status": "Active"}
+        self.fetch(COMPANY, self.old, database, said)
+        link = {"Supersedes": [self.old]} if database == "Decisions" else {"Why": "The rate had not moved since 2024: [640 EUR](https://app.notion.com/p/%s)." % self.old.replace("-", "")}
+        row = dict({"Title": title, "Status": "Accepted"}, **dict(link, **over))
+        create = {"parent": {"data_source_id": self.company["databases"]["Decisions"]["data_source_id"]}, "pages": [{"properties": row}]}
+        self.post(COMPANY, "notion-create-pages", create, as_mcp_content(json.dumps({"pages": [{"id": self.new}]})))
+        return self.retire() if retire else ""
+
+    def again(self):
+        self.entries = self.entries[:3]
+        self.called("Read", {"file_path": "/tmp/y"})
+        self.session_id += "x"
+        session.set_marker(self.session_id, checks.WRITE_MARKER, "test", self.env())
+
+    def test_a_decision_counts_as_a_fact_does(self):
+        """A price that a decision sets stands in Decisions alone: the day rate that goes up is the README's own example."""
+        for database in ("Decisions", "Facts & Beliefs"):
+            for title in ("The day rate goes to 680 EUR for every client", "Le tarif journalier passe à 680 EUR"):
+                with self.subTest(database, title=title):
+                    note = self.decide(title, database)
+                    for words in ("no search", "« The day rate is 640 EUR for every client » (replaced by https://app.notion.com/p/%s" % self.new.replace("-", ""), "ingest's step 4"):
+                        self.assertIn(words, note)
+                    self.assertNotIn("680", note)
+                    out = self.stop("Done: the day rate is 680 EUR.")
+                    self.assertEqual(out["decision"], "block")
+                    self.assertIn("640 EUR", out["reason"])
+                    self.assertIsNone(self.stop())  # held once
+                    self.again()
+                    self.called(AI, {"connection": COMPANY, "query": "day rate 640"})
+                    self.assertEqual(self.decide(title, database), "")
+                    self.assertIsNone(self.stop())
+                    self.again()
+
+    def test_a_decision_that_replaces_nothing_yet_asks_for_no_search(self):
+        fact = "https://app.notion.com/p/" + self.old.replace("-", "")
+        for why, given in (("it waits", {"Status": "Proposed", "retire": False}), ("the same words", {"title": "The day rate is 640 EUR for every client"}),
+                           ("it rests on the fact", {"database": "Facts & Beliefs", "title": "We hire a second baker", "retire": False}),
+                           ("a time only", {"database": "Facts & Beliefs", "Valid until": "2099-01-31", "Why": "This month only, beside " + fact, "retire": False})):
+            with self.subTest(why):
+                self.assertEqual(self.decide(given.pop("title", "The day rate goes to 680 EUR"), **given), "")
+                self.assertIsNone(self.stop())
+                self.again()
+
+    def test_a_waiting_decision_the_person_accepts_here_counts(self):
+        self.fetch(COMPANY, self.old, "Decisions", {"Title": "The day rate is 640 EUR", "Status": "Accepted"})
+        self.fetch(COMPANY, self.new, "Decisions", {"Title": "The day rate goes to 680 EUR", "Status": "Proposed", "Supersedes": [self.old]})
+        self.assertIsNone(self.stop())
+        self.after("notion-update-page", self.update(COMPANY, self.new, {"Status": "Accepted"}), json.dumps({"page_id": self.new}))
+        self.assertIn("no search", self.retire())
+        self.assertEqual(self.stop()["decision"], "block")
+
+    def test_a_value_that_starts_later_is_looked_for_too_and_said_with_its_day(self):
+        """Nothing looks at the pages again on that day: they link the new row now, as ingest's step 4 asks, and no hook asks for its value there."""
+        until = {"date:Valid until:start": "2098-12-31"}
+        for how in ("fact", "decision"):
+            with self.subTest(how):
+                database = {"fact": "Facts & Beliefs", "decision": "Decisions"}[how]
+                said = {"fact": "Statement", "decision": "Title"}[how]
+                self.fetch(COMPANY, self.old, database, {said: OLD, "Kind": "Fact", "Status": {"fact": "Active", "decision": "Accepted"}[how]})
+                row = {said: NEW, "Kind": "Fact", "Status": {"fact": "Active", "decision": "Accepted"}[how], "Supersedes": [self.old]}
+                row = dict(row, **({"date:Valid from:start": "2099-01-01"} if how == "fact" else {}))
+                self.post(COMPANY, "notion-create-pages", {"parent": {"data_source_id": self.company["databases"][database]["data_source_id"]}, "pages": [{"properties": row}]},
+                          as_mcp_content(json.dumps({"pages": [{"id": self.new}]})))
+                ends = {"date:Valid to:start": "2098-12-31"} if how == "fact" else until
+                note = self.after("notion-update-page", self.update(COMPANY, self.old, ends), json.dumps({"page_id": self.old}))
+                held = self.stop()["reason"]
+                for text in (note, held):
+                    for words in ("« %s » (holds until 2098-12-31, then https://app.notion.com/p/%s" % (OLD, self.new.replace("-", "")), "the new row in place of the value"):
+                        self.assertIn(words, text)
+                    for words in ("6,100", "what follows", "say a value that another row replaces"):  # the old row itself says it, rightly
+                        self.assertNotIn(words, text)
+                self.assertIsNone(self.stop())
+                self.again()
+
+    def test_the_step_they_name_is_the_one_that_says_it(self):
+        four = (ROOT / "skills" / "ingest" / "SKILL.md").read_text(encoding="utf-8").split("\n### 4. ", 1)[1].split("\n### 5. ", 1)[0]
+        self.assertIn("**A value that changes.**", four)
+        for text in (settle.told([{"was": OLD, "now": NEW, "old": self.old, "by": self.new, "connection": COMPANY}]), settle.held([{"was": OLD, "now": NEW, "old": self.old, "by": self.new, "connection": COMPANY}])):
+            self.assertIn("step 4", text)
+
     def test_silent_without_a_wiki(self):
         self.company.pop("wikis")
         self.company["pages"].pop("wiki")
@@ -284,15 +358,15 @@ class TestTheSearchForTheOldValue(ValueCase):
 
     def test_the_skill_says_what_is_done_with_each_page(self):
         text = flat("skills/ingest/SKILL.md")
-        rule = text.split("**A changed value is not left restated.**", 1)[1].split("5. **", 1)[0]
-        for words in ("search the wikis", "corrected after reading it whole", "marked `Written by: Person`", "suggested edit", "named in the last message",
-                      "on the pages this session has in hand"):
+        rule = text.split("**A value that changes.**", 1)[1].split("**Something else that happened**", 1)[0]
+        for words in ("what the wikis' search found", "Read it whole, then correct that sentence and its Sources, nothing else", "marked `Written by: Person`", "suggested edit", "named at the end, with both links",
+                      "links its row in place of it, a later start included: look on those in hand", "on the page of each person the source names"):
             self.assertIn(words, rule)
-        first = text.split("**Only what was said or fetched.**", 1)[1].split("2. **", 1)[0]
+        first = text.split("## True to its source", 1)[1].split("## The six steps", 1)[0]
         for words in ("Before each write and again before the last message", "« may », « only if », « for this client » and who decided stay"):
             self.assertIn(words, first)
-        rounds = flat("reference/ingest-rows.md").split("## The six rounds", 1)[1]
-        self.assertIn("the wiki search of rule 4", rounds.split("3. **", 1)[0])  # in a round there is anyway
+        self.assertIn("For a value that changes, or work that ends, also search the wikis for what restates the old one",
+                      text.split("### 2. ", 1)[1].split("### 3. ", 1)[0])  # in a message there is anyway
 
 
 class TestTheOldValueOnThePagesInHand(ValueCase):
@@ -301,7 +375,7 @@ class TestTheOldValueOnThePagesInHand(ValueCase):
 
     def setUp(self):
         super().setUp()
-        self.called(SEARCH, {"query": "hosting 5,400"})  # rule 4's search is made: what is said here is about the pages in hand alone
+        self.called(SEARCH, {"query": "hosting 5,400"})  # step 4's search is made: what is said here is about the pages in hand alone
 
     def again(self):
         """Another session."""
@@ -333,9 +407,10 @@ class TestTheOldValueOnThePagesInHand(ValueCase):
         self.read(PROJECT, "## Compiled truth\nThe shop is live. Hosting is billed 5 400 EUR a year, paid in January.\n## Related\n", database="Projects")
         self.read(wiki, "Two backups a day.\nHosting: **5,400 EUR** a year.")
         note = self.replace()
-        for words in (PROJECT.replace("-", ""), "« Hosting is billed 5 400 EUR a year, paid in January. »", wiki.replace("-", ""), "« Hosting: 5,400 EUR a year. »", OLD, NEW,
-                      "that sentence alone", "This asks for no search"):
+        for words in (PROJECT.replace("-", ""), "« Hosting is billed 5 400 EUR a year, paid in January. »", wiki.replace("-", ""), "« Hosting: 5,400 EUR a year. »", OLD, self.new.replace("-", ""),
+                      "put a link to the new row in place of the value, in that sentence alone", "This asks for no search"):
             self.assertIn(words, note)
+        self.assertNotIn("6,100", note)
         self.assertNotIn("no search of this session", note)
         self.assertEqual(self.retire(), "")                                                    # said once
         self.edit(PROJECT, "Hosting is billed 5 400 EUR a year", "Hosting is billed 6,100 EUR a year")
@@ -343,6 +418,41 @@ class TestTheOldValueOnThePagesInHand(ValueCase):
         self.assertEqual(out["decision"], "block")
         self.assertIn(wiki.replace("-", ""), out["reason"])
         self.assertNotIn(PROJECT.replace("-", ""), out["reason"])
+        self.assertIsNone(self.stop())
+
+    def test_a_value_to_come_that_was_withdrawn_is_not_what_follows(self):
+        """« From January », then « no, from April »: the first row is Retracted, and only the second is said to follow. With none left, nothing was replaced."""
+        page, right = new_id("3c4b"), new_id("fac3")
+        self.read(page, "Hosting: 5,400 EUR a year.")
+        self.fetch(COMPANY, self.old, "Facts & Beliefs", {"Statement": OLD, "Kind": "Fact", "Status": "Active"})
+        facts = {"data_source_id": self.company["databases"]["Facts & Beliefs"]["data_source_id"]}
+
+        def follows(ident, start, eve):
+            row = {"Statement": NEW, "Kind": "Fact", "Status": "Active", "Supersedes": [self.old], "date:Valid from:start": start}
+            self.post(COMPANY, "notion-create-pages", {"parent": facts, "pages": [{"properties": row}]}, as_mcp_content(json.dumps({"pages": [{"id": ident}]})))
+            return self.post(COMPANY, "notion-update-page", self.update(COMPANY, self.old, {"date:Valid to:start": eve}), as_mcp_content(json.dumps({"page_id": self.old})))
+        follows(self.new, "2099-01-01", "2098-12-31")
+        self.post(COMPANY, "notion-update-page", self.update(COMPANY, self.new, {"Status": "Retracted"}), as_mcp_content(json.dumps({"page_id": self.new})))
+        self.assertEqual(settle._replaced(settle._rows(self.session_id, COMPANY, self.env()), COMPANY), [])
+        follows(right, "2099-04-01", "2099-03-31")
+        reason = self.stop()["reason"]
+        self.assertIn("(holds until 2099-03-31, then https://app.notion.com/p/%s" % right.replace("-", ""), reason)
+        self.assertNotIn(self.new.replace("-", ""), reason)
+
+    def test_a_page_that_says_a_value_still_true_links_what_follows(self):
+        page = new_id("3c4a")
+        self.read(page, "Hosting: 5,400 EUR a year.")
+        self.fetch(COMPANY, self.old, "Facts & Beliefs", {"Statement": OLD, "Kind": "Fact", "Status": "Active"})
+        row = {"Statement": NEW, "Kind": "Fact", "Status": "Active", "Supersedes": [self.old], "date:Valid from:start": "2099-01-01"}
+        self.post(COMPANY, "notion-create-pages", {"parent": {"data_source_id": self.company["databases"]["Facts & Beliefs"]["data_source_id"]}, "pages": [{"properties": row}]},
+                  as_mcp_content(json.dumps({"pages": [{"id": self.new}]})))
+        note = self.after("notion-update-page", self.update(COMPANY, self.old, {"date:Valid to:start": "2098-12-31"}), json.dumps({"page_id": self.old}))
+        for words in ("say a value that another row replaces", "holds until 2098-12-31, then https://app.notion.com/p/%s" % self.new.replace("-", ""), "« Hosting: 5,400 EUR a year. »",
+                      "put a link to the new row in place of the value, in that sentence alone, also when it starts later"):
+            self.assertIn(words, note)
+        for words in ("6,100", "until when", "what follows"):
+            self.assertNotIn(words, note)
+        self.edit(page, "Hosting: 5,400 EUR a year.", "Hosting: [the fee](https://app.notion.com/p/%s)." % self.new.replace("-", ""))
         self.assertIsNone(self.stop())
 
     def test_a_page_corrected_proposed_or_named_after_the_note_ends_it(self):

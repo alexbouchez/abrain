@@ -19,7 +19,7 @@ There is nothing to host and no code to write.
 
 1. After a call, Priya adds a page to the Inbox. Title: "Call with Marlow Bakery". Original link: the recording, in her call recorder.
 2. The next day, Sam types `/abrain:digest`.
-3. Claude reads the transcript in the recorder, through the connection Sam has to it, and finds the project "Marlow Bakery shop". It writes a Meetings row for the call, with the recording's link and a summary, a timeline row that cites it, and a decision, "The shop page opens on 12 January", as `Proposed`. The project's page does not give the date as decided yet.
+3. Claude reads the transcript in the recorder, through the connection Sam has to it, and finds the project "Marlow Bakery shop". It writes a Meetings row for the call, with the recording's link and a summary, and a decision that cites it, "The shop page opens on 12 January", as `Proposed`. The project's page does not give the date as decided yet.
 4. The drop becomes `Digested`, with a link to each of these pages. Claude's reply lists the decision that waits.
 5. Sam sets the decision to `Accepted` in Notion. The next digest writes it into the project's compiled truth.
 
@@ -45,10 +45,10 @@ A pasted text can hold anything, pay and health included. So in a company worksp
 
 1. Open the Inbox's **Share** menu and restrict it. Notion applies [the highest right a person has](https://www.notion.com/help/sharing-and-permissions): a right inherited from the Hubs page would open every drop.
 2. Give full access to the people who digest. Keep them few: they read everything.
-3. Give the company group [**Can only create**](https://www.notion.com/help/sharing-and-permissions): they add pages and cannot read the others.
-4. On a Business or Enterprise plan, add two [page-level rules](https://www.notion.com/help/sharing-and-permissions): one on `Dropped by`, so that people can go back to their own drops and answer a question, and one on `Access`.
+3. On a Business or Enterprise plan, give the company group [**No access** with **Can also create pages**](https://www.notion.com/help/sharing-and-permissions#let-people-create-pages-in-a-database): they add pages and cannot read the others. Notion then adds a rule by itself, on who created a page, so that people can go back to their own drops and answer a question.
+4. On these plans too, add a [page-level rule](https://www.notion.com/help/sharing-and-permissions#database-page-level-access) on `Access`. Then put a linked view of the Inbox on a page the group can read: with that level, nobody opens the Inbox itself.
 
-On a smaller plan, people cannot reopen what they dropped. Use a [form](#ways-to-drop), and answer the questions in Claude Code.
+On a smaller plan, steps 3 and 4 do not exist. Share the Inbox with the people who digest and nobody else, and let the others drop through a [form](#ways-to-drop). The digest's questions are then answered in Claude Code.
 
 A link is opened with the rights of the person who digests, which may be wider than those of the person who dropped it. Claude gives the evidence row of a private message or a restricted file the same few readers, or asks. Look at the `Access` of such rows.
 
@@ -66,7 +66,7 @@ Try each way with one harmless message before you rely on it.
 
 | From | How |
 |---|---|
-| **Notion** | Open the Inbox, **New**, a title, paste the link in `Original link` |
+| **Notion** | In the linked view of the Inbox, or in the Inbox itself if you may open it: **New**, a title, paste the link in `Original link` |
 | **A form** | Add a [form view](https://www.notion.com/help/forms) to the Inbox with three questions, `Title`, `Original link` and `Text` (long answer), and share its link with the workspace. A form fills properties, not the page's body. Avoid "Anyone on the web": such a drop has no known author |
 | **Slack** | On a message, the ⋮ menu, [**Copy link**](https://slack.com/help/articles/203274767-Forward-messages-in-Slack), then paste it in `Original link`. Or, in the same menu, [**Send to Notion**](https://www.notion.com/help/slack), then choose the Inbox: check on your first drop that the message's link came with it |
 | **A call recorder** | The recording's link. By hand, or with Zapier or Make between the two. Many recorders can also write to Notion themselves: they then copy the text there |

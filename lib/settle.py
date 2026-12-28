@@ -1,13 +1,13 @@
 """abrain settle: what a session leaves open, seen in what it read, wrote and called. No model call, no Notion call.
 
-- **A replaced value** (``unsearched``). Ingest's rule 4 asks for a search of the wiki pages that restate a value once a fact is
-  replaced. Whether it was made shows in the session's own calls, in Claude Code's transcript. ``hooks/observe.py`` says it is missing
-  as the old fact goes to Superseded, while the work goes on (https://code.claude.com/docs/en/hooks#add-context-for-claude);
+- **A replaced value** (``unsearched``). Ingest's step 4 (« A value that changes ») asks for a search of the wiki pages that restate a value once a fact or a
+  decision is replaced. Whether it was made shows in the session's own calls, in Claude Code's transcript. ``hooks/observe.py`` says it is missing
+  as the old row goes to Superseded, while the work goes on (https://code.claude.com/docs/en/hooks#add-context-for-claude);
   ``hooks/reply.py`` holds the end of the turn, once per value (https://code.claude.com/docs/en/hooks#stop-decision-control).
 - **The pages in hand** (``standing``). The pages this session read or wrote may still say the old value too. Their texts are on this
   Mac already: a sentence that holds the exact old value is pointed at, with its page, at the same two moments. It is never changed
   here, no search is asked for, and history is left out (``LEFT_OUT``, ``CLOSED``, ``_PAST``).
-- **An update an earlier session left unfinished** (``unasked_finish``): a timeline row whose Compiled? is unticked. Ingest carries it
+- **An update an earlier session left unfinished** (``unasked_finish``): a timeline row, a decision or a fact whose Compiled? is unticked. Ingest carries it
   into the compiled truth unasked (reference/unfinished.md); on an entity page marked « Written by: Person » the guard has it proposed.
 
 What cannot be known is not claimed: with no transcript, or one that is not Claude Code's, nothing is said. Standard library only.
@@ -29,7 +29,7 @@ except ImportError:  # loaded as a top-level module, lib/ on sys.path
     import session  # type: ignore
     import transcript  # type: ignore
 
-FACTS = "Facts & Beliefs"
+FACTS, DECISIONS = "Facts & Beliefs", "Decisions"
 SEARCHES = ("notion-search", "notion-ai-search")
 SHOWN = 160  # characters of a value given back
 
@@ -128,25 +128,46 @@ def _names_read(rows: Dict[str, dict]) -> Set[str]:
     return {w for e in rows.values() if e.get("database") not in ("Tasks", "Agents registry", "Brand Kit") for k in ("Name", "Term", "Aliases") for w in words((e.get("properties") or {}).get(k))}
 
 
-def _replaced(known: Dict[str, dict], connection: str, database: str = FACTS, said: str = "Statement") -> List[dict]:
-    """The values this session replaced: {"old", "was", "now"} for each fact named by the Supersedes of a row it created. A take, a
-    bet or a hunch whose weight moves is no value a page restates; nor is a fact whose statement stayed."""
-    rows, out = {i: e for i, e in known.items() if e.get("database") == database}, []
-    for entry in rows.values():
+WITHDRAWN = ("Retracted", "Superseded", "Rejected")  # a row that replaced nothing in the end: a value to come that was wrong, a decision taken back
+
+
+def _replaced(known: Dict[str, dict], connection: str, today: Optional[str] = None) -> List[dict]:
+    """The values this session replaced: {"old", "was", "now", "by": the row that replaces it} for each fact or decision that the Supersedes of a row it created names, and for each
+    fact it ended that the Why of a decision links (``session._replaces``: no relation goes from one register to the other); "until", the last day of
+    one that still holds, its successor starting later: no session looks at the pages again that day. A decision counts
+    once Accepted, here or at its creation: one that waits has replaced nothing, nor has a row since withdrawn (``WITHDRAWN``). A take, a bet or a hunch whose weight moves is no value a page
+    restates; nor is a row whose sentence stayed."""
+    said, out = {FACTS: "Statement", DECISIONS: "Title"}, []
+    today = today or datetime.date.today().isoformat()
+
+    def add(old: str, now: str, by: str) -> None:
+        entry = known.get(old) or {}
         props = entry.get("properties") or {}
-        if not entry.get("created") or (database == FACTS and str(checks._first(props.get("Kind")) or "Fact") != "Fact"):
+        was = str(props.get(said.get(entry.get("database"))) or "")
+        end = str(checks._first(checks._normalize_properties(props).get("Valid to" if entry.get("database") == FACTS else "Valid until")) or "")[:10]
+        if was.strip() != now.strip():
+            later = {"until": end} if end >= today and checks._first(props.get("Status")) != "Superseded" else {}
+            out.append(dict({"connection": connection, "old": old, "was": was, "now": now, "by": by}, **later))
+
+    fact = lambda entry: entry.get("database") == FACTS and str(checks._first((entry.get("properties") or {}).get("Kind")) or "Fact") == "Fact"  # noqa: E731
+    for ident, entry in known.items():
+        props, database = entry.get("properties") or {}, entry.get("database")
+        if checks._first(props.get("Status")) in WITHDRAWN:
             continue
-        now = str(props.get(said) or "")
+        decided = database == DECISIONS and checks._first(props.get("Status")) == "Accepted" and (entry.get("created") or entry.get("accepted"))
+        if not (decided or entry.get("created") and fact(entry)):
+            continue
+        now = str(props.get(said[database]) or "")
         for old in checks._refs(props.get(checks.pair_relation(database))):
-            was = str(((rows.get(old) or {}).get("properties") or {}).get(said) or "")
-            if was.strip() != now.strip():
-                out.append({"connection": connection, "old": old, "was": was, "now": now})
+            add(old, now, ident)
+        for old in [i for i, e in known.items() if e.get("ended") and fact(e) and session._replaces(props, i)] if decided else ():
+            add(old, now, ident)
     return out
 
 
 def unsearched(session_id: str, bindings: Dict[str, dict], transcript: Any, stage: str, env: Optional[Dict[str, str]] = None) -> List[dict]:
     """The values this session replaced with no search for the pages that restate them, each given once per ``stage``: "told" as the old
-    fact is retired, "held" at the end of the turn. A value once settled is not looked at again."""
+    row is retired, "held" at the end of the turn. A value once settled is not looked at again."""
     if checks.WRITE_MARKER not in session.markers(session_id, env):
         return []
     path = session.session_dir(session_id, env) / "settled.json"
@@ -173,32 +194,34 @@ def unsearched(session_id: str, bindings: Dict[str, dict], transcript: Any, stag
 
 
 def _said(value: dict) -> str:
-    was, now = (" ".join(value[k].split()) for k in ("was", "now"))
-    cut = [t if len(t) <= SHOWN else t[:SHOWN] + "…" for t in (was or "https://app.notion.com/p/" + value["old"], now)]
-    return "« %s », now « %s » (%s)" % (cut[0], cut[1], value["connection"])
+    """The old value, to find it by, and the row that replaces it by its address alone: a page links that row in place of the value (ingest, step 4),
+    and more people may read the page than the row."""
+    was = " ".join(value["was"].split()) or "https://app.notion.com/p/" + value["old"]
+    return "« %s » (%s https://app.notion.com/p/%s, %s)" % (was if len(was) <= SHOWN else was[:SHOWN] + "…", "holds until %s, then" % value["until"] if value.get(
+        "until") else "replaced by", value["by"], value["connection"])
 
 
 def told(values: List[dict]) -> str:
     """The note, as the old value is retired."""
-    return ("abrain: no search of this session could find the wiki pages that still say %s. ingest's rule 4 has one made before the turn "
-            "ends: notion-ai-search, or notion-search." % "; ".join(_said(v) for v in values)) if values else ""
+    return ("abrain: no search of this session could find the wiki pages that still say %s. ingest's step 4 has one made before the turn "
+            "ends: notion-ai-search, or notion-search. What says it links the new row in place of the value." % "; ".join(_said(v) for v in values)) if values else ""
 
 
 def held(values: List[dict]) -> str:
     """The reason that holds the end of the turn."""
     return ("abrain: this session replaced %s, and none of its searches could find the wiki pages that still say the old value (ingest, "
-            "rule 4). Search them (notion-ai-search, or notion-search) and fetch what restates it. A page is corrected after reading it "
-            "whole; one marked `Written by: Person` takes a suggested edit (notion-create-suggested-edit). Then end the turn with a short "
-            "message that reads alone: each page corrected or proposed, with its link, or that the search found none." % "; ".join(
-                _said(v) for v in values)) if values else ""
+            "step 4). Search them (notion-ai-search, or notion-search) and fetch what restates it. After reading it whole, a page is given a link to "
+            "the new row in place of the value; one marked `Written by: Person` takes it as a suggested edit (notion-create-suggested-edit). Then end the "
+            "turn with a short message that reads alone: each page corrected or proposed, with its link, or that the search found none." % (
+                "; ".join(_said(v) for v in values))) if values else ""
 
 
 # ---------------------------------------------------------------------------------------------
 # The old value on the pages in hand
 
-DECISIONS = "Decisions"
+IN_FORCE = {DECISIONS: "Accepted", FACTS: "Active"}  # the Status under which a row of the two registers holds
 # What keeps the past as it was, or a person's words as they were said: no value is corrected there.
-LEFT_OUT = checks.MEMORY_ARCHIVE_NAMES | {"Meetings", "Sources", "Inbox", "Agent Memory"}
+LEFT_OUT = checks.MEMORY_ARCHIVE_NAMES | {"Meetings", "Sources", "Inbox"}
 CLOSED = {"Superseded", "Retracted", "Rejected", "Accepted", "Done", "Dropped", "Archived", "Retired", "Published", "Delivered", "Legacy"}
 _MONTHS = {name: at for at, names in enumerate((
     "january janvier", "february fevrier", "march mars", "april avril", "may mai", "june juin", "july juillet", "august aout",
@@ -320,7 +343,7 @@ def standing(session_id: str, bindings: Dict[str, dict], path: Any, stage: str, 
     state = state if isinstance(state, dict) else {}
     done = state.get("in hand") if isinstance(state.get("in hand"), dict) else {}
     known = {connection: _rows(session_id, connection, env) for connection in bindings}
-    waiting = [v for connection, rows in known.items() for v in _replaced(rows, connection) + _replaced(rows, connection, DECISIONS, "Title")
+    waiting = [v for connection, rows in known.items() for v in _replaced(rows, connection)
                if stage not in (done.get(v["old"]) or {})]
     if not waiting:
         return []
@@ -341,7 +364,7 @@ def standing(session_id: str, bindings: Dict[str, dict], path: Any, stage: str, 
         exact = _exact(value, _names_read(known[value["connection"]]))
         before, found = (done.get(value["old"]) or {}).get("told") or [], []
         for page, entry in pages.items() if exact else []:
-            if entry.get("connection") != value["connection"] or page in proposed or (page in linked and page in before):
+            if entry.get("connection") != value["connection"] or page == value["old"] or page in proposed or (page in linked and page in before):
                 continue
             props = entry.get("properties") or {}
             for text in [v for k, v in props.items() if isinstance(v, str) and not k.startswith("Imported")] + [entry.get("compiled_truth"), texts.get(page)]:
@@ -367,8 +390,9 @@ def pointed(values: List[dict], stage: str) -> str:
         lines.append("%s: %s%s" % (_said(value), "; ".join(shown), "; and %d more" % (len(value["pages"]) - 5) if len(value["pages"]) > 5 else ""))
     if not lines:
         return ""
-    return ("abrain: pages this session has in hand still say a value it replaced. %s. Where the sentence is about that value, correct that "
-            "sentence alone; on a page marked `Written by: Person`, propose it (notion-create-suggested-edit). Where it is about something "
+    return ("abrain: pages this session has in hand say a value that another row replaces. %s. Where the sentence is about that value, put a link to the new row "
+            "in place of the value, in that sentence alone, also when it starts later; on a page marked `Written by: Person`, "
+            "propose it (notion-create-suggested-edit). Where it is about something "
             "else, or tells the past, leave it. This asks for no search.%s" % (" | ".join(lines), {
                 "held": " Then end the turn with a short message that reads alone: each page corrected or proposed, with its link."}.get(stage, "")))
 
@@ -377,13 +401,17 @@ def pointed(values: List[dict], stage: str) -> str:
 # An update an earlier session left unfinished
 
 def left_open(entry: dict) -> bool:
-    """Whether a timeline row waits to be carried: Compiled? is seen unticked and Action is set. Action came with Compiled? (packs
-    3.0.0), so a row without one is older than the checkbox, or imported; an import may also say so in Written by or its Imported
-    type or status."""
+    """Whether a row waits to be carried: Compiled? is seen unticked, on a timeline row whose Action is set, or on a decision or a fact in
+    force that no timeline row follows for it (``review.not_followed_by_a_row``). Action came with Compiled? (packs 3.0.0), so a timeline
+    row without one is older than the checkbox, or imported; an import may also say so in Written by or its Imported type or status."""
     props = entry.get("properties") or {}
-    return (entry.get("database") in checks.MEMORY_ARCHIVE_NAMES and not entry.get("deleted") and checks._checkbox(props.get("Compiled?")) is False
-            and not checks._is_empty(props.get("Action")) and checks._first(props.get(checks.WRITTEN_BY)) != "Import"
-            and all(checks._is_empty(props.get(p)) for p in ("Imported type", "Imported status")))
+    if (entry.get("deleted") or checks._checkbox(props.get("Compiled?")) is not False or checks._first(props.get(checks.WRITTEN_BY)) == "Import"
+            or not all(checks._is_empty(props.get(p)) for p in ("Imported type", "Imported status"))):
+        return False
+    if entry.get("database") in checks.MEMORY_ARCHIVE_NAMES:
+        return not checks._is_empty(props.get("Action"))
+    return (entry.get("database") in IN_FORCE and checks._first(props.get("Status")) == IN_FORCE[entry["database"]]
+            and (checks._is_empty(props.get("Evidence")) or not all(checks._is_empty(props.get(p)) for p in ("Evidence sources", "Evidence meeting"))))
 
 
 def _names(entry: dict, page: str, db: dict) -> Optional[bool]:
@@ -408,11 +436,11 @@ def unasked_finish(session_id: str, connection: str, tool_input: dict, binding: 
     if "compiled_truth" not in known or known.get("created") or checks._first(props.get(checks.WRITTEN_BY)) != "Person":
         return ""
     db = session._pack_database(packs, binding, "Timeline / Evidence") or {}
-    rows = {i: e for i, e in _rows(session_id, connection, env).items() if e.get("database") in checks.MEMORY_ARCHIVE_NAMES}
-    if any(e.get("created") and _names(e, page, db) for e in rows.values()):
-        return ""
-    # A decision's row waits for the person's yes, which is what asks for the change.
-    waiting = [i for i, e in rows.items() if left_open(e) and not e.get("created") and _names(e, page, db) is not False
+    every = _rows(session_id, connection, env)
+    if any((e.get("created") or e.get("accepted")) and e.get("database") in checks.MEMORY_ARCHIVE_NAMES | {DECISIONS, FACTS} and _names(e, page, db) for e in every.values()):
+        return ""  # the three registers name an entity by the same relations; a decision accepted here is the person's yes to the change
+    # The timeline row each decision had before packs 3.1.0 waits for the person's yes, which is what asks for the change.
+    waiting = [i for i, e in every.items() if left_open(e) and not e.get("created") and _names(e, page, db) is not False
                and checks._first((e.get("properties") or {}).get("Action")) != "Decision"]
     if not waiting:
         return ""

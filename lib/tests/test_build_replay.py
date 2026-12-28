@@ -45,7 +45,10 @@ COMMAND_TOOLS = {"notion-get-self", "notion-get-groups", "notion-search", "notio
                  "notion-create-database", "notion-update-data-source", "notion-create-pages", "notion-update-page",
                  "notion-create-view", "notion-update-view"}
 FAILURE_TOOLS = {"notion-create-database", "notion-update-data-source", "notion-create-view", "notion-update-view", "notion-create-pages", "notion-update-page"}
-OBSERVED = {"notion-create-pages", "notion-update-page"}
+# The tools whose result observe.py receives, read from hooks.json: without the reads, the guard refuses here what it lets pass in a session.
+OBSERVED = {"notion-" + tool for hook in json.loads((HOOKS / "hooks.json").read_text(encoding="utf-8"))["hooks"]["PostToolUse"]
+            if hook["hooks"][0]["args"][-1].endswith("observe.py") and "notion-" in hook["matcher"]
+            for tool in hook["matcher"].split("notion-(", 1)[1].split(")", 1)[0].split("|")}
 ICON = re.compile(r'the icon "([^"]+)"')
 VIEW_LINE = re.compile(r"^- (.+?): type (\w+); (?:configure `(.*?)`|no configure)")
 TEMPLATE_VIEW = re.compile(r"^- view (.+?): data_source_id (collection://[0-9a-f-]{36}), type (\w+), configure `(.*?)`$")
@@ -69,6 +72,7 @@ _read_json_once = hookrun.parsed_once(session._read_json)       # and the build'
 class Replay(unittest.TestCase):
     pack = "personal"
     connection = PERSONAL
+    modules = ()  # beyond the pack's default ones: "import", for a test that plays a workspace built before that module existed
     real_process = False  # True: every hook runs in a process of its own (hookrun.py), as Claude Code runs it
 
     def setUp(self):
@@ -82,7 +86,7 @@ class Replay(unittest.TestCase):
                                             "user": {"type": "person", "id": self.owner, "name": "Example Owner", "email": "owner@example.org"}}})
         made = json.loads(self.notion.call("notion-create-pages", {"pages": [{"properties": {"title": "Home"}}]}))
         self.parent = made["pages"][0]["id"]
-        self.resolved = workspace.resolved_pack(self.pack, workspace.default_modules(self.pack, PACKS), PACKS)
+        self.resolved = workspace.resolved_pack(self.pack, workspace.default_modules(self.pack, PACKS) + list(self.modules), PACKS)
         self.calls = []
 
     def tearDown(self):
@@ -252,6 +256,8 @@ class Replay(unittest.TestCase):
         if "notion-search" in nxt:
             scope = re.search(r'"page_url" set to ([0-9a-f-]{32,36})', nxt)
             return self.call("notion-search", dict({"query": workspace.SETTINGS_TITLE}, **({"page_url": scope.group(1)} if scope else {})))
+        if nxt.startswith("Next: notion-query-data-sources through"):
+            return self.call("notion-query-data-sources", {"data": json.JSONDecoder().raw_decode(nxt[nxt.index("{"):])[0]})
         if "notion-get-groups" in nxt:
             return self.call("notion-get-groups", {"query": nxt.split('query "', 1)[1].split('"', 1)[0]})
         if nxt.startswith("Next, the label"):
@@ -317,16 +323,42 @@ class Replay(unittest.TestCase):
     def build_args(self):
         return '--pack %s --connection %s --parent %s --perimeter "%s"' % (self.pack, self.connection, self.parent, PERIMETER)
 
+    def first_args(self):
+        """The first build's line: with --modules when the test plays a workspace that holds more than the defaults."""
+        return self.build_args() + (" --modules " + ",".join(self.resolved["modules_on"]) if self.modules else "")
+
+    def settings_row(self):
+        return next(r for r in self.notion.rows.values() if r.get("title") == workspace.SETTINGS_TITLE)
+
+    def settings(self):
+        return notionread.parse_settings(self.settings_row()["content"])
+
+    def built_with(self, version, **changes):
+        """The settings page as an earlier pack left it: its version, and no word of the module ``import``, which it did not know."""
+        held = dict(self.settings(), pack_version=version, **changes)
+        held["modules"] = [m for m in held["modules"] if m != "import"]
+        held.pop("first_pack_version", None)
+        self.settings_row()["content"] = workspace.settings_markdown(held)
+        return held
+
+    def again(self, args=None):
+        """The build typed again, in a new session: its last note."""
+        self.calls, self.session_id = [], "replay-again-" + os.urandom(4).hex()
+        return self.build(self.typed("build-workspace", self.build_args() if args is None else args))
+
+    def written(self):
+        return [(tool, args) for tool, args in self.calls if tool.split(" ")[0] in WRITES]
+
     # -- after the build
     def hand_steps(self):
         """The admin's acts in the app the closing note lists: the formulas and rollups the pack
-        gives no DDL for (Level, Open tasks, Progress), and the Inbox's Dropped by. One the pack gives a DDL for is the build's,
+        gives no DDL for (Open tasks, Progress), and the Inbox's Dropped by. One the pack gives a DDL for is the build's,
         never added here: a build that did not make it fails the check."""
         for ds_id, entry in self.notion.schemas.items():
             db = self.resolved["databases"].get(entry["name"])
             for spec in (db or {}).get("properties", {}).values():
                 if (spec.get("active") and not spec.get("generated") and spec["type"] in ("formula", "rollup", "created_by") and not workspace.computed_ddl(spec)
-                        and spec["name"] not in entry["schema"]):
+                        and spec.get("asked") is not False and spec["name"] not in entry["schema"]):
                     entry["schema"][spec["name"]] = {"type": spec["type"]}
 
     def views_hold_their_configure(self):
@@ -403,9 +435,9 @@ class Replay(unittest.TestCase):
         notes = [self.call("notion-get-self", {})]
         settings_page = re.search(r"notion-fetch ([0-9a-f]{32}) \(the settings page\)", reads).group(1)
         notes.append(self.call("notion-fetch", {"id": settings_page}))
-        for db, name in re.findall(r"notion-fetch ([0-9a-f-]{32,36}) \(([^:;]+): its schema and its views\)", reads):  # a name may hold a bracket ("Memory archive (old OS)")
+        for db, name in re.findall(r"notion-fetch ([0-9a-f-]{32,36}) \(([^:;]+): schema, views\)", reads):  # a name may hold a bracket ("Memory archive (old OS)")
             notes.append(self.call("notion-fetch", {"id": db}))
-        for page in re.findall(r"notion-fetch ([0-9a-f-]{36}) \([^:;]+: its icon\)", reads.split("Then the rows of each record database", 1)[0]):
+        for page in re.findall(r"notion-fetch ([0-9a-f-]{36}) \([^:;]+: its (?:icon|properties)\)", reads.split("Then the rows of each record database", 1)[0]):
             notes.append(self.call("notion-fetch", {"id": page}))
         for page in re.findall(r"notion-fetch ([0-9a-f-]{36}) \(the parent page: its icon\)", "\n".join(notes)):
             notes.append(self.call("notion-fetch", {"id": page}))
@@ -423,7 +455,8 @@ class TestFirstBuildReplay(Replay):
         note = self.typed("build-workspace", self.build_args())
         self.assertIn("Next: notion-get-self", note)
         note = self.build(note)
-        self.assertIn("(1) the teamspace", note)
+        self.assertIn("(1) the containers « Hubs », « Agents »", note)
+        self.assertNotIn("the teamspace and its members", note)  # one member: nobody's reading to settle
         order = workspace.build_order(self.resolved)
         # Every database made once, from the pack's DDL, in the build order; its views as the pack names them.
         made = [args["title"] for tool, args in self.calls if tool == "notion-create-database"]
@@ -531,7 +564,7 @@ class TestFirstBuildReplay(Replay):
 
     def test_a_build_resumed_on_another_machine_makes_nothing_twice(self):
         """A build stopped after its
-        first databases and typed again on a machine without its journal (another state folder)
+        first databases and typed again with --finish on a machine without its journal (another state folder)
         fetches the parent page, adopts the pack databases it finds there (exact name, a schema the
         pack's reader accepts), and makes none twice."""
         note = self.typed("build-workspace", self.build_args())
@@ -539,7 +572,7 @@ class TestFirstBuildReplay(Replay):
             note = self.step(note)
         self.state_dir = self.state_dir.parent / "state-another-machine"
         self.session_id = "replay-other-" + os.urandom(4).hex()
-        note = self.build(self.typed("build-workspace", self.build_args()))
+        note = self.build(self.typed("build-workspace", self.build_args() + " --finish"))
         titles = [a["title"] for t, a in self.calls if t == "notion-create-database"]
         self.assertEqual(sorted(titles), sorted(set(titles)))
         self.assertEqual(sorted(titles), sorted(workspace.build_order(self.resolved)))
@@ -557,20 +590,22 @@ class TestFirstBuildReplay(Replay):
         return out
 
     def test_relation_statements_go_in_calls_of_at_most_twelve(self):
-        """Packs 3.0.0 give Timeline / Evidence 13 relation statements (17 in the
+        """With the module import, Timeline / Evidence has 13 relation statements (17 in the
         company pack), above the 12 one call carried on 03-12-2026. Each call sends at most 12; a
         build stopped between a database's two calls and typed again (a new session, the journal
         kept) sends the rest, and never a statement made already; every relation is made once."""
         archive = "Timeline / Evidence"
+        self.resolved = workspace.resolved_pack("personal", ["content", "import"], PACKS)
+        args = self.build_args() + " --modules content,import"
         total = len(workspace.relation_statements(self.resolved["databases"][archive], {n: {"data_source_id": "0" * 32} for n in self.resolved["databases"]},
                                                   {p: {"data_source_id": "0" * 32} for p in self.resolved["pages"]})[0])
         self.assertEqual(total, 13)
-        note = self.build(self.typed("build-workspace", self.build_args()), until="(12 of its 13 statements, at most 12 a call;")
+        note = self.build(self.typed("build-workspace", args), until="(12 of its 13 statements, at most 12 a call;")
         self.assertIn("on %s (data_source_id collection://" % archive, note)
         note = self.step(note)                                           # the first call: 12 statements, recorded
         self.assertIn("Recorded: the statements on %s, 1 of its statements still to send." % archive, note)
         self.session_id = "replay-resumed-" + os.urandom(4).hex()        # stopped here; typed again in a new session
-        note = self.build(self.typed("build-workspace", self.build_args()))
+        note = self.build(self.typed("build-workspace", args))
         self.assertIn("The settings page is written", note)
         sent = self.sent_statements()
         self.assertEqual(len(sent), len(set(sent)))                      # no statement twice
@@ -605,7 +640,7 @@ class TestFirstBuildReplay(Replay):
         self.make_views(note, limit=2)
         self.state_dir = self.state_dir.parent / "state-another-machine"
         self.session_id = "replay-other-" + os.urandom(4).hex()
-        note = self.build(self.typed("build-workspace", self.build_args()))
+        note = self.build(self.typed("build-workspace", self.build_args() + " --finish"))
         self.assertIn("The settings page is written", note)
         self.assertEqual(len([t for t, _a in self.calls if t == "notion-create-database"]), len(workspace.build_order(self.resolved)))
         made = [(a["database_id"], a["name"]) for t, a in self.calls if t == "notion-create-view" and "database_id" in a]
@@ -622,7 +657,7 @@ class TestFirstBuildReplay(Replay):
                                                     "schema": 'CREATE TABLE ("Name" TITLE, "Budget" NUMBER, "Kind" RICH_TEXT)'})
         self.notion.call("notion-create-database", {"title": "dossiers", "schema": 'CREATE TABLE ("Name" TITLE)'})  # elsewhere, other case: never looked at
         before = json.dumps(self.notion.state, sort_keys=True)
-        note = self.build(self.typed("build-workspace", self.build_args()), until="bears the pack's name but not its schema")
+        note = self.build(self.typed("build-workspace", self.build_args() + " --finish"), until="bears the pack's name but not its schema")
         self.assertIn("Budget (number) is not in the pack", note)
         self.assertIn("Kind is a rich_text, the pack declares a select", note)
         self.assertNotIn("Next", note.split("bears the pack's name", 1)[1])
@@ -708,7 +743,7 @@ class TestFirstBuildReplay(Replay):
         (a finding), never asked for again."""
         self.notion.call("notion-create-database", {"title": "Dossiers", "parent": {"type": "page_id", "page_id": self.parent},
                                                     "schema": 'CREATE TABLE ("Name" TITLE)'})
-        note = self.build(self.typed("build-workspace", self.build_args()), until="the database \"Dossiers\" under the parent page")
+        note = self.build(self.typed("build-workspace", self.build_args() + " --finish"), until="the database \"Dossiers\" under the parent page")
         for entry in self.notion.schemas.values():
             if entry["name"] == "Dossiers":
                 entry["name"] = "Dossiers (old)"
@@ -852,8 +887,9 @@ class TestIcons(Replay):
         """A workspace built with pack 1.1.0: no Folder (pack 1.2.0 adds it), its databases'
         icons set by REST, its pages' icons set. /abrain:doctor lists each missing Folder and the
         version; the build typed again sends one ADD COLUMN "Folder" per gaining database and the
-        settings page's rewrite, whose JSON block changes in pack_version alone; no icon call, no view."""
-        self.build(self.typed("build-workspace", self.build_args()))
+        settings page's rewrite, whose JSON block changes in pack_version and names the module import; no icon call, no view."""
+        self.resolved = workspace.resolved_pack("personal", ["content", "import"], PACKS)
+        self.build(self.typed("build-workspace", self.build_args() + " --modules content,import"))
         self.connect()
         gain = [n for n in workspace.build_order(self.resolved) if "Folder" in self.resolved["databases"][n]["properties"]]
         # packs 3.0.0: Timeline / Evidence declares the archive's carried Folder, and Decisions carries it; 3.0.6: both as « Imported
@@ -864,10 +900,9 @@ class TestIcons(Replay):
             if entry["name"] in gain:
                 self.assertEqual(entry["schema"]["Folder"]["type"], "rich_text")
                 del entry["schema"]["Folder"]
-        settings_row = next(r for r in self.notion.rows.values() if r.get("title") == workspace.SETTINGS_TITLE)
-        settings_row["content"] = settings_row["content"].replace('"pack_version":"%s"' % self.resolved["version"], '"pack_version":"1.1.0"')
-        before = notionread.parse_settings(settings_row["content"])
-        self.assertEqual(before["pack_version"], "1.1.0")
+        self.built_with("1.1.0")
+        before = self.settings()
+        self.assertEqual((before["pack_version"], before["modules"]), ("1.1.0", ["content"]))
         self.connect()
         self.hand_steps()
         # The dry run lists them first.
@@ -900,8 +935,10 @@ class TestIcons(Replay):
             self.assertEqual("Folder" in entry["schema"], entry["name"] in gain, entry["name"])
         after = notionread.parse_settings(next(r for r in self.notion.rows.values() if r.get("title") == workspace.SETTINGS_TITLE)["content"])
         self.assertEqual(after["pack_version"], self.resolved["version"])
-        self.assertEqual(dict(after, pack_version="1.1.0"), before)
-        self.database_icons_line(note)  # the closing note keeps listing them: the REST call is idempotent
+        self.assertEqual(after["modules"], ["content", "import"])  # its columns were seen on the databases
+        self.assertEqual(after.pop("first_pack_version"), "1.1.0")
+        self.assertEqual(dict(after, pack_version="1.1.0", modules=["content"]), before)
+        self.assertNotIn("Database icons", note)  # each is seen to be set
         # Connect and check again: nothing left.
         self.connect()
         _first, notes = self.check()
@@ -1084,6 +1121,109 @@ class TestTheInboxJoinsACompanyWorkspace(InboxJoins):
 del InboxJoins  # the two classes above run it
 
 
+class DocumentsJoins(Replay):
+    """A workspace built with 0.6.0 (packs 3.0.12, 3.0.13): the build typed again adds Documents, the fields of the registers and
+    the Timeline's Corrections view, renames the relation to Sources Decisions had, and leaves every row, the closed Agent
+    Memory and what a person made alone."""
+
+    modules = ("import",)  # its columns were part of every workspace then
+    ADDED = {"Decisions": ("Valid until", "Compiled?"), "Facts & Beliefs": ("Evidence sources", "Evidence meeting", "Compiled?")}
+
+    def back_to_0_6_0(self):
+        """The built workspace as 0.6.0 left it: its settings page, its schemas, its views, an Agent Memory with one row."""
+        documents = next(d for d, e in self.notion.schemas.items() if e["name"] == "Documents")
+        del self.notion.schemas[documents]
+        held = {e["name"]: e for e in self.notion.schemas.values()}
+        for entry in self.notion.schemas.values():
+            for name in [n for n, s in entry["schema"].items() if s.get("target") and checks.normalize_id(s["target"]) == checks.normalize_id(documents)]:
+                del entry["schema"][name]
+        for name, added in self.ADDED.items():
+            for prop in added:
+                del held[name]["schema"][prop]
+        if "Content" in held:
+            held["Content"]["schema"]["Channel"]["options"].append("Client delivery")  # a value the pack no longer offers
+        held["Decisions"]["schema"]["Imported evidence sources"] = held["Decisions"]["schema"].pop("Evidence sources")
+        held[ARCHIVE]["views"] = [v for v in held[ARCHIVE]["views"] if v["name"] not in ("Corrections", "Timeline")] + [
+            {"id": new_id("7e7e"), "name": "Facts", "type": "table"}, {"id": new_id("7e7f"), "name": "Timeline", "type": "table", "advanced_filter": {"type": "group", "operator": "and", "filters": [
+                {"type": "property", "property": "Imported type", "propertyType": "select", "operator": "enum_is", "value": {"type": "exact", "value": "Event"}}]}}]
+        self.view = copy.deepcopy(held[ARCHIVE]["views"][-1])  # its filter, on the earlier system's type, leaves it empty
+        memory, database = new_id("a6e7"), new_id("a6e8")
+        self.notion.schemas[memory] = {"name": "Agent Memory", "database_id": database, "deleted": False, "icon": "🤖", "views": [],
+                                       "parent_page_id": checks.normalize_id(self.parent), "parent_title": "Home",
+                                       "schema": {"Observation": {"type": "title"}, "Status": {"type": "select", "options": ["To validate", "Active"]}}}
+        self.notion.call("notion-create-pages", {"parent": {"type": "data_source_id", "data_source_id": memory}, "allow_async": False,
+                                                 "pages": [{"properties": {"Observation": "Send files under 10 MB"}, "content": "Kept as it is."}]})
+        settings_row = next(r for r in self.notion.rows.values() if r.get("title") == workspace.SETTINGS_TITLE)
+        kept = notionread.parse_settings(settings_row["content"])
+        del kept["databases"]["Documents"]
+        kept["databases"]["Agent Memory"] = {"data_source_id": memory, "database_id": database, "view_ids": []}
+        settings_row["content"] = workspace.settings_markdown(kept)
+        self.built_with("3.0.12")
+        return memory, settings_row
+
+    def test_the_build_typed_again_adds_what_0_7_0_needs_and_changes_no_row(self):
+        self.build(self.typed("build-workspace", self.first_args()))
+        memory, settings_row = self.back_to_0_6_0()
+        self.connect()
+        rows = lambda: {p: copy.deepcopy(r) for p, r in self.notion.rows.items() if r.get("title") != workspace.SETTINGS_TITLE}  # noqa: E731
+        before, count = rows(), len(self.notion.schemas)
+        self.calls, self.session_id = [], "replay-documents-" + os.urandom(4).hex()
+        note = self.build(self.typed("build-workspace", self.build_args()))
+        self.assertEqual(rows(), before)
+        writes = [(tool, args) for tool, args in self.calls if tool.split(" ")[0] in WRITES]
+        self.assertEqual([a["title"] for t, a in writes if t == "notion-create-database"], ["Documents"])
+        self.assertEqual(len(self.notion.schemas), count + 1)
+        said = "; ".join(str(a.get("statements") or "") for t, a in writes if t == "notion-update-data-source")
+        self.assertIn('RENAME COLUMN "Imported evidence sources" TO "Evidence sources"', said)
+        self.assertNotIn("DROP", said)
+        self.assertNotIn('ADD COLUMN "Imported', said)
+        self.assertNotIn('ADD COLUMN "Folder"', said.replace(" ", " "))
+        held = {e["name"]: e for e in self.notion.schemas.values()}
+        for name, added in dict(self.ADDED, Decisions=self.ADDED["Decisions"] + ("Evidence sources",)).items():
+            for prop in added:
+                self.assertIn(prop, held[name]["schema"], name)
+        self.assertNotIn("Imported evidence sources", held["Decisions"]["schema"])
+        if "Content" in held:
+            self.assertIn("Client delivery", held["Content"]["schema"]["Channel"]["options"])
+        made = [a["name"] for t, a in writes if t == "notion-create-view"]
+        self.assertIn("Corrections", made)
+        self.assertIn("Facts", [v["name"] for v in held[ARCHIVE]["views"]])  # a view already there is the person's to delete
+        self.assertIn(self.view, held[ARCHIVE]["views"])  # and theirs to mend: the note says how
+        self.assertNotIn("Timeline", made)
+        self.assertIn("in Timeline / Evidence, the filter of the view Timeline removed", note)
+        self.assertEqual(self.notion.schemas[memory]["name"], "Agent Memory")
+        settings = notionread.parse_settings(settings_row["content"])
+        self.assertEqual(settings["pack_version"], self.resolved["version"])
+        self.assertIn("Documents", settings["databases"])
+        self.assertIn("Agent Memory", settings["databases"])  # its rows stay readable
+        self.assertEqual(settings["modules"], sorted(self.resolved["modules_on"]))  # the columns of an old import are there: their module is written down
+        self.assertNotIn("import", note.lower().replace("important", ""))  # and nobody is asked about it
+        (self.assertIn if self.pack == "company" else self.assertNotIn)("through the company group, added to Documents with", note)
+        self.assertIn("Documents added to May write", note)
+        self.connect()
+        self.hand_steps()
+        _first, notes = self.check()
+        text = "\n".join(notes)
+        self.assertNotIn("Agent Memory, a database", text)
+        self.assertNotIn("RENAME COLUMN", text)
+        self.assertEqual([l for l in text.splitlines() if l.startswith("- ") and "is missing" in l and "Confidential" not in l and "Assets used" not in l], [])
+        self.calls, self.session_id = [], "replay-documents-" + os.urandom(4).hex()
+        self.build(self.typed("build-workspace", self.build_args()))
+        self.assertFalse([a for t, a in self.calls if t in ("notion-create-database", "notion-update-data-source", "notion-create-view")])
+
+
+class TestDocumentsJoinsAPersonalWorkspace(DocumentsJoins):
+    pass
+
+
+class TestDocumentsJoinsACompanyWorkspace(DocumentsJoins):
+    pack = "company"
+    connection = COMPANY
+
+
+del DocumentsJoins  # the two classes above run it
+
+
 class TestTheUpdateFromAnEarlierPack(Replay):
     """A workspace built with the 1.2.0 pack names its memory database
     Memories, and each entity database carries a back side Memories. /abrain:doctor reads the
@@ -1210,16 +1350,17 @@ class TestTheContractOnAWorkspaceNotContractedYet(Replay):
     names before the contract is brought to the « Imported … » names by the build typed again, which renames each column
     (``formerly``) and adds none, makes no view twice and removes nothing."""
 
+    modules = ("import",)
+
     def test_the_build_renames_the_carried_columns_and_adds_none(self):
-        self.build(self.typed("build-workspace", self.build_args()))
+        self.build(self.typed("build-workspace", self.first_args()))
         self.connect()
         renames = workspace.contract_renames(self.resolved)
-        self.assertEqual({k: len(v) for k, v in renames.items()}, {ARCHIVE: 28, "Decisions": 12})
+        self.assertEqual({k: len(v) for k, v in renames.items()}, {ARCHIVE: 28, "Decisions": 11})
         for entry in self.notion.schemas.values():
             for old, new in (renames.get(entry["name"]) or {}).items():
                 entry["schema"][old] = entry["schema"].pop(new)  # the workspace before the contract
-        settings_row = next(r for r in self.notion.rows.values() if r.get("title") == workspace.SETTINGS_TITLE)
-        settings_row["content"] = settings_row["content"].replace('"pack_version":"%s"' % self.resolved["version"], '"pack_version":"3.0.5"')
+        self.built_with("3.0.5")
         self.connect()
         _first, notes = self.check()
         self.assertIn('RENAME COLUMN "Type" TO "Imported type"', "\n".join(notes))
@@ -1228,7 +1369,7 @@ class TestTheContractOnAWorkspaceNotContractedYet(Replay):
         self.build(self.typed("build-workspace", self.build_args()))
         writes = [(tool, args) for tool, args in self.calls if tool.split(" ")[0] in WRITES]
         statements = [s.strip() for t, a in writes if t == "notion-update-data-source" for s in str(a.get("statements") or "").split(";") if s.strip()]
-        self.assertEqual(len(statements), sum(len(v) for v in renames.values()))  # 40: one RENAME COLUMN per carried property
+        self.assertEqual(len(statements), sum(len(v) for v in renames.values()))  # 39: one RENAME COLUMN per carried property
         self.assertTrue(all(st.startswith("RENAME COLUMN") for st in statements), statements)
         self.assertNotIn("notion-create-view", [t for t, _a in writes])
         self.assertNotIn("notion-create-database", [t for t, _a in writes])
@@ -1306,8 +1447,8 @@ class TestCompanyBuildReplay(Replay):
     def test_the_company_pack_built_from_empty(self):
         """The company build adds the group lookup, the README page and the databases placed outside
         the parent page: built from empty with no --place, the Confidential register and the Brand
-        Kit are not made (never under --parent), the relation to Brand Kit and the six confidential
-        relations wait, and the closing note says why and how; connect and check agree with the settings page."""
+        Kit are not made (never under --parent), the relation to Brand Kit waits, and the closing note says why and how;
+        connect and check agree with the settings page."""
         self.assertEqual([n for n in workspace.build_order(self.resolved) if workspace.placed_elsewhere(self.resolved, n)], list(self.PLACED))
         first = self.typed("build-workspace", self.build_args())
         self.assertIn("Confidential register, in the teamspace Direction, HR & Legal, zone confidential: not built in this run", first)
@@ -1315,17 +1456,19 @@ class TestCompanyBuildReplay(Replay):
         note = closing = self.build(first)
         self.assertIn("Still incomplete: no company group id", note)  # no group exists in the stand-in
         self.assertNotIn("no data source id for", note)               # said below, with the page to make
-        self.assertIn("(1) the teamspace", note)
-        self.assertIn("page-level rules need Notion's Business or Enterprise plan", note)
+        acts = {int(n): words for n, words in re.findall(r"^\((\d+)\) (.+)$", note, re.MULTILINE)}
+        order = ["the containers", "the main wiki's page moved", "the teamspace and its members, then who reads a row", "the Inbox's rights", '"Turn into wiki"', "these wikis, which no tool makes",
+                 "these databases, which the pack places outside", "these properties", "in these views", "the page templates", "the review periods", "Database icons", "Lock page on each container"]
+        self.assertEqual([next((n for n, w in acts.items() if w.startswith(words)), None) for words in order], list(range(1, len(order) + 1)))
         self.assertIn("add the Verification property to these databases (Notion's Business or Enterprise plan): Projects, People, Organizations, Deals, "
                       "Concepts 180 days", note)
-        self.assertIn("(3) these databases, which the pack places outside the parent page, were not built: the build never makes them under "
+        self.assertIn("(7) these databases, which the pack places outside the parent page, were not built: the build never makes them under "
                       "--parent", note)
         self.assertIn('type /abrain:build-workspace again with --place "<database>=<that page\'s URL or id>"', note)
         made = [args["title"] for tool, args in self.calls if tool == "notion-create-database"]
         self.assertEqual(made, [n for n in workspace.build_order(self.resolved) if n not in self.PLACED])
         batches = [len(runs_module()._split_statements(a["statements"])) for t, a in self.calls if t == "notion-update-data-source" and a.get("statements")]
-        self.assertEqual(max(batches), 12)                               # Timeline / Evidence's 20, Decisions' 19: two calls each (3.0.3 adds the confidential relations)
+        self.assertEqual(max(batches), 12)                               # Decisions' 13 relations: two calls
         self.assertTrue(all(under == checks.normalize_id(self.parent) for under in self.made_under().values()))
         self.assertEqual(len([r for r in self.notion.rows.values() if r.get("title") == workspace.README_TITLE]), 1)
         note = self.connect()
@@ -1335,17 +1478,17 @@ class TestCompanyBuildReplay(Replay):
         text = "\n".join(notes)
         self.assertIn("the binding matches the settings page", text)
         differences = re.findall(r"^- (.+)$", text, re.MULTILINE)
-        # Content's relation to the Brand Kit waits for it, as a relation to a database not made yet; so do the three confidential
-        # relations of Timeline / Evidence and of Decisions (packs 3.0.3), which point at the Confidential register.
-        self.assertEqual(differences, ["Confidential meeting (relation) is missing", "Confidential report (relation) is missing",
-                                       "Confidential source (relation) is missing"] * 2 + ["Assets used (relation) is missing"])
+        # Content's relation to the Brand Kit waits for it, as a relation to a database not made yet.
+        self.assertEqual(differences, ["Assets used (relation) is missing"])
         self.resolved = workspace.resolved_pack("company", workspace.default_modules("company", PACKS), PACKS)
         self.resolved["databases"] = {n: d for n, d in self.resolved["databases"].items() if n not in self.PLACED}  # the databases made
         self.views_hold_their_configure()
         self.icons_hold()
         # What the pack gives no DDL for stays the admin's, said with its reason.
         self.assertIn("Open tasks: the rollup (no DDL function says count not Complete", closing)
-        self.assertIn("Level: the formula (computed from Access), made in the app", closing)
+        # Level is computed from Access by a formula no text gives and nothing reads: nobody is asked for it, and the doctor above does not miss it.
+        self.assertNotIn("Level", closing)
+        self.assertFalse([e["name"] for e in self.notion.schemas.values() if "Level" in e["schema"]])
         self.assertIn("Deals, Pipeline: each column's calculation: sum of Weighted", closing)
 
     def container_pages(self):
@@ -1360,7 +1503,7 @@ class TestCompanyBuildReplay(Replay):
         pages = self.container_pages()
         args = self.build_args() + "".join(' --container "%s=%s"' % (n, p) for n, p in pages.items())
         first = self.typed("build-workspace", args)
-        self.assertIn("Containers: Hubs 9 (%s), Data foundation 4, Agents 2 (%s)." % (pages["Hubs"], pages["Agents"]), first)
+        self.assertIn("Containers: Hubs 10 (%s), Data foundation 4, Agents 1 (%s)." % (pages["Hubs"], pages["Agents"]), first)
         closing = self.build(first)
         held = {n: checks.normalize_id(i) for n, i in pages.items()}
         expected = {n: held.get(workspace.container_of(self.resolved, n)) or checks.normalize_id(self.parent)
@@ -1414,8 +1557,9 @@ class TestCompanyBuildReplay(Replay):
                 self.assertIn("Nothing was read or written", note)
 
     def test_a_stopped_build_whose_hubs_were_moved_out_is_not_built_twice(self):
-        """The parent page holds the back office and no hub, and no settings page is found: the hubs may sit in « Hubs » beside it,
-        so the build stops before making anything; with --container naming « Hubs », its databases are read and adopted."""
+        """The parent page holds the back office and no hub, and no settings page is found: finished as the person asks (--finish), the hubs
+        may still sit in « Hubs » beside it, so the build stops before making anything; with --container naming « Hubs », its databases are
+        read and adopted."""
         pages = self.container_pages()
         self.build(self.typed("build-workspace", self.build_args() + "".join(' --container "%s=%s"' % (n, p) for n, p in pages.items())))
         settings = next(k for k, r in self.notion.rows.items() if r.get("title") == workspace.SETTINGS_TITLE)
@@ -1423,22 +1567,22 @@ class TestCompanyBuildReplay(Replay):
         runs_module().journal(self.connection, self.env()).clear()               # another machine: no journal
         self.session_id = "replay-again"
         self.calls.clear()
-        note = self.build(self.typed("build-workspace", self.build_args()), until="The build stops here")
+        note = self.build(self.typed("build-workspace", self.build_args() + " --finish"), until="The build stops here")
         self.assertIn("holds databases of the pack's back office", note)
         self.assertIn("no hub", note)
         self.assertFalse([t for t, _a in self.calls if t == "notion-create-database"])
         self.session_id = "replay-third"
         runs_module().journal(self.connection, self.env()).clear()
-        note = self.typed("build-workspace", self.build_args() + "".join(' --container "%s=%s"' % (n, p) for n, p in pages.items()))
+        note = self.typed("build-workspace", self.build_args() + " --finish" + "".join(' --container "%s=%s"' % (n, p) for n, p in pages.items()))
         note = self.build(note, until="notion-create-database")
         self.assertFalse([t for t, _a in self.calls if t == "notion-create-database" and _a.get("title") in workspace.build_order(self.resolved)])
 
     def test_a_database_placed_elsewhere_is_built_under_the_page_place_names(self):
         """Typed again with --place once the admin made the pages, the build makes
         the Confidential register in its teamspace's page and the Brand Kit under the wiki's « Brand
-        Kit » page, never under --parent; Content's relation to the Brand Kit, which waited, is added;
-        the settings page then lists both, and the closing note no longer names them."""
-        self.build(self.typed("build-workspace", self.build_args()))
+        Kit » page, never under --parent; Content's relation to the Brand Kit, which waited, is added, and with the module import
+        the six relations to the register; the settings page then lists both, and the closing note no longer names them."""
+        self.build(self.typed("build-workspace", self.build_args() + " --modules content,crm,wiki,import"))
         self.connect()
         self.calls = []
         self.session_id = "replay-again-" + os.urandom(4).hex()         # typed again on the built workspace, still with no --place
@@ -1475,7 +1619,7 @@ class TestCompanyBuildReplay(Replay):
         delivery = json.loads(self.notion.call("notion-create-pages", {"pages": [{"properties": {"title": "Delivery & Clients"}}]}))["pages"][0]["id"]
         direction = json.loads(self.notion.call("notion-create-pages", {"pages": [{"properties": {"title": "Direction, HR & Legal"}}]}))["pages"][0]["id"]
         boot = json.loads(self.notion.call("notion-create-pages", {"pages": [{"properties": {"title": "Bootstrap index and schema"}}]}))["pages"][0]["id"]
-        wid, ds = self.turn_into_a_notion_wiki(delivery, "Delivery & Clients")
+        wid, ds = self.notion.turn_into_wiki(delivery)
         self.calls = []
         self.session_id = "replay-wikis-" + os.urandom(4).hex()
         args = self.build_args() + ' --wiki "Delivery & Clients=%s" --wiki "Direction, HR & Legal=%s" --wiki "bootstrap=%s"' % (delivery, direction, boot)
@@ -1496,7 +1640,7 @@ class TestCompanyBuildReplay(Replay):
         self.calls = []
         self.session_id = "replay-wikis-again-" + os.urandom(4).hex()
         self.build(self.typed("build-workspace", self.build_args()))  # typed once more, with no --wiki: the recorded ones are read, nothing is added
-        self.assertIn("collection://" + workspace.dashed(ds), [a.get("id") for t, a in self.calls if t == "notion-fetch"])
+        self.assertIn(wid, [checks.normalize_id(str(a.get("id"))) for t, a in self.calls if t == "notion-fetch"])
         self.assertEqual([a for t, a in self.calls if t == "notion-update-data-source" and a.get("statements")], [])
         self.assertEqual(settings["wikis"]["Direction, HR & Legal"], {"page_id": checks.normalize_id(direction)})
         self.assertEqual(settings["pages"]["bootstrap"], {"page_id": checks.normalize_id(boot)})
@@ -1510,23 +1654,6 @@ class TestCompanyBuildReplay(Replay):
         first, _notes = self.check()
         self.assertIn("the binding records the wikis Main wiki, Delivery & Clients, Direction, HR & Legal; not Brain manual", first)
 
-    def turn_into_a_notion_wiki(self, page_id, title):
-        """The person's "Turn into wiki" on a page made in the app: a fetch of it returns the wiki database (10-12-2026's form)."""
-        ds = new_id("7e7e")
-        wid, dashed_ds = checks.normalize_id(page_id), workspace.dashed(ds)
-        state = {"icon": None, "name": title, "schema": {"Page": {"name": "Page", "type": "title"}}, "url": "collection://" + dashed_ds}
-        text = ('<database url="https://app.notion.com/p/%s" inline="false">\nThe title of this Database is: %s\n'
-                'This Database is a wiki home page. Its body content is below.\n<wiki-home-content>\n</wiki-home-content>\n<ancestor-path>\n'
-                '</ancestor-path>\nHere are the Database\'s Data Sources:\n<data-sources>\n<data-source url="collection://%s" wiki="true" '
-                'page-url="https://app.notion.com/p/%s">\nThe title of this Data Source is: %s\n<data-source-state>\n%s\n</data-source-state>\n'
-                '</data-source>\n</data-sources>\n<views>\n</views>\n</database>' % (wid, title, dashed_ds, wid, title, json.dumps(state, ensure_ascii=False)))
-        answer = json.dumps({"metadata": {"type": "database"}, "title": title, "url": "https://app.notion.com/p/%s" % wid, "text": text}, ensure_ascii=False)
-        self.notion.schemas[dashed_ds] = {"name": title, "database_id": workspace.dashed(wid), "schema": {"Page": {"name": "Page", "type": "title"}},
-                                          "deleted": False, "parent_page_id": checks.normalize_id(self.parent), "parent_title": "Home", "views": []}
-        fetch = self.notion.t_fetch
-        self.notion.t_fetch = lambda args: answer if checks.normalize_id(str(args.get("id", ""))) == wid else fetch(args)
-        return wid, ds
-
     def test_place_names_only_a_database_the_pack_places_elsewhere(self):
         for args, reason in (('--place "Tasks=%s"' % ("ab" * 16), "--place names Tasks, which the pack places under the parent page"),
                              ('--place "Nowhere=%s"' % ("ab" * 16), "--place names 'Nowhere', which is no database of the company pack"),
@@ -1538,30 +1665,11 @@ class TestCompanyBuildReplay(Replay):
         self.assertEqual(self.calls, [])
 
     def turn_the_wiki_into_a_notion_wiki(self, icon):
-        """The person's "Turn into wiki" in the app: the wiki page becomes a wiki database, which a
-        fetch returns in this form (observed 10-12-2026; ids and titles invented): the database tag with its icon, the wiki home content,
-        then a data source marked wiki="true"."""
-        wiki_id, row = next((p, r) for p, r in self.notion.rows.items() if not r.get("data_source_id") and r.get("parent_page_id")
-                            and checks.normalize_id(r["parent_page_id"]) == checks.normalize_id(self.parent)
-                            and r.get("title") not in (workspace.SETTINGS_TITLE, workspace.README_TITLE))
-        ds = new_id("7e7e")
-        wid, dashed_ds = checks.normalize_id(wiki_id), workspace.dashed(ds)
-        state = {"icon": icon, "name": row["title"], "schema": {"Page": {"name": "Page", "type": "title"}}, "url": "collection://" + dashed_ds}
-        text = ('<database url="https://app.notion.com/p/%s" inline="false" icon="%s">\nThe title of this Database is: %s\n'
-                'This Database is a wiki home page. Its body content is below.\n<wiki-home-content>\n<page url="https://app.notion.com/p/%s">\n'
-                'Example page\n</page>\n</wiki-home-content>\n<ancestor-path>\n<parent-page url="https://app.notion.com/p/%s" title="Home"/>\n'
-                '</ancestor-path>\nHere are the Database\'s Data Sources:\n<data-sources>\n<data-source url="collection://%s" wiki="true" '
-                'page-url="https://app.notion.com/p/%s">\nThe title of this Data Source is: %s\n<data-source-state>\n%s\n</data-source-state>\n'
-                '</data-source>\n</data-sources>\n<views>\n</views>\n</database>' % (
-                    wid, icon, row["title"], new_id("7f7f"), checks.normalize_id(self.parent), dashed_ds, wid, row["title"],
-                    json.dumps(state, ensure_ascii=False)))
-        answer = json.dumps({"metadata": {"type": "database"}, "title": row["title"], "url": "https://app.notion.com/p/%s?pvs=204" % wid, "text": text},
-                            ensure_ascii=False)
-        self.notion.schemas[dashed_ds] = {"name": row["title"], "database_id": workspace.dashed(wid), "schema": {"Page": {"name": "Page", "type": "title"}},
-                                          "deleted": False, "parent_page_id": checks.normalize_id(self.parent), "parent_title": "Home", "views": []}
-        fetch = self.notion.t_fetch
-        self.notion.t_fetch = lambda args: answer if checks.normalize_id(str(args.get("id", ""))) == wid else fetch(args)
-        return wid, ds
+        """The person's "Turn into wiki" in the app, on the wiki page the build made: a fetch of it then returns a wiki's database."""
+        wiki_id = next(p for p, r in self.notion.rows.items() if not r.get("data_source_id") and r.get("parent_page_id")
+                       and checks.normalize_id(r["parent_page_id"]) == checks.normalize_id(self.parent)
+                       and r.get("title") not in (workspace.SETTINGS_TITLE, workspace.README_TITLE))
+        return self.notion.turn_into_wiki(wiki_id, above=self.parent, icon=icon)
 
     def test_a_wiki_turned_into_a_notion_wiki_is_read_as_a_database(self):
         """A Notion wiki is a database: its icon read as a page's, the hook would give no next step
@@ -1588,13 +1696,9 @@ class TestCompanyBuildReplay(Replay):
                 settings = notionread.parse_settings(next(r for r in self.notion.rows.values() if r.get("title") == workspace.SETTINGS_TITLE)["content"])
                 self.assertEqual(checks.normalize_id(str(settings["pages"]["wiki"].get("data_source_id"))), checks.normalize_id(ds))
 
-    @unittest.expectedFailure
     def test_module_on_adds_its_views_to_the_databases_already_there(self):
-        """/abrain:module crm on makes
-        Deals and its views, but never the crm view of a database already there (Tasks' "Sales
-        follow-ups"): the views note lists the new databases only (lib/runs.py, the views step).
-        Expected to fail until the plan lists a module's views on existing databases; then drop
-        the decorator."""
+        """/abrain:module crm on makes Deals and its views, and the crm view of a database already there (Tasks' "Sales
+        follow-ups"), whose part for the app the closing note gives; its other views are not touched, and a second « on » makes nothing."""
         modules = [m for m in workspace.default_modules("company", PACKS) if m != "crm"]
         self.resolved = workspace.resolved_pack("company", modules, PACKS)
         self.build(self.typed("build-workspace", self.build_args() + " --modules " + ",".join(modules)))
@@ -1612,7 +1716,18 @@ class TestCompanyBuildReplay(Replay):
         self.assertIn("The settings page is written", note)
         self.assertEqual([a["title"] for t, a in self.calls if t == "notion-create-database"][-1], "Deals")
         tasks = next(e for e in self.notion.schemas.values() if e["name"] == "Tasks")
-        self.assertIn("Sales follow-ups", [v["name"] for v in tasks["views"]])
+        self.assertEqual([v["name"] for v in tasks["views"]].count("Sales follow-ups"), 1)
+        made = [a["name"] for t, a in self.calls if t == "notion-create-view" and checks.normalize_id(str(a.get("database_id"))) == checks.normalize_id(tasks["database_id"])]
+        self.assertEqual(made[-1:], ["Sales follow-ups"])
+        self.assertEqual(len(made), len(set(made)))
+        self.assertIn("Tasks, Sales follow-ups: filter Projects contains the project that carries sales", note)
+        settings = notionread.parse_settings(next(r for r in self.notion.rows.values() if r.get("title") == workspace.SETTINGS_TITLE)["content"])
+        self.assertEqual(settings["databases"]["Tasks"]["view_ids"], sorted(checks.normalize_id(v["id"]) for v in tasks["views"]))
+        for state in ("on", "off", "on"):  # typed again, then off and on: the view is there
+            self.connect()
+            self.calls, self.session_id = [], "replay-crm-" + os.urandom(4).hex()
+            self.build(self.typed("module", "crm %s --connection %s" % (state, self.connection)))
+            self.assertEqual([a for t, a in self.calls if t in ("notion-create-view", "notion-create-database")], [], state)
 
 
     def test_module_on_places_a_new_hub_under_hubs(self):
@@ -1643,6 +1758,194 @@ class TestCompanyBuildReplay(Replay):
         self.connect()
         self.build(self.typed("build-workspace", self.build_args() + " --modules " + ",".join(modules + ["crm"])))
         self.assertEqual([n for _i, n in deals["made_templates"]], ["Deal page"])
+
+
+class ARequestThatWouldComeBack(Replay):
+    """No note asks twice for a call whose answer it could not use: seen on a --place page that is a wiki, whose fetch the plan asked for
+    without end. Each page a run reads is given here in the shape its step does not expect."""
+
+    REQUEST = re.compile(r"(?m)^Next\b[^\n]*notion-")
+
+    def page(self, title):
+        return json.loads(self.notion.call("notion-create-pages", {"pages": [{"properties": {"title": title}}]}))["pages"][0]["id"]
+
+    def run_it(self, more="", args=None):
+        """The build typed, to its end or to the note that stops it: no request comes back, and each call has its note."""
+        self.calls, self.session_id = [], "replay-repeat-" + os.urandom(4).hex()
+        note, asked = self.typed("build-workspace", (args or self.build_args()) + more), []
+        while self.REQUEST.search(note):
+            request = note[self.REQUEST.search(note).start():]
+            self.assertNotIn(request, asked)
+            asked.append(request)
+            note = self.step(note)
+            self.assertTrue(note, "no note answers: %s" % request[:300])
+        return note
+
+    def built(self, more=""):
+        self.build(self.typed("build-workspace", self.build_args() + more))
+        self.connect()
+
+    def stops(self, note, *words):
+        for said in ("nothing was made",) + words:
+            self.assertIn(said, note)
+        self.assertEqual(self.written(), [])
+
+
+class TestAPageOfTheBuildThatIsAWiki(ARequestThatWouldComeBack):
+    def test_the_parent_page(self):
+        self.notion.turn_into_wiki(self.parent)
+        self.stops(self.run_it(), "The parent page (%s) is a wiki, and a database is made under a plain page. In the app, make a page beside it, then type "
+                                  "the command again with --parent <that page>" % self.parent)
+
+    def test_a_container(self):
+        hubs, agents = self.page("Hubs"), self.page("Agents")
+        self.notion.turn_into_wiki(hubs)
+        more = ' --container "Hubs=%s" --container "Agents=%s"' % (hubs, agents)
+        self.stops(self.run_it(more), "The container « Hubs » (%s) is a wiki" % hubs, 'make a page beside the parent page, then type the command again with '
+                                                                                     '--container "Hubs=<that page>"')
+
+    def test_once_the_workspace_is_built(self):
+        """Its containers and its parent page turned into wikis since: a run with no database to make reads their icons, which are the admin's,
+        and goes on; one that has a database to make stops, and says to undo the wiki, since another page would be another structure."""
+        hubs, agents = self.page("Hubs"), self.page("Agents")
+        self.built(' --container "Hubs=%s" --container "Agents=%s"' % (hubs, agents))
+        for page in (hubs, self.parent):
+            self.notion.turn_into_wiki(page)
+        self.assertIn("The settings page is written", self.run_it())
+        self.no_icon_call_on_a_database()
+        held = self.settings()
+        gone = held["databases"].pop("Documents")
+        self.settings_row()["content"] = workspace.settings_markdown(held)
+        del self.notion.schemas[workspace.dashed(gone["data_source_id"])]
+        self.stops(self.run_it(), "The parent page (%s) is a wiki" % self.parent, "undo the wiki (••• › More › Undo wiki), then type the command again.")
+
+    def test_a_page_named_for_two_things_answers_for_both(self):
+        manual = self.page("Manual")
+        note = self.run_it(' --container "Hubs=%s" --wiki "Brain manual=%s"' % (manual, manual))
+        self.assertIn("The settings page is written", note)
+        settings = self.settings()
+        self.assertEqual((settings["containers"]["Hubs"]["page_id"], settings["wikis"]["Brain manual"]["page_id"]), (checks.normalize_id(manual),) * 2)
+
+    def test_two_containers_or_two_wikis_on_one_page_are_refused_as_typed(self):
+        one = self.page("One")
+        for more, said in ((' --container "Hubs=%s" --container "Agents=%s"' % (one, one), "--container names the page %s for Hubs and Agents" % one),
+                           (' --container "Hubs=%s"' % self.parent, "--container names for Hubs the page --parent names"),
+                           (' --wiki "Main wiki=%s" --wiki "Brain manual=%s"' % (one, one), "--wiki names the page %s for Main wiki and Brain manual" % one)):
+            with self.subTest(more):
+                note = self.run_it(more)
+                self.assertIn(said, note)
+                self.assertIn("is a page of its own", note)
+                self.assertEqual(self.calls, [])
+
+
+class TestTheRegistersPageIsAWiki(ARequestThatWouldComeBack):
+    """The company's Confidential register goes in the teamspace that also holds a wiki of the same name: its admin gives the wiki's page."""
+
+    pack = "company"
+    connection = COMPANY
+    SAID = ("The page --place names for Confidential register (%s) is a wiki, and a database is made under a plain page. In the app, make a page in that wiki or "
+            "beside it, then type the command again with --place \"Confidential register=<that page>\".")
+
+    def test_the_run_stops_and_says_which_page_to_make(self):
+        page = self.page("Direction, HR & Legal")
+        place, wiki = ' --place "Confidential register=%s"' % page, ' --wiki "Direction, HR & Legal=%s"' % page
+        self.notion.turn_into_wiki(page)
+        for more in (place, place + wiki):  # a first build
+            self.stops(self.run_it(more), self.SAID % page)
+        self.built()
+        for more in (place, place + wiki):  # and one typed again
+            self.stops(self.run_it(more), self.SAID % page)
+        inside = self.page("Register")      # what the note said to do
+        self.assertIn("The settings page is written", self.run_it(wiki + ' --place "Confidential register=%s"' % inside))
+        entry = next(e for e in self.notion.schemas.values() if e["name"] == "Confidential register")
+        self.assertEqual(checks.normalize_id(entry["parent_page_id"]), checks.normalize_id(inside))
+
+    def test_a_page_not_a_wiki_yet_takes_both(self):
+        page = self.page("Direction, HR & Legal")
+        note = self.run_it(' --place "Confidential register=%s" --wiki "Direction, HR & Legal=%s"' % (page, page))
+        self.assertIn("The settings page is written", note)
+        self.assertIn("Confidential register", self.settings()["databases"])
+        self.assertEqual(self.settings()["wikis"]["Direction, HR & Legal"], {"page_id": checks.normalize_id(page)})
+
+    def test_a_database_given_as_the_page(self):
+        self.built()
+        tasks = next(e["database_id"] for e in self.notion.schemas.values() if e["name"] == "Tasks")
+        self.stops(self.run_it(' --place "Confidential register=%s"' % tasks), "is a database, and a database is made under a plain page", "make a page where Confidential register goes")
+
+    def test_a_wiki_named_at_the_main_wikis_page(self):
+        self.built()
+        main = self.settings()["pages"]["wiki"]["page_id"]
+        for _turn in range(2):  # a page, then a wiki
+            note = self.run_it(' --wiki "Delivery & Clients=%s"' % main)
+            self.assertIn("--wiki names for Delivery & Clients the page of the main wiki", note)
+            self.assertEqual(self.written(), [])
+            self.notion.turn_into_wiki(main, above=self.parent)
+
+    def test_a_recorded_wiki_turned_back_into_a_page(self):
+        """The settings page then records it as the page it is, and the last note says to turn it into a wiki; one turned into a wiki anew has
+        another data source, which is recorded."""
+        self.built()
+        delivery, main = self.page("Delivery & Clients"), self.settings()["pages"]["wiki"]["page_id"]
+        sources = [self.notion.turn_into_wiki(p, above=self.parent)[1] for p in (delivery, main)]
+        self.run_it(' --wiki "Delivery & Clients=%s"' % delivery)
+        self.assertEqual([self.settings()["wikis"]["Delivery & Clients"]["data_source_id"], self.settings()["pages"]["wiki"]["data_source_id"]], sources)
+        for key in [k for k in self.notion.schemas if checks.normalize_id(k) in sources]:
+            del self.notion.schemas[key]
+        note = self.run_it()
+        self.assertIn("The settings page is written", note)
+        self.assertIn("these wikis, which no tool makes: Brain manual, Delivery & Clients", note)
+        self.assertEqual(self.settings()["wikis"]["Delivery & Clients"], {"page_id": checks.normalize_id(delivery)})
+        self.assertNotIn("data_source_id", self.settings()["pages"]["wiki"])
+        anew = self.notion.turn_into_wiki(delivery, above=self.parent)[1]
+        self.run_it(' --wiki "Delivery & Clients=%s"' % delivery)
+        self.assertEqual(self.settings()["wikis"]["Delivery & Clients"]["data_source_id"], anew)
+
+
+class TestASettingsPageThatCannotBeRead(ARequestThatWouldComeBack):
+    def test_the_build_stops_and_makes_nothing_twice(self):
+        self.built()
+        row, whole = self.settings_row(), self.settings_row()["content"]
+        for content in ("", "Notes of mine", whole[:len(whole) // 2]):
+            for args in (self.build_args(), self.build_args().replace("--parent %s " % self.parent, "")):
+                with self.subTest(content=content[:20], args=args[:60]):
+                    row["content"] = content
+                    self.stops(self.run_it(args=args), 'the page "abrain settings"', "holds no settings that can be read", "Version history", "a person renames it")
+                    row["content"] = whole
+        other = json.loads(self.notion.call("notion-create-pages", {"pages": [{"properties": {"title": workspace.SETTINGS_TITLE}, "content": "Notes of mine"}]}))["pages"][0]["id"]
+        self.assertIn("The settings page is written", self.run_it())  # with --parent, the one that names it is found beside another's page
+        self.assertIsNone(notionread.parse_settings(self.notion.page(other)[1]["content"]))
+
+
+class TestAnAnswerThePlanCannotUse(ARequestThatWouldComeBack):
+    """The last defence, for a shape nobody has seen yet."""
+
+    def answered(self, tool, args, result):
+        call, self.notion.call = self.notion.call, lambda name, given: result
+        try:
+            return self.call(tool, args)
+        finally:
+            self.notion.call = call
+
+    def test_the_call_that_was_asked_for_is_not_asked_again(self):
+        self.typed("build-workspace", self.build_args())
+        note = self.answered("notion-get-self", {}, "{}")
+        self.assertIn("this notion-get-self was answered, and the plan could use nothing of the answer", note)
+        self.assertIsNone(self.REQUEST.search(note))
+        self.build(self.call("notion-get-self", {}))  # one that can be read goes on
+        self.connect()
+        self.session_id = "replay-unread"
+        note = self.typed("build-workspace", self.build_args())
+        while "for its live schema: " not in note:
+            note = self.step(note)
+        source = re.search(r"collection://[0-9a-f]{32}", note).group(0)
+        said = self.answered("notion-fetch", {"id": source}, json.dumps({"title": "A shape nobody has seen"}))
+        for words in ("do not make it again", "Report what was asked (notion-fetch of each database already in the workspace", "then the same command is typed again"):
+            self.assertIn(words, said)
+        self.assertEqual(self.answered("notion-fetch", {"id": self.parent}, json.dumps({"title": "Another page"})), "")  # not the call asked for: nothing to say
+        self.assertIn("Recorded: the live schema of", self.call("notion-fetch", {"id": source}))
+
+
+del ARequestThatWouldComeBack  # the classes above run it
 
 
 if __name__ == "__main__":

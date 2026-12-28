@@ -235,8 +235,8 @@ def _url(page_id):
 
 
 def _sql_url(page_id):
-    """A page's address in an SQL row: no ``/p/``."""
-    return "https://app.notion.com/%s" % _hex(page_id)
+    """A page's address in an SQL row: with ``/p/`` as everywhere else since 28-12-2026 (without it on 02-12-2026)."""
+    return _url(page_id)
 
 
 def _new_id():
@@ -556,9 +556,12 @@ def _source_block(ds_id, entry, in_database=False):
     # layout appears in a <page-layout> tag as JSON. No tag means the data source uses Notion's default layout" (not seen live).
     said = "The description of this Data Source is: %s\n" % entry["description"] if entry.get("description") else ""
     layout = "<page-layout>\n%s\n</page-layout>\n" % json.dumps(entry["page_layout"]) if entry.get("page_layout") else ""
-    text = ('<data-source url="{{collection://%s}}">\nThe title of this data source (stand-in prose).\n%s\n'
+    # A wiki's own form, read on 28-12-2026: marked, with its page's address.
+    opening = ('collection://%s" wiki="true" page-url="%s' % (_dashed(ds_id), _url(entry.get("database_id") or ds_id)) if entry.get("wiki")
+               else "{{collection://%s}}" % _dashed(ds_id))
+    text = ('<data-source url="%s">\nThe title of this data source (stand-in prose).\n%s\n'
             '<data-source-state>\n%s\n</data-source-state>\n\nIts SQLite table (stand-in prose).\n<sqlite-table>\n%s\n</sqlite-table>\n%s'
-            % (_dashed(ds_id), said, json.dumps(state, sort_keys=True, separators=(",", ":")), _sqlite_table(ds_id, schema), layout))
+            % (opening, said, json.dumps(state, sort_keys=True, separators=(",", ":")), _sqlite_table(ds_id, schema), layout))
     if entry.get("templates") and in_database:  # a data source's own fetch lists no <templates> (02-12-2026)
         text += ('<templates>\n<template id="%s" name="Example template" default="true"/>\n<template id="%s" name="Other template"/>\n</templates>\n'
                  % (_dashed("0" * 31 + "7"), _dashed("0" * 31 + "8")))
@@ -611,8 +614,9 @@ def _database_tag(database_id, entry, with_views):
     ancestors = ""
     if entry.get("parent_page_id"):
         ancestors = '<parent-page url="%s" title="%s"/>\n' % (_url(entry["parent_page_id"]), entry.get("parent_title", ""))
-    text = ('<database url="{{%s}}"%s>\nThe title of this database (stand-in prose).\n<ancestor-path>\n%s</ancestor-path>\n'
-            'Its data sources (stand-in prose).\n<data-sources>\n%s\n</data-sources>\n' % (_url(database_id), attrs, ancestors, _source_block(ds_id, entry, True)))
+    home = ("This Database is a wiki home page. Its body content is below.\n<wiki-home-content>\n</wiki-home-content>\n") if entry.get("wiki") else ""
+    text = ('<database url="{{%s}}"%s>\nThe title of this database (stand-in prose).\n%s<ancestor-path>\n%s</ancestor-path>\n'
+            'Its data sources (stand-in prose).\n<data-sources>\n%s\n</data-sources>\n' % (_url(database_id), attrs, home, ancestors, _source_block(ds_id, entry, True)))
     if with_views:
         tags = ['<view url="{{view://%s}}">\n%s\n</view>' % (_dashed(v["id"]), _view_body(v, entry, ds_id)) for v in entry.get("views") or []]
         text += "Its views (stand-in prose).\n<views>\n%s\n</views>\n" % "\n".join(tags)
@@ -647,7 +651,7 @@ def database_text(database_id, ds_id, name, schema, views=(), deleted=False, **f
     """A fetched database: its tag (``deleted`` when in the trash), its one data source and its
     views, each a ``view://`` address and a JSON body naming its data source. ``flags``:
     ``parent_page_id``/``parent_title`` (its ``<parent-page>``), ``templates``, ``icon``."""
-    entry = dict(flags, name=name, schema=schema or {}, views=list(views or []), deleted=deleted, _ds=ds_id)
+    entry = dict(flags, name=name, schema=schema or {}, views=list(views or []), deleted=deleted, _ds=ds_id, database_id=database_id)
     return _envelope("database", _titled(name, flags.get("icon")), _url(database_id), _database_tag(database_id, entry, True))
 
 
@@ -664,6 +668,12 @@ def child_databases(page_id, schemas):
             tags.append('<database url="%s" data-source-url="collection://%s" inline="false"%s>%s</database>' % (
                 _url(entry["database_id"]), _dashed(ds_id), ' icon="%s"' % _icon_text(entry["icon"]) if entry.get("icon") else "", entry.get("name", "")))
     return tags
+
+
+def child_pages(page_id, rows):
+    """The child page tags a page's content lists (``<page url="https://app.notion.com/p/<hex32>">Title</page>``)."""
+    return ['<page url="%s">%s</page>' % (_url(ident), row.get("title", "")) for ident, row in (rows or {}).items()
+            if not row.get("deleted") and not row.get("data_source_id") and row.get("parent_page_id") and _norm(row["parent_page_id"]) == _norm(page_id)]
 
 
 def row_text(page_id, row, schema=None, database=None, children=()):
@@ -960,19 +970,30 @@ class Notion:
         ds_id, entry = self.source(ident)
         if entry is not None:
             return data_source_text(ds_id, entry.get("name", ""), entry.get("schema") or {}, entry.get("database_id"),
-                                    templates=entry.get("templates"), icon=entry.get("icon"), description=entry.get("description"), page_layout=entry.get("page_layout"))
+                                    templates=entry.get("templates"), icon=entry.get("icon"), description=entry.get("description"), page_layout=entry.get("page_layout"),
+                                    wiki=entry.get("wiki"))
         ds_id, entry = self.database(ident)
         if entry is not None:
             return database_text(entry["database_id"], ds_id, entry.get("name", ""), entry.get("schema") or {}, entry.get("views") or [],
                                  bool(entry.get("deleted")), parent_page_id=entry.get("parent_page_id"),
                                  parent_title=entry.get("parent_title", ""), templates=entry.get("templates"), icon=entry.get("icon"),
-                                 made_templates=entry.get("made_templates"), description=entry.get("description"), page_layout=entry.get("page_layout"))
+                                 made_templates=entry.get("made_templates"), description=entry.get("description"), page_layout=entry.get("page_layout"),
+                                 wiki=entry.get("wiki"))
         page_id, row = self.page(ident)
         if row is not None:
             schema, database = self.schema_of(row)
-            children = child_databases(page_id, self.schemas) if not row.get("data_source_id") else ()
+            children = child_databases(page_id, self.schemas) + child_pages(page_id, self.rows) if not row.get("data_source_id") else ()
             return row_text(page_id, row, schema, database, children)
         raise ValueError("object_not_found: %s" % ident)
+
+    def turn_into_wiki(self, page_id, title=None, above=None, icon=None, **properties):
+        """The person's « Turn into wiki » on a page, in the app: the page becomes a database, its data source marked as a wiki's.
+        ``above``: the page it sits under (none: at its teamspace's top). (its page's id, its data source's), 32 hexadecimal digits each."""
+        source = _new_id()
+        self.schemas[source] = {"name": title or (self.page(page_id)[1] or {}).get("title") or "Wiki", "database_id": _dashed(page_id), "deleted": False,
+                                "wiki": True, "icon": icon, "parent_page_id": _norm(above) if above else None, "parent_title": "Home" if above else "",
+                                "schema": dict({"Page": {"name": "Page", "type": "title"}}, **properties), "views": [{"id": _new_id(), "name": "All pages", "type": "table"}]}
+        return _norm(page_id), _norm(source)
 
     def _rows_of(self, ds_norm):
         return [(p, r) for p, r in self.rows.items() if r.get("data_source_id") and (not ds_norm or _norm(r["data_source_id"]) == ds_norm)]
@@ -1002,10 +1023,10 @@ class Notion:
             view = self._view(data["view_url"])
             if view is not None and view.get("hidden_filter"):
                 rows = []  # a view filtered on a formula returns no row
-            start = int(data.get("start_cursor") or 0) if str(data.get("start_cursor") or "0").isdigit() else 0
+            start = self._cursor_start(data, rows)
             out = {"results": [self._row_result(p, r, "rows") for p, r in rows[start:start + size]], "has_more": start + size < len(rows)}
-            if out["has_more"]:
-                out["next_cursor"] = str(start + size)
+            if out["has_more"]:  # an opaque value, which names the first row of the next page (followed to its end on 28-12-2026)
+                out["next_cursor"] = "s:mcp_non_archived_%s:%s" % (_dashed(source), _dashed(rows[start + size][0]))
             return json.dumps(out)
         if data.get("data_source_urls") is not None or data.get("mode") == "sql":
             sources = [_norm(u) for u in data.get("data_source_urls") or []]
@@ -1013,6 +1034,8 @@ class Notion:
             query = str(data.get("query") or "")
             for ds_norm in sources:
                 _ds, holder = self.source(ds_norm)
+                if (holder or {}).get("wiki"):  # observed refusal
+                    raise _invalid("SQL queries are not supported for wiki databases.", "invalid_input")
                 for name, spec in ((holder or {}).get("schema") or {}).items():
                     if _kind(spec) in COMPUTED and re.search(r'"%s"' % re.escape(name), query):
                         raise _invalid("Failed to execute query: no such column: \"%s\". \"%s\" is a %s property, which SQL cannot query." % (
@@ -1021,10 +1044,11 @@ class Notion:
             count = re.search(r"COUNT\(\*\)\s+AS\s+\"?(\w+)\"?", query, re.IGNORECASE)
             if count:
                 return json.dumps(dict({"results": [{count.group(1): len(rows)}]}, **envelope))
-            limit = re.search(r"\bLIMIT\s+(\d+)", query, re.IGNORECASE)
-            if limit:
-                envelope["has_more"] = len(rows) > int(limit.group(1))
-                rows = rows[:int(limit.group(1))]
+            # 100 rows at most: has_more says so of a query without a LIMIT; under a LIMIT it is false, rows left or not (28-12-2026).
+            limit, offset = re.search(r"\bLIMIT\s+(\d+)", query, re.IGNORECASE), re.search(r"\bOFFSET\s+(\d+)", query, re.IGNORECASE)
+            envelope["has_more"] = not limit and len(rows) > 100
+            begin = int(offset.group(1)) if offset else 0
+            rows = rows[begin:begin + min(int(limit.group(1)) if limit else 100, 100)]
             results = []
             for p, r in rows:
                 item = {"id": _dashed(p), "url": _sql_url(p), "createdTime": _date_value(r.get("created_time") or NOW, "sql")}
@@ -1036,8 +1060,24 @@ class Notion:
             if data["filter"].get("type") != "group":  # as the tool's input schema has it: a condition alone is refused
                 raise _invalid("Invalid input: data.filter must be a group of filters.", "invalid_input")
             rows = [(p, r) for p, r in rows if self._holds(data["filter"], r)]
+        if data.get("start_cursor"):
+            self._cursor_start(data, [])  # rows mode gives no cursor, so any it is sent is refused
         limit = int(data.get("limit") or 50)
+        if limit > 100:
+            raise _invalid("Invalid input: data.limit must be at most 100.", "invalid_input")
         return json.dumps({"results": [self._row_result(p, r, "rows") for p, r in rows[:limit]], "has_more": len(rows) > limit})
+
+    @staticmethod
+    def _cursor_start(data, rows):
+        """Where a page of a view starts: at the row its cursor names. One Notion did not give is refused, in its words (28-12-2026)."""
+        cursor = data.get("start_cursor")
+        if not cursor:
+            return 0
+        first = _norm(str(cursor).rsplit(":", 1)[-1])
+        at = next((i for i, (p, _r) in enumerate(rows) if _norm(p) == first), None)
+        if at is None:
+            raise _invalid("Invalid or expired pagination cursor. Re-run the query without start_cursor to begin a new pagination session.", "invalid_cursor")
+        return at
 
     def _holds(self, node, row):
         """Whether a row meets a rows-mode filter. Read: groups, a formula's ``resultFilter`` on a
@@ -1060,7 +1100,8 @@ class Notion:
             raise ValueError("the stand-in reads a formula filter on a checkbox result only")
         value = (row.get("properties") or {}).get(name)
         operator = node.get("operator")
-        wanted = (node.get("value") or {}).get("value")
+        asked = node.get("value") or {}
+        wanted = [v.get("value") for v in asked] if isinstance(asked, list) else asked.get("value")
         if kind == "date" and value is None:
             value = (row.get("properties") or {}).get("date:%s:start" % name)
         if operator == "is_empty":
@@ -1070,9 +1111,11 @@ class Notion:
         if operator == "checkbox_is":
             return (value in ("__YES__", True, "true", 1)) == bool(wanted)
         if operator in ("enum_is", "status_is"):
-            return value == wanted
+            return value in wanted if isinstance(wanted, list) else value == wanted
         if operator == "enum_is_not":
             return value != wanted
+        if operator == "string_contains":
+            return str(wanted).lower() in str(value or row.get("title") or "").lower()
         if operator == "relation_contains":
             return _norm(wanted) in [_norm(v) for v in _as_list(value)]
         if operator == "date_is_on_or_after":
@@ -1763,7 +1806,8 @@ _KNOWN_TAGS = {"callout", "details", "summary", "table", "tr", "td", "th", "colg
                "data-source", "audio", "video", "image", "file", "pdf", "embed", "br", "span", "u", "b", "i", "s", "code", "a",
                "empty-block", "table_of_contents", "synced_block", "synced_block_reference", "equation", "unknown", "meeting-notes",
                "mention-page", "mention-user", "mention-date", "mention-database", "mention-data-source", "mention-link-preview",
-               "mention-agent", "mention-custom-emoji"}
+               "mention-agent", "mention-custom-emoji",
+               "mention", "date", "link-preview"}  # the present forms; the ones above are converted (``deprecated_tag``)
 
 
 def _parse_markdown(content):

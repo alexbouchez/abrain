@@ -464,6 +464,11 @@ class TestAResultOverTheLimit(unittest.TestCase):
         self.assertIn("it is not an empty result", note)
         self.assertIn("data.limit 25", note)
         self.assertNotIn("0 row(s) read", note)
+        note = runs.on_tool(hook, env)  # the same call, sent again as it was
+        self.assertIn("do not make it again", note)
+        self.assertNotIn("data.limit 25", note)
+        fetched = dict(hook, tool_name="mcp__%s__notion-fetch" % PERSONAL, tool_input={"id": tasks})
+        self.assertIn("a fetch gives one page whole, so the same call would say the same: do not make it again", runs.on_tool(fetched, env))
         row = "%s" % ("cd" * 16)
         saved = self.results / "mcp-big.txt"
         saved.write_text(json.dumps({"results": [{"url": "https://app.notion.com/p/%s" % row, "Name": "A task"}], "has_more": False}), encoding="utf-8")
@@ -507,9 +512,10 @@ class TestTheDryRunNote(unittest.TestCase):
         from fixtures import PACKS
         with tempfile.TemporaryDirectory() as tmp:
             env = {"ABRAIN_STATE_DIR": tmp, "ABRAIN_BINDING_PATH": tmp + "/b"}
-            for pack in ("personal", "company"):
-                resolved = workspace.resolved_pack(pack, workspace.default_modules(pack, PACKS), PACKS)
-                dry = runs.on_expand("build-workspace", "--pack %s --connection x --dry-run" % pack, "s-dry-" + pack, None, env)
+            for pack in ("personal", "company"):  # with every column a workspace may have, the longest note
+                modules = workspace.default_modules(pack, PACKS) + ["import"]
+                resolved = workspace.resolved_pack(pack, modules, PACKS)
+                dry = runs.on_expand("build-workspace", "--pack %s --connection x --modules %s --dry-run" % (pack, ",".join(modules)), "s-dry-" + pack, None, env)
                 real = runs.on_expand("build-workspace", '--pack %s --connection x --parent %s --perimeter "p"' % (pack, "ab" * 16), "s-" + pack, None, env)
                 for note in (dry, real):
                     self.assertLess(len(note), runs.LIMIT)
@@ -521,7 +527,7 @@ class TestTheDryRunNote(unittest.TestCase):
                         if view.get("in_app"):
                             self.assertIn("%s, %s: %s" % (name, view["name"], view["in_app"]), dry)
                 self.assertIn("Made by statement after every relation, one call each:", dry)
-                self.assertIn("Left to the admin in the app, after the build: (1) the teamspace", dry)
+                self.assertIn("Left to the admin in the app, after the build: (1) %s" % ("the teamspace" if pack == "company" else "the wikis Brain manual, Main wiki"), dry)
                 # Packs 3.0.0 declare the archive's carried relations (13 personal, 20 company with the confidential relations of 3.0.3): sent in calls of at most 12.
                 self.assertIn("The most statements one call sends: 12 (12 measured on 03-12-2026", dry)
                 self.assertIn("(Timeline / Evidence: %d in 2 calls" % (13 if pack == "personal" else 20), dry)

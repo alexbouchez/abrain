@@ -39,6 +39,7 @@ def _source(state: dict, step: dict) -> Optional[str]:
     """The data source a view reads: a database's, or a wiki's once it is one."""
     if "wiki" in step:
         entry = (state.get("wikis") or {}).get(step["wiki"]) or (state["pages"].get("wiki") if step["wiki"] == "Main wiki" and state["plan"]["pack"] == "company" else None)
+        entry = None if (entry or {}).get(workspace.ASIDE) else entry
     else:
         entry = state["ids"].get(step["database"])
     return checks.normalize_id(str((entry or {}).get("data_source_id") or ""))
@@ -251,13 +252,17 @@ def refused(state: dict, tool: str, tool_input: dict, reason: str) -> Optional[t
 # ---------------------------------------------------------------------------------------------
 # What is left to the admin, and what the check says
 
-def left(state: dict) -> List[str]:
-    """What this run leaves of the templates it made, or found with no record of who made them."""
+def left(state: dict, whole: bool = False) -> List[str]:
+    """What this run leaves of the templates it made, or found with no record of who made them. ``whole``: of every one that is not its
+    database's default yet, for the list of a workspace already built."""
     book, resolved, made, out = state["journal"], state["resolved"], [], []
     for name in _targets(state):
         held, wanted = book.get(KEY + name), title(resolved, name)
         if held is None:
-            if (state["ids"][name] or {}).get("adopted") and _named(book.get(SEEN + name), wanted):
+            found = _named(book.get(SEEN + name), wanted)
+            if whole and found and not found.get("default"):
+                made.append(wanted)
+            if (state["ids"][name] or {}).get("adopted") and found and wanted not in made:
                 made.append(wanted)
                 out.append("%s: a stopped build made it; check that it ends with the views of docs/workspace.md" % wanted)
             continue
@@ -269,7 +274,8 @@ def left(state: dict) -> List[str]:
         views = ["%s, %s" % (_what(calls[k]), words) for k, words in (held.get("left") or {}).items() if k in calls]
         views += ["a linked view « %s » of %s, filtered on this page by %s, once %s" % (
             s["heading"], s.get("wiki") or s["database"], " or ".join(s.get("relations") or [s.get("relation")]),
-            "the page is a wiki" if "wiki" in s else "the database exists") for s in parts(state, name)["without"]]
+            "the page is a wiki" if "wiki" in s else "the database exists") for s in parts(state, name)["without"]
+                  if not ((state.get("wikis") or {}).get(s.get("wiki")) or {}).get(workspace.ASIDE)]
         if views:
             out.append("%s: %s" % (wanted, "; ".join(views)))
     for name in _unbound(state):

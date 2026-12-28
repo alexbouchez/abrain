@@ -43,7 +43,7 @@ codex plugin add abrain@alexbouchez
 What differs from Claude Code:
 
 - A command is typed `$abrain:connect`, first in the message, where these pages write `/abrain:connect`.
-- Codex has no way for a hook to ask you. What the guard asks in Claude Code (a decision found in a meeting or a mail, a decision for the whole company, a lesson made `Active`, wider access to a sensitive row), it refuses in Codex. A decision then stays `Proposed`, and a new lesson `To validate`. Make that change in Notion, or in Claude Code. The same goes for what an agent does [outside what it writes alone](guard.md#on-agents): an agent that writes nothing alone writes nothing from Codex.
+- Codex has no way for a hook to ask you. What the guard asks in Claude Code (a decision found in a meeting or a mail, a colleague's decision, a decision for the whole company, a document made `Validated`, wider access to a sensitive row), it refuses in Codex. A decision then stays `Proposed`, and a document `To validate`, so it cannot be marked `Sent` from there. Make that change in Notion, or in Claude Code. The same goes for what an agent does [outside what it writes alone](guard.md#on-agents): an agent that writes nothing alone writes nothing from Codex.
 - `$abrain:setup` cannot show its questions. Type your choices with it: `$abrain:setup --entity "<page>" --writes projects`. It shows the summary with a code, and writes when you type the same line again with `--confirm <code>`.
 - The binding folder is `~/.config/abrain`. The option that changes it is Claude Code's.
 - Codex shows its model about 10,000 tokens of a page. On a longer one, over 40,000 bytes (fewer characters when it has accents), the guard refuses to replace the whole text. Codex can still change a passage it saw.

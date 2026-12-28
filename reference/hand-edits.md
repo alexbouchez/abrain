@@ -16,7 +16,7 @@ A person who corrects a compiled truth in Notion leaves no timeline row, so the 
 
 Its key is the page's address and the record's `last_edit_time`. First query that entity's Timeline / Evidence rows whose Action is `Correction` and whose Source URL is the page's address: a body that already gives that time means it is recorded.
 
-Else one row (`ingest-rows.md`):
+Else one row (`ingest`, step 4):
 
 - Title, what the person changed; Action `Correction`; Date, the day of the edit; Source URL, the entity page's address; the entity through its relation; Author, the person who made the edit.
 - Body: « Edited by hand in Notion by [name], [last_edit_time] », then the text before and the text after, quoted.

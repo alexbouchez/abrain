@@ -16,13 +16,13 @@ import workspace  # noqa: E402
 
 # One emoji a database, each one code point (⚖ without its selector).
 TABLE = {"Projects": "🚀", "Dossiers": "📁", "People": "📇", "Organizations": "🏢", "Deals": "🤝", "Concepts": "🧩",
-         "Tasks": "✅", "Timeline / Evidence": "📝", "Decisions": "⚖", "Facts & Beliefs": "🧬", "Agent Memory": "🤖",
+         "Tasks": "✅", "Timeline / Evidence": "📝", "Decisions": "⚖", "Facts & Beliefs": "🧬", "Documents": "📄",
          "Confidential register": "🔒", "Meetings": "📅", "Sources": "📎", "Content": "📣", "Brand Kit": "🎨", "Agents registry": "🦾",
          "Générations": "icons/camera_gray", "Inbox": "📮"}  # 3.0.6: a hidden base, a native icon on it and its rows
 PAGES = {"settings": "icons/gear_gray", "wiki": "📚", "readme": "📘"}
 # Packs 3.0.5: what is hidden takes a native Notion icon, gray; its rows keep the emoji of TABLE (``rows_icon``).
 NATIVE = {"Timeline / Evidence": "icons/timeline_gray", "Decisions": "icons/gavel_gray", "Facts & Beliefs": "icons/checkmark_gray",
-          "Sources": "icons/inbox_gray", "Agent Memory": "icons/brain_gray", "Agents registry": "icons/badge_gray"}
+          "Sources": "icons/inbox_gray", "Agents registry": "icons/badge_gray"}
 ROWS = {"General": "📥", "Administrative": "📥"}
 
 
@@ -48,8 +48,8 @@ class TestThePacksIcons(unittest.TestCase):
                     self.assertEqual(row["icon"], ROWS[row["row"]])
         personal = resolved("personal")
         self.assertEqual([r["row"] for r in personal["starting_rows"]], ["Administrative"])
-        self.assertEqual(PACKS["personal"]["version"], "3.0.13")
-        self.assertEqual(PACKS["company"]["version"], "3.0.12")
+        self.assertEqual(PACKS["personal"]["version"], "3.2.0")
+        self.assertEqual(PACKS["company"]["version"], "3.2.0")
 
     def test_one_emoji_and_never_twice(self):
         pack = resolved("personal")
@@ -286,9 +286,9 @@ class TestTheDryRunCountsTheRelationCalls(unittest.TestCase):
 
     def test_counts(self):
         self.assertEqual(len(runs._relation_calls(resolved("personal"))), 13)
-        lines = runs._plan_summary(workspace.resolved_pack("personal", workspace.default_modules("personal", PACKS), PACKS))
+        lines = runs._plan_summary(workspace.resolved_pack("personal", workspace.default_modules("personal", PACKS) + ["import"], PACKS))
         # At most 12 statements a call (the most one call carried, 03-12-2026), so the archive's 13 take two calls.
-        self.assertIn("Relations: 14 update call(s), 76 statement(s) in all, at most 12 in one call (Timeline / Evidence: 13 in 2 calls)", "\n".join(lines))
+        self.assertIn("Relations: 14 update call(s), 82 statement(s) in all, at most 12 in one call (Timeline / Evidence: 13 in 2 calls)", "\n".join(lines))
 
 
 class TestTheCompanyGroupsName(unittest.TestCase):

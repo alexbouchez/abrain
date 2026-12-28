@@ -1,8 +1,9 @@
 """Who wrote a wiki page, in the wiki's property ``Written by`` (packs 3.0.11 company, 3.0.12 personal).
 
 A fetch of a wiki page shows its title and no other property; below another page, not even that it is in a wiki. A query of the
-wiki's data source, in rows mode, returns every page of it at any depth, and leaves an empty property out of its row. The shapes
-are those the hosted Notion MCP returned on 26-12-2026; ids and values are invented. Every test goes through the hooks, and
+wiki's data source, in rows mode, returns its pages at any depth, a hundred at most and no cursor for the rest, and leaves an empty property
+out of its row; a view of it is read page after page, by its cursor. The shapes are those the hosted Notion MCP returned on 26-12-2026 and,
+for the cursors and a wiki's own fetch, on 28-12-2026; ids and values are invented. Every test goes through the hooks, and
 ``test_codex`` runs them all again as Codex does.
 """
 
@@ -18,6 +19,7 @@ import test_hooks  # noqa: E402
 TOP, NESTED, DEEP = new_id("ab01"), new_id("ab02"), new_id("ab03")
 ENTITY, UNDER_ENTITY, DEEPER_ENTITY = new_id("ab04"), new_id("ab05"), new_id("ab06")
 WIKI_PAGE, SECOND, SECOND_DS = new_id("c1c1"), new_id("ab07"), new_id("ab08")
+ALL_PAGES, OWN_PAGES, BY_STATUS = new_id("ab10"), new_id("ab11"), new_id("ab12")  # three views of the wiki: no filter, a filter, groups
 SOURCES = "## Sources\n- https://example.org/contract.pdf"
 TEXT = "Invoices go out on the first working day.\n" + SOURCES
 AGENT_LINE, PERSON_LINE = "Written by: Agent", "Written by: Person"
@@ -50,15 +52,40 @@ class WikiCase(test_hooks.HookCase):
         self.post(COMPANY, "notion-fetch", {"id": page}, test_hooks.as_mcp_content(json.dumps(
             dict({"metadata": {"type": "page"}, "title": title, "url": url(page), "text": body}, **({} if path is None else {"path": path})))))
 
-    def ask(self, rows, source=COMPANY_WIKI_DS, columns=("Written by",), more=False, connection=COMPANY, cursor=None, **data):
+    def show_wiki(self):
+        """A fetch of the wiki's own page: a database, whose views say what each one leaves out."""
+        table = {"dataSourceUrl": collection(COMPANY_WIKI_DS), "type": "table", "sorts": [{"direction": "descending", "property": "Last edited"}],
+                 "subitemDisplayMode": "show", "subitemFilterScope": "parents"}
+        mine = {"simpleFilters": [{"id": "x", "filter": {"type": "property", "property": "Owner", "propertyType": "person", "operator": "person_contains",
+                                                         "value": {"type": "relative", "value": "me"}}}]}
+        views = ((ALL_PAGES, dict(table, name="All pages")), (OWN_PAGES, dict(table, name="My pages", **mine)),
+                 (BY_STATUS, dict(table, name="By status", type="board", groupBy={"property": "Status"})))
+        state = {"name": "Main wiki", "schema": {"Page": {"name": "Page", "type": "title"}}, "url": collection(COMPANY_WIKI_DS)}
+        text = ('<database url="%s" inline="false">\nThe title of this Database is: Main wiki\n<wiki-home-content>\n</wiki-home-content>\n<ancestor-path>\n'
+                '</ancestor-path>\n<data-sources>\n<data-source url="%s" wiki="true" page-url="%s">\n<data-source-state>\n%s\n</data-source-state>\n'
+                '</data-source>\n</data-sources>\n<views>\n%s\n</views>\n</database>') % (
+                    url(WIKI_PAGE), collection(COMPANY_WIKI_DS), url(WIKI_PAGE), json.dumps(state),
+                    "\n".join('<view url="view://%s">\n%s\n</view>' % (uuid.UUID(i.replace("-", "")), json.dumps(b)) for i, b in views))
+        self.post(COMPANY, "notion-fetch", {"id": url(WIKI_PAGE)}, test_hooks.as_mcp_content(json.dumps(
+            {"metadata": {"type": "database"}, "title": "Main wiki", "url": url(WIKI_PAGE), "text": text})))
+
+    def look(self, rows, view=ALL_PAGES, more=False, cursor=None, columns=("Written by",), address=False, **data):
+        """The rows of a view of the wiki, a page of them at a time: the one mode that gives a cursor."""
+        named = "%s?v=%s" % (url(WIKI_PAGE), view.replace("-", "")) if address else "view://%s" % uuid.UUID(view.replace("-", ""))
+        data = dict({"mode": "view", "view_url": named, "page_size": 100, "filter_properties": list(columns)}, **data)
+        if cursor:
+            data["start_cursor"] = cursor
+        found = [dict({"url": url(p)}, **({"Written by": v} if v else {})) for p, v in rows.items()]
+        self.post(COMPANY, "notion-query-data-sources", {"data": data}, test_hooks.as_mcp_content(json.dumps(
+            dict({"results": found, "has_more": more}, **({"next_cursor": "page-2"} if more else {})))))
+
+    def ask(self, rows, source=COMPANY_WIKI_DS, columns=("Written by",), more=False, connection=COMPANY, **data):
         """The rows query of a wiki: ``rows``, {page: its Written by, or None}, an empty one left out of its row."""
         data = dict({"mode": "rows", "data_source_url": collection(source), "limit": 100}, **data)
         if columns is not None:
             data["filter_properties"] = list(columns)
-        if cursor:
-            data["start_cursor"] = cursor
         found = [dict({"url": url(p)}, **({"Written by": v} if v else {})) for p, v in rows.items()]
-        result = dict({"results": found, "has_more": more}, **({"next_cursor": "page-2"} if more else {}))
+        result = {"results": found, "has_more": more}
         self.post(connection, "notion-query-data-sources", {"data": data}, test_hooks.as_mcp_content(json.dumps(result)))
 
     def show_entity(self, children=((UNDER_ENTITY, "Notes"),), path="Example / Data / Projects"):
@@ -242,8 +269,40 @@ class TestWhereAPageIs(WikiCase):
         self.refused(self.edit(UNDER_ENTITY))  # a filtered reading proves nothing
         self.ask({NESTED: "Agent"}, more=True)
         self.refused(self.edit(UNDER_ENTITY))  # nor its first rows
-        self.ask({TOP: "Agent"}, cursor="page-2")
+        self.ask({NESTED: "Agent", TOP: "Agent"})
         self.allowed(self.edit(UNDER_ENTITY))
+
+    def test_a_wiki_of_more_than_a_hundred_pages_is_read_whole_through_a_view(self):
+        """Rows mode stops at a hundred pages and gives no cursor: the refusal says how to go on, and what it says settles the page."""
+        for number, address in enumerate((False, True)):
+            with self.subTest(address=address):
+                self.session_id += str(number)
+                title = "Pricing & offers (2027) / draft"  # no filter on it is sure to find the page: the whole wiki is needed
+                self.show(UNDER_ENTITY, title=title, path="Example / " + title)
+                self.ask({NESTED: "Agent"}, more=True)
+                reason = self.edit(UNDER_ENTITY)[1]
+                for words in ("notion-fetch the wiki's page", "mode view", "no filter", "start_cursor its next_cursor", "until has_more is false"):
+                    self.assertIn(words, reason)
+                self.assertNotIn("Follow start_cursor", reason)
+                self.look({NESTED: "Agent"}, more=True, address=address)
+                self.look({TOP: "Agent"}, cursor="page-2", address=address)
+                self.refused(self.edit(UNDER_ENTITY))  # nothing said yet that this view leaves no page out
+                self.show_wiki()
+                self.look({NESTED: "Agent"}, more=True, address=address)
+                self.refused(self.edit(UNDER_ENTITY))
+                self.look({TOP: "Agent"}, cursor="page-2", address=address)
+                self.allowed(self.edit(UNDER_ENTITY))
+
+    def test_a_persons_page_is_known_by_a_view_as_by_the_rows(self):
+        self.show(NESTED)
+        self.show_wiki()
+        self.look({NESTED: "Person"}, view=OWN_PAGES)  # whatever the view leaves out, what it shows of a page is true
+        self.refused(self.edit(NESTED), PERSON_SAID)
+        self.session_id += "-empty"
+        self.show(DEEP)
+        self.show_wiki()
+        self.look({DEEP: None})  # an empty one: nobody marked it theirs
+        self.allowed(self.edit(DEEP))
 
     def test_a_page_read_after_the_wiki_may_be_newer_than_that_reading(self):
         self.ask({NESTED: "Agent"})
@@ -477,24 +536,32 @@ class TestEveryWayToAPersonsPage(WikiCase):
             "a view": lambda: self.ask({}, mode="view", view_url="https://app.notion.com/p/%s?v=%s" % ("a" * 32, "b" * 32)),
             "a view, filtered": lambda: self.ask({}, mode="view", filter=self.titled("Notes")),
             "rows with this title left": lambda: self.ask(many, filter=self.titled("Notes"), more=True),
-            "its last page alone": lambda: self.ask(many, filter=self.titled("Notes"), cursor="page-2"),
             "rows left": lambda: self.ask(many, more=True),
-            "the last page of another reading": lambda: self.ask(many, cursor="page-9"),
+            "a view with a filter": lambda: self.look(many, view=OWN_PAGES),
+            "a view in groups": lambda: self.look(many, view=BY_STATUS),
+            "the first page of a view": lambda: self.look(many, more=True),
+            "the last page of a view alone": lambda: self.look(many, cursor="page-2"),
+            "the last page of another reading": lambda: (self.look(many, more=True), self.look(many, cursor="page-9")),
+            "the archived pages of a view": lambda: self.look(many, archive_status="archived"),
             "more rows not said": lambda: self.answer({"results": []}),
             "a row with no address": lambda: self.answer({"results": [{"Written by": "Person"}], "has_more": False}),
             "a row with no address, by the title": lambda: self.answer({"results": [{"Written by": "Person"}], "has_more": False}, filter=self.titled("Notes")),
             "a row with no address on its first page": lambda: (
-                self.answer({"results": [{"Written by": "Person"}], "has_more": True, "next_cursor": "page-2"}), self.ask(many, cursor="page-2")),
+                self.answer({"results": [{"Written by": "Person"}], "has_more": True, "next_cursor": "page-2"}, mode="view",
+                            view_url="view://%s" % uuid.UUID(ALL_PAGES.replace("-", "")), data_source_url=None, limit=None), self.look(many, cursor="page-2")),
             "a result too long to show": lambda: self.answer("Error: result exceeds maximum allowed tokens. Output has been saved to /tmp/result.txt"),
         }
-        for name, read in readings.items():
+        for number, (name, read) in enumerate(readings.items()):
             with self.subTest(name):
+                self.session_id = "reading-%d" % number
                 self.show(NESTED, title="Notes", path="Example / Elsewhere")
+                self.show_wiki()
                 read()
                 self.refused(self.edit(NESTED), "filter_properties")
 
     def answer(self, result, **data):
-        data = dict({"mode": "rows", "data_source_url": collection(COMPANY_WIKI_DS), "limit": 100, "filter_properties": ["Written by"]}, **data)
+        data = {k: v for k, v in dict({"mode": "rows", "data_source_url": collection(COMPANY_WIKI_DS), "limit": 100, "filter_properties": ["Written by"]},
+                                      **data).items() if v is not None}
         self.post(COMPANY, "notion-query-data-sources", {"data": data}, test_hooks.as_mcp_content(result if isinstance(result, str) else json.dumps(result)))
 
     def test_a_list_of_what_is_above_with_a_page_left_out(self):

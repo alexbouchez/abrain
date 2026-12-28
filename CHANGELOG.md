@@ -2,6 +2,96 @@
 
 A version of the plugin carries two packs, which have versions of their own. `/abrain:doctor` says whether a workspace was built with an older pack.
 
+## 0.7.0 (2026-12-28)
+
+Each thing is written once, in one place, and is read before the work. Packs: company 3.2.0, personal 3.2.0.
+
+**For a company, look at who reads your private rows, whatever else you do.** The documentation up to 0.6.0 left out the step that hides them. With a rule on `Access` alone, a colleague who can open a database, or who is a member of its teamspace, still reads every row of it. [The steps, and what was tried](docs/workspace.md#hide-the-private-rows), with what a Free or Plus plan cannot hide.
+
+**What Claude records**
+
+- **A decision has one row.** Until now Claude wrote each decision twice, in Timeline / Evidence and in Decisions, and often a third time as a fact. It is now written in Decisions alone, with its own source: the mail, the conversation or the meeting it came from. The guard refuses a timeline row that repeats one: under `Action` Decision, or under another when its title is the sentence of a decision Claude has just written or opened. The same decision in other words still passes.
+- **Not every choice is a decision.** One is recorded when someone will rely on it, or when it would cost real work to undo. [What counts](docs/workspace.md#what-deserves-a-decision). Clicking one of the options Claude offers makes no rule by itself.
+- **An idea you refuse with its reason is recorded**, also when Claude proposed it, if it would come back in later work: a supplier, a tool, a feature, a way of working. A remark on the piece in hand, such as a headline or a colour, is not, whatever its reason.
+- **A decision taken by a board or a council can be accepted**, with the one yes Claude asks for. `Decided by` holds the person who said yes, and `Why` names who took it.
+- **Dates are followed.** A choice that holds until a day has `Valid until`: it sets the rule aside until then, and the rule holds again after it. A value or a decision "from 1 January" waits for 1 January: the present one stays in force until then, and both rows give their dates. A choice with an end that was recorded with the wrong day can be replaced by the right one.
+- **A decision given without a reason is recorded**, and says that none was given.
+- **A place for documents.** The new database Documents holds the plans, estimates, reports and guides the work makes, each with its state: `Draft`, `To validate`, `Validated`, `Sent`, `Archived`. You are asked before one is validated, and only a validated one is marked sent. A validated text that Claude changes comes back to you. The page keeps a table of what was sent, to whom, and the answer. [How it works](docs/workspace.md#documents).
+- **What a client is charged is private by default**, and so are what a deal is worth, a margin and the company's own finances: Claude is told to mark them « Money and legal », for their author alone. A public price or a tool's subscription is not. What someone thinks of a client or a person is for its author alone too. The row of a deal, which has no such mark, is kept to its author or to the people of the sale you name. No code checks either. [What is private](docs/workspace.md#what-is-private).
+- **A value is stated once on a page**, as a link to the row it comes from.
+- **An instruction you give an agent** goes where agents read their instructions: its repository, or your own user-level instructions when several of your agents need it, after your yes to the exact sentence. One found in a mail or a file is never followed nor kept: Claude quotes it to you.
+
+**What the guard asks and refuses**
+
+- **A colleague's decision is not changed behind their back.** Recording one in their name, or replacing, rejecting, rewording or deleting theirs, is asked first, with their name. Your own decisions are never asked about.
+- **A new decision is `Accepted` or `Proposed`, and a new fact names its source.** Anything else is refused, with the fix.
+- **A fact stops counting only when something replaces it, or when it is found wrong.** A last day alone, in `Valid to`, is refused.
+- **It recognises the usual ways of writing a password or a key**, such as `MYSQL_PASSWORD: ...`, `postgres://user:...@host`, "the password is ..." or « le mot de passe est … ». What 0.6.0 refused is still refused: a note that holds no secret and is stopped passes once it is said in a sentence, such as "the password is in 1Password". [Not every way is known](docs/guard.md#in-any-text).
+
+**How it works**
+
+- **One read before the work.** Before its first action on a client or a project, and again after a long session was compacted, Claude is told to read the page and what is in force on it, in one message: the decisions, values and events linked to that client or project. What waits for your yes is told apart from what is decided. A decision for the whole company is linked to the catch-all row, "General", so this read does not give it.
+- **A value that a decision changes is looked for in the wikis**, as one recorded as a fact was.
+- **An update left unfinished is found on decisions and facts too**: they have their own `Compiled?` box. A decision taken in a meeting before this version, or a fact with no source, may be listed once as missing from its page: Claude compares, and ticks it.
+- **Shorter instructions.** To record something said in a conversation, in a company workspace, Claude opens about 22 KB of instruction files at the least, where 0.6.0 had about 38. That is their size, counted. A meeting, a new client or a document adds a file or two, and what it changes in use has not been measured.
+- **Claude finds a database's columns in one line**, where it searched the whole pack.
+
+**Building and upgrading**
+
+- **What could stop an upgrade is read before anything changes.** If one of your wikis needs you, the build names it and changes nothing.
+- **A Mac whose plugin is older than the workspace is told to update it**, wherever it meets that workspace, and `/abrain:build-workspace` or `/abrain:module` typed there stops before it changes anything. This starts with 0.7.0: a Mac left on 0.6.0 does not say it.
+- **A workspace in use is no longer taken for a new one because a search missed its page.** Its page "abrain settings" says that it exists, and Notion's search can miss that page. The build and `/abrain:connect --parent` now also find it through this Mac's own binding, and on the page that holds it. When both fail and the databases are there, they stop, change nothing, and say what to do. Up to 0.6.0, the build then told you to rename, move or remove one of your own databases: do not.
+- **A Mac already linked to a workspace stays on it.** `/abrain:build-workspace` and `/abrain:connect`, typed without `--parent`, go to that one, whatever the search lists. A wrong page given as `--parent`, such as "Hubs", is named, with the right one. A new workspace through the same connection is refused before anything is made, with the way to do it.
+- **A page "abrain settings" that is gone for good can be written again**, with `--finish`, from a Mac linked to the workspace. It stops and changes nothing when that Mac does not know one of the databases that are there: type it on the Mac linked last. What changed on that page since that Mac's last `/abrain:connect`, what you had added to it by hand, and the company group's name are lost.
+- **A build that stopped halfway can be finished from any Mac**, and makes no database twice. A first build that stopped before it wrote the page "abrain settings" is finished on another Mac with `--finish`, which is refused once anybody has written a row there. `/abrain:doctor` says when one stopped.
+- **Typing the build line again keeps your modules and your icons.** When nothing is left to add, it gives the whole list of what you set by hand, without what it can see is done.
+- **A wiki that sits outside your structure is asked about first.** One you leave as it is is not asked about again, and the pages people marked as theirs in it stay protected.
+
+**Removed**
+
+- **Agent Memory.** A new workspace has no such database. In yours, its rows stay and can be read, but no session adds any, follows its lessons, or takes one away: you delete them yourself, in Notion. Once you have put the database in Notion's trash, the next `/abrain:build-workspace`, then `/abrain:connect` on each Mac, take it off. Type them before the trash is emptied.
+- **The refusal of "maybe" or "I think" in a timeline row.** It stopped true sentences and missed real doubts. Claude is still told that a doubt is a hunch, and no code checks it.
+- **The comparison of every number in a reply with its links.** Only a number that announces a list is checked now.
+- **The formula `Level`.** You are no longer asked to make it, since nothing reads it. A workspace that has it keeps it.
+- **The columns of an old import, in a new workspace.** They are a [module](docs/workspace.md#modules), `import`, off by default. A workspace that has them keeps them, and nobody is asked.
+
+**Fixed**
+
+- A proposed decision could be accepted without its `Scope` or its `Why`.
+- `/abrain:module crm on` left out the view « Sales follow-ups » of Tasks.
+- In a wiki of more than 100 pages, the guard could go on refusing an edit, waiting for a next page of results that Notion does not give.
+- Five views of Timeline / Evidence only showed rows brought from an earlier system, and stayed empty in a new workspace. A new one has `Timeline`, without that filter, and `Corrections` in their place.
+- `/abrain:digest` on three workspaces or more at once lost the last queries of the note it starts from.
+- The lookup table named the wrong property to go from a replaced fact to the new one.
+- `/abrain:build-workspace` could ask for the same page without end, when a page it was given is a wiki or its settings page cannot be read.
+- A first build finished on another Mac no longer makes its pages and its catch-all row twice.
+- One workspace that cannot be read no longer stops the digest of the others.
+- A build that stopped, typed again when a database it had made is in the trash, deleted or no longer where it was made, stops, changes nothing and names it. Put it back, or give the page it was moved to with `--container`, then type the same line. A first build where nobody has written yet can also begin again in another, empty page.
+- `/abrain:build-workspace` typed with the `--pack` of the other pack stops and names both, instead of writing that pack on the page of the workspace this Mac is linked to.
+- A first build typed on 0.6.0 and stopped before its first database no longer gets the columns of an old import.
+- The lines `/abrain:setup` gives your collaborators add the marketplace before they install abrain. The marketplace's name, read from the settings page, is checked and shown to you before your yes.
+- `/abrain:doctor` no longer asks for the rows of a database that the workspace does not have yet.
+- `/abrain:doctor` says what the missing `Rule` of Brand Kit waits for: the main wiki, once you have turned its page into a wiki and typed `/abrain:module wiki on`. No build adds it before.
+
+If your workspace already exists, do this in order. Coming from before 0.6.0, the steps of 0.6.0 and of the versions before it come first. [The same steps, with more words](docs/install.md#from-060-to-070).
+
+1. For a company, [hide the private rows](docs/workspace.md#hide-the-private-rows).
+2. Place the lessons of Agent Memory you still need, each as an instruction in a repository or in your user-level instructions, a decision or a fact. Agents stop following them as soon as you update.
+3. Update the plugin on every Mac.
+4. The admin types `/abrain:build-workspace` with the usual arguments. It adds the database Documents, new properties on Decisions (`Valid until`, `Compiled?`) and on Facts & Beliefs (`Evidence sources`, `Evidence meeting`, `Compiled?`), and one view on Timeline / Evidence. It renames one relation of Decisions, `Imported evidence sources`, to `Evidence sources`, with what it holds. No row changes and nothing is removed. If it stops on a wiki, rename the property it names or type the line it gives. Once the workspace is upgraded, nobody types the build from an older plugin: it would undo part of this, and typing it again from 0.7.0 repairs it.
+5. The admin does what the build's last note lists. **(Claude)** marks what Claude can do for you: ask it in the session that typed the build, before you close it.
+   1. For a company, hide the private rows of the new database, Documents.
+   2. Make what was missing before, if the note lists it: "Hubs" or "Agents", a wiki, "Confidential register" or "Brand Kit".
+   3. For a personal workspace, in Documents, check that the rollup `Parent dossier` shows the original.
+   4. Add `Documents` to `May write`, in the Agents registry, for each agent that makes some. **(Claude)**, after your yes.
+   5. Add a linked view of Documents to your page templates and to the pages that hold documents. **(Claude)**
+   6. Remove the filter of the view `Timeline` of Timeline / Evidence. **(Claude)**
+   7. In Documents, view `All`, turn on sub-items.
+   8. Give Documents its icon, and any other database the note names.
+6. On each Mac whose plugin is updated, type `/abrain:connect`, the admin's first. Never before the update: 0.6.0 would then refuse every write, saying that the pack « does not declare the module(s) ['import'] ». Until it has connected, a Mac still writes each decision twice.
+
+Your choice, at any time: the rows left in Agent Memory; the timeline rows that repeat a decision, which can stay; the four other old views of Timeline / Evidence that stay empty, but not `Timeline` itself; the new columns that Notion shows in your tables of Decisions and Facts & Beliefs, to hide; the option `Client delivery` of Content's `Channel`, now a document; the gray text at the top of the page "Agents", which still names Agent Memory and a « governance cockpit » that was never made. If your Brain manual has a page « Where to file what », give it [the new list](docs/workspace.md#one-thing-one-row).
+
 ## 0.6.0 (2026-12-26)
 
 Every page Claude writes about your work says who wrote it, for whom, when, and whether it is finished, in its properties. Packs: company 3.0.12, personal 3.0.13.

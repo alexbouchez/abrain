@@ -344,7 +344,7 @@ class TestThePacksAndTheBuild(unittest.TestCase):
     def test_what_no_statement_can_add_stops_the_build(self):
         status = self.select("Status", Active="blue", Draft="yellow", Archived="gray")
         for live, ids, words in ((self.wiki("Main wiki", Status=status), {}, "Agent (relation) is missing, and the data source it points at is not recorded"),
-                                 (self.wiki("Main wiki", Status={"name": "Status", "type": "status"}), None, "a person renames that property in the app"),
+                                 (self.wiki("Main wiki", Status={"name": "Status", "type": "status"}), None, "Status is a status, the pack declares a select"),
                                  (self.wiki("Main wiki", Status={"name": "Status", "type": "select"}), None, "the options of Status were not read"),
                                  (self.wiki("Main wiki", Status=status, Agent={"name": "Agent", "type": "relation", "dataSourceUrl": "collection://" + new_id("ac12")}), None,
                                   "Agent points at another data source")):

@@ -21,7 +21,7 @@ import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-SPLIT = {"test_build_replay": "test", "test_hooks": "class", "test_commands": "class", "test_evals": "class",
+SPLIT = {"test_build_replay": "test", "test_upgrade": "test", "test_hooks": "class", "test_commands": "class", "test_evals": "class",
          "test_codex": "class"}
 
 

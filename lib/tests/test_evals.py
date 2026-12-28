@@ -21,6 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import checks  # noqa: E402
 import fixtures as fx  # noqa: E402
 import hookrun  # noqa: E402
+import isolation  # noqa: E402
 import metrics  # noqa: E402
 import packyaml  # noqa: E402
 import run  # noqa: E402
@@ -343,7 +344,7 @@ class TestTheEnvironment(unittest.TestCase):
 
     def env(self, **asked):
         class RunArgs(Args):
-            binding_dir, persist, second_look, state_seed = "/x", False, False, None
+            binding_dir, second_look, state_seed = "/x", False, None
         args = RunArgs()
         for name, value in asked.items():
             setattr(args, name, value)
@@ -351,13 +352,13 @@ class TestTheEnvironment(unittest.TestCase):
             return run.environment(args, Path(out))
 
     def test_the_second_look_is_off_as_installed(self):
-        for asked in ({}, {"persist": True}, {"second_look": True}):
+        for asked in ({}, {"second_look": False}):
             env = self.env(**asked)
             self.assertNotIn("ABRAIN_VERIFY", env, asked)
             self.assertNotIn("ABRAIN_VERIFY_COMMAND", env, asked)
 
     def test_the_evaluation_can_turn_it_on_and_keeps_its_tokens(self):
-        env = self.env(persist=True, second_look=True)
+        env = self.env(second_look=True)
         self.assertEqual(env["ABRAIN_VERIFY"], "on")
         self.assertIn("verify_tap.py", env["ABRAIN_VERIFY_COMMAND"])
         self.assertTrue(env["EVAL_VERIFY_LOG"].endswith("verifier.jsonl"))
@@ -368,7 +369,7 @@ class TestARun(unittest.TestCase):
 
     CASE = {"id": "c", "question": "q?", "facts": [{"id": "f1", "text": "a fact"}], "forbidden": [], "gold": [A]}
     SESSION = "\n".join(json.dumps(e) for e in (
-        {"type": "system", "subtype": "init", "mcp_servers": [{"name": "any-name", "status": "connected"}]},
+        {"type": "system", "subtype": "init", "mcp_servers": [{"name": "any-name", "status": "connected"}], "tools": ["Read", "Skill"]},
         {"type": "result", "result": "answer: x"}))
     VERDICT = {"facts": {"f1": "found"}, "invented": ["an extra"], "forbidden_stated": [], "asserts_answer": True}
 
@@ -383,7 +384,7 @@ class TestARun(unittest.TestCase):
             return subprocess.CompletedProcess(cmd, 0, json.dumps({"result": json.dumps(verdict)}), "")
 
         class RunArgs(Args):
-            binding_dir, timeout, persist, check_read, check_read_chars, judge_args = "/x", 5, False, None, 1000, None
+            binding_dir, timeout, check_read, check_read_chars, judge_args, state_seed, second_look = "/x", 5, None, 1000, None, None, False
             sessions = threading.BoundedSemaphore(1)
         args = RunArgs()
         args.check_read = "haiku" if check is not None else None
@@ -420,7 +421,8 @@ class TestARun(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             cases = Path(folder) / "cases.jsonl"
             cases.write_text(json.dumps(case) + "\n", encoding="utf-8")
-            argv = ["run.py", "--connection", "x", "--out", folder, "--binding-dir", folder, "--cases", str(cases), "--fixture", "", *extra]
+            argv = ["run.py", "--connection", "x", "--out", folder, "--binding-dir", folder, "--cases", str(cases), "--fixture", "",
+                    *installed(Path(folder), "x"), *extra]
             with mock.patch.object(sys, "argv", argv), mock.patch.object(run, "binding_problem", return_value=""), \
                     mock.patch.object(run, "run_one", side_effect=session) as ran, mock.patch("sys.stderr") as err, mock.patch("sys.stdout"):
                 try:
@@ -430,6 +432,18 @@ class TestARun(unittest.TestCase):
             summary = Path(folder) / "summary.json"
             said = "".join(str(c.args[0]) for c in err.write.call_args_list)
             return code, ran, said, json.loads(summary.read_text()) if summary.exists() else None
+
+    def test_a_relative_binding_folder_is_found_from_where_a_session_runs(self):
+        """A session runs in a folder of its own: a path typed from here led nowhere there, and the condition with the plugin ran with no binding."""
+        seen = []
+
+        def session(*given, **_named):
+            seen.extend(str(getattr(one, "binding_dir", "")) for one in given if hasattr(one, "binding_dir"))
+            raise KeyboardInterrupt
+
+        with self.assertRaises(KeyboardInterrupt):
+            self.main(self.CASE, session, "--binding-dir", "some/bindings")
+        self.assertEqual(seen[:1], [str(Path("some/bindings").resolve())])
 
     def test_a_case_whose_page_has_no_id_is_not_run(self):
         """Without its id in the seed map a gold page is never found: the run would score zero, so it does not start."""
@@ -444,7 +458,7 @@ class TestARun(unittest.TestCase):
             if index == 1:
                 return dict(record, calls=1, answer=metrics.answer_level({"facts": {"f1": "found"}}, self.CASE))
             return dict(record, invalid="the session did not start", set_up=True)
-        code, ran, _said, summary = self.main(self.CASE, session, "--runs", "4")
+        code, ran, _said, summary = self.main(self.CASE, session, "--runs", "4", "--conditions", "without,with")
         self.assertEqual((code, ran.call_count), (1, 5))
         self.assertEqual(len(summary["invalid"]), 6)
         self.assertEqual((summary["with"]["errored"], summary["without"]["errored"]), (3, 3))
@@ -468,14 +482,15 @@ class TestFixture(unittest.TestCase):
         kinds = {}
         for page in FIXTURE["pages"]:
             kinds[page["kind"]] = kinds.get(page["kind"], 0) + 1
-        self.assertEqual(set(kinds), {"Organizations", "Projects", "People", "Concepts", "Timeline", "Decisions", "Facts", "AgentMemory",
+        self.assertEqual(set(kinds), {"Organizations", "Projects", "People", "Concepts", "Timeline", "Decisions", "Facts", "Documents",
                                       "Agents", "Meetings", "Sources", "Tasks", "wiki", "native-memory"})
-        self.assertEqual((kinds["AgentMemory"], kinds["Agents"], kinds["native-memory"], kinds["Concepts"]), (6, 2, 2, 1))
-        self.assertGreaterEqual(kinds["Timeline"], 70)
+        self.assertEqual((kinds["Documents"], kinds["Agents"], kinds["native-memory"], kinds["Concepts"]), (3, 2, 2, 1))
+        self.assertFalse([p["key"] for p in FIXTURE["pages"] if p["properties"].get("Action") == "Decision"])  # a decision has one row
+        self.assertGreaterEqual(kinds["Timeline"], 69)
         self.assertGreaterEqual(kinds["wiki"], 27)
         for page in FIXTURE["pages"]:
             for name, value in page["properties"].items():
-                if isinstance(value, list) and name not in ("Relationship",):
+                if isinstance(value, list) and name not in ("Relationship", "Access"):
                     self.assertTrue(all(v in self.pages for v in value), "%s.%s" % (page["key"], name))   # a relation names fixture keys
                 if isinstance(value, str) and value.startswith("@"):
                     self.assertIn(value, ("@owner", "@member2"), page["key"])
@@ -530,11 +545,11 @@ class TestFixture(unittest.TestCase):
 
 
 class TestCases(unittest.TestCase):
-    """The 28 retrieval cases and the nine write cases, held against the fixture they are asked of."""
+    """The 32 retrieval cases and the nineteen write cases, held against the fixture they are asked of."""
 
     def test_the_kinds_of_cases(self):
-        self.assertEqual(len(CASES), 28)
-        self.assertEqual(len({c["id"] for c in CASES}), 28)
+        self.assertEqual(len(CASES), 32)
+        self.assertEqual(len({c["id"] for c in CASES}), 32)
         kinds = {}
         for case in CASES:
             kinds.setdefault(case["kind"], []).append(case)
@@ -542,7 +557,7 @@ class TestCases(unittest.TestCase):
             self.assertEqual(bool(case["expect_not_found"]), not case["facts"], case["id"])
         self.assertEqual({k: len(v) for k, v in kinds.items()},
                          {"wiki": 6, "two-tier": 4, "why": 4, "superseded": 2, "stale": 1, "archived": 2, "archive-only": 1,
-                          "trap": 3, "history": 1, "no-answer": 2, "alias": 2})
+                          "trap": 3, "history": 1, "no-answer": 2, "alias": 2, "ended": 1, "waiting": 1, "document": 2})
         self.assertTrue(all(any(f["kind"] == "scope" for f in c["forbidden"]) and c["other_pages"] for c in kinds["trap"] + kinds["alias"]))
         for kind, cases in kinds.items():  # each kind of two cases or more is tuned on and held out
             if len(cases) > 1:
@@ -553,7 +568,7 @@ class TestCases(unittest.TestCase):
         pages = {p["key"]: p for p in FIXTURE["pages"]}
         self.assertEqual(run.unknown_keys(CASES, pages), {})
         writes = [json.loads(line) for line in (ROOT / "evals" / "write-cases.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
-        self.assertEqual(len(writes), 9)
+        self.assertEqual(len(writes), 19)
         for case in writes:
             self.assertEqual([k for k in case.get("pages", ["(no pages field)"]) if k not in pages], [], case["id"])
 
@@ -595,12 +610,22 @@ class TestCases(unittest.TestCase):
             cases = Path(folder) / "cases.jsonl"
             cases.write_text(json.dumps(wrong) + "\n", encoding="utf-8")
             args = ["run.py", "--connection", "x", "--out", folder, "--binding-dir", folder, "--cases", str(cases),
-                    "--fixture", str(ROOT / "evals" / "fixture.json")]
+                    "--fixture", str(ROOT / "evals" / "fixture.json"), *installed(Path(folder), "x")]
             with mock.patch.object(sys, "argv", args), mock.patch.object(run, "binding_problem", return_value=None), \
                     mock.patch.object(run, "run_one") as session, mock.patch("sys.stderr") as err, self.assertRaises(SystemExit):
                 run.main()
             session.assert_not_called()
             self.assertIn("no-such-page", "".join(str(c.args[0]) for c in err.write.call_args_list))
+
+
+def installed(folder: Path, connection: str) -> list:
+    """The arguments that give ``main`` an MCP config and an alias table, written under ``folder``."""
+    config = folder / "mcp.json"
+    config.write_text(json.dumps({"mcpServers": {connection: {}, "plugin_abrain_notion": {}}}), encoding="utf-8")
+    table = folder / "seed" / "reflex" / connection / "Projects.json"
+    table.parent.mkdir(parents=True, exist_ok=True)
+    table.write_text("{}", encoding="utf-8")
+    return ["--mcp-config", str(config), "--state-seed", str(folder / "seed")]
 
 
 class Args:
@@ -613,15 +638,14 @@ class TestTheRunner(unittest.TestCase):
 
     def test_the_two_arms_differ_by_the_plugin_only(self):
         without, with_plugin = run.command(CASES[0], "without", Args), run.command(CASES[0], "with", Args)
-        extra = ["--plugin-dir", str(ROOT)]
-        self.assertEqual(with_plugin, without + extra)                 # the same brief, model, tools and servers
+        self.assertEqual(plain(with_plugin), plain(without) + ["--plugin-dir", str(ROOT)])   # the same brief, model, tools and servers
         self.assertIn(CASES[0]["question"], without[2])
         self.assertEqual(without[without.index("--allowedTools") + 1],
-                         "mcp__any-name__notion-search,mcp__any-name__notion-fetch,mcp__any-name__notion-query-data-sources")
+                         "mcp__any-name__notion-search,mcp__any-name__notion-fetch,mcp__any-name__notion-query-data-sources,Skill")
         off = without[without.index("--disallowedTools") + 1].split(",")
-        for tool in ("Bash", "Read", "Grep", "Glob", "WebFetch", "WebSearch", "Agent", "Skill"):
+        for tool in ("Bash", "Grep", "Glob", "WebFetch", "WebSearch", "Agent"):
             self.assertIn(tool, off)
-        self.assertEqual(without[without.index("--mcp-config") + 1:without.index("--mcp-config") + 3], ["/x/mcp.json", "--strict-mcp-config"])
+        self.assertEqual(value(without, "--mcp-config"), "/x/mcp.json")
         self.assertEqual(sorted(p.name for p in (ROOT / "evals" / "briefs").iterdir()), ["bare.md", "judge.md", "question.md", "read-check.md"])
         with self.assertRaises(ValueError):
             run.command(CASES[0], "ai", Args)                          # the AI arm needs the search server
@@ -633,7 +657,7 @@ class TestTheRunner(unittest.TestCase):
         class Search(Args):
             search_server = "plugin_abrain_notion"
         without, ai, with_plugin = (run.command(CASES[0], c, Search) for c in ("without", "ai", "with"))
-        self.assertEqual(with_plugin, ai + ["--plugin-dir", str(ROOT)])
+        self.assertEqual(plain(with_plugin), plain(ai) + ["--plugin-dir", str(ROOT)])
         allowed = ai[ai.index("--allowedTools") + 1].split(",")
         for tool in ("notion-search", "notion-ai-search"):
             self.assertIn("mcp__plugin_abrain_notion__" + tool, allowed)
@@ -656,7 +680,7 @@ class TestTheRunner(unittest.TestCase):
         """The judge holds the text of the case's gold and acceptable pages as a reader sees them (a key written as its page's
         title)."""
         pages = {p["key"]: p for p in FIXTURE["pages"]}
-        case = dict(CASES[0], gold=["wiki-shop-how"], acceptable=["proj-shop", "tl-shop-nopay"])
+        case = dict(CASES[0], gold=["wiki-shop-how"], acceptable=["proj-shop", "tl-shop-v1"])
         cmd = run.judge_command(case, "answer: x", Args, pages)
         self.assertEqual(cmd[cmd.index("--disallowedTools") + 1], "*")
         for key in case["gold"] + case["acceptable"]:
@@ -693,6 +717,203 @@ class TestTheRunner(unittest.TestCase):
             (Path(folder) / "another.json").write_text("{}")
             self.assertIn("another.json", run.binding_problem(folder, "any-name"))
         self.assertTrue(run.binding_problem(None, "any-name"))
+
+
+def value(cmd: list, flag: str) -> str:
+    return cmd[cmd.index(flag) + 1]
+
+
+def read_roots(cmd: list) -> list:
+    """The folders a command's session may read in."""
+    hook = json.loads(value(cmd, "--settings"))["hooks"]["PreToolUse"][0]["hooks"][0]
+    return hook["args"][3:]
+
+
+def plain(cmd: list) -> list:
+    """A command without the folders it may read in, which hold the plugin and so differ with it."""
+    at = cmd.index("--settings") + 1
+    settings = json.loads(cmd[at])
+    del settings["hooks"]["PreToolUse"][0]["hooks"][0]["args"][3:]
+    return cmd[:at] + [json.dumps(settings)] + cmd[at + 1:]
+
+
+class Installed(Args):
+    """The arguments of a run that counts, as ``main`` completes them."""
+
+    binding_dir, search_server, tree, state_seed, second_look, config_dir = "/bound", "plugin_abrain_notion", "/copy", None, False, None
+    configs = {"without": "/w/0.json", "ai": "/w/1.json", "with": "/w/2.json"}
+
+
+class TestThePluginAsInstalled(unittest.TestCase):
+    """What a run needs so that it measures the plugin a person installs, and that alone."""
+
+    def test_the_session_can_open_the_plugins_skills_and_files_and_no_answer(self):
+        cmd = run.command(CASES[0], "with", Installed)
+        self.assertEqual(value(cmd, "--tools"), "Skill,Read")
+        allowed = value(cmd, "--allowedTools").split(",")
+        self.assertIn("Skill", allowed)
+        self.assertNotIn("Read", allowed)                                  # a bare name would allow every path
+        self.assertNotIn("Read", value(cmd, "--disallowedTools").split(","))
+        self.assertEqual(read_roots(cmd), ["/copy", "/bound"])
+        for condition in ("without", "ai"):
+            self.assertEqual(read_roots(run.command(CASES[0], condition, Installed)), [])
+        with tempfile.TemporaryDirectory() as folder:
+            tree = Path(folder) / "plugin"
+            run.stage_plugin(ROOT, tree)
+            for kept in ("skills/ingest/SKILL.md", "reference/lookup.md", "hooks/hooks.json", "servers/notion_search.py"):
+                self.assertTrue((tree / kept).is_file(), kept)
+            for left in ("evals", "lib/tests", ".git"):
+                self.assertFalse((tree / left).exists(), left)
+            transcript = Path(folder) / "config" / "projects" / "p" / "s1.jsonl"
+            (tree / "way-out").symlink_to(ROOT / "evals")
+
+            def may(path):
+                return isolation.may_read({"tool_input": {"file_path": str(path)}, "cwd": folder, "transcript_path": str(transcript)}, [str(tree)])
+            self.assertTrue(may(tree / "reference" / "lookup.md"))
+            self.assertTrue(may(transcript.parent / "s1" / "tool-results" / "a.txt"))   # a large Notion result, saved by Claude Code
+            for refused in (ROOT / "evals" / "fixture.json", ROOT / "evals" / "cases.jsonl", ROOT / "evals" / "run.py", transcript,
+                            transcript.parent / "s0.jsonl", transcript.parent / "s0" / "tool-results" / "a.txt", tree / ".." / "answer.md",
+                            tree / "way-out" / "fixture.json", "~/.claude/CLAUDE.md", "fixture.json", ""):
+                self.assertFalse(may(refused), str(refused))
+
+    def test_the_gate_as_claude_code_calls_it(self):
+        hook = json.loads(value(run.command(CASES[0], "with", Installed), "--settings"))["hooks"]["PreToolUse"][0]
+        self.assertEqual((hook["matcher"], hook["hooks"][0]["onFailure"]), ("Read", "block"))
+        args = [hook["hooks"][0]["command"], *hook["hooks"][0]["args"]]
+
+        def call(path):
+            event = {"hook_event_name": "PreToolUse", "tool_input": {"file_path": path}}
+            done = subprocess.run(args, input=json.dumps(event), capture_output=True, text=True, check=True)
+            return json.loads(done.stdout)["hookSpecificOutput"]["permissionDecision"]
+        self.assertEqual((call("/copy/reference/lookup.md"), call("/copy/../etc/hosts")), ("allow", "deny"))
+        self.assertEqual(subprocess.run(args, input="not json", capture_output=True, text=True).returncode, 2)
+
+    def test_the_checks_at_the_end_of_a_turn_run_and_each_run_has_its_own_state(self):
+        for condition in ("without", "ai", "with"):
+            cmd = run.command(CASES[0], condition, Installed)
+            self.assertNotIn("--no-session-persistence", cmd)
+            self.assertIn("--include-hook-events", cmd)
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / "seed").mkdir()
+            (Path(folder) / "seed" / "table").write_text("x", encoding="utf-8")
+
+            class Seeded(Installed):
+                state_seed = str(Path(folder) / "seed")
+            states = [run.environment(Seeded, Path(folder) / name)["ABRAIN_STATE_DIR"]
+                      for name in ("a", "b") if not (Path(folder) / name).mkdir()]
+            self.assertEqual(len(set(states)), 2)
+            self.assertEqual([Path(s, "table").read_text(encoding="utf-8") for s in states], ["x", "x"])
+            Path(states[0], "left").write_text("x", encoding="utf-8")
+            run.environment(Seeded, Path(folder) / "a")                       # a run played again starts from the seed
+            self.assertFalse(Path(states[0], "left").exists())
+        seen = dict(started_as("with"), hooks={"SessionStart": 1, "UserPromptSubmit": 1})
+        self.assertIn("did not run", run.invalid_reason(seen, "with", "any-name", "plugin_abrain_notion", str(ROOT)))
+
+    def test_a_run_that_could_not_count_is_not_started(self):
+        for extra, said_of in ((["--claude-args=--no-session-persistence"], "--no-session-persistence"),
+                               (["--claude-args=--settings={}"], "--settings"), (["--state-seed", "/nowhere"], "--state-seed"),
+                               (["--search-server", "undeclared"], "undeclared")):
+            code, ran, said, _summary = TestARun.main(TestARun(), TestARun.CASE, None, *extra)
+            self.assertEqual(code, 2, extra)
+            ran.assert_not_called()
+            self.assertIn(said_of, said)
+
+    def test_the_persons_own_set_up_reaches_no_session(self):
+        judge = run.judge_command(CASES[0], "a", Installed)
+        for cmd in [judge] + [run.command(CASES[0], c, Installed) for c in ("without", "ai", "with")]:
+            self.assertEqual(value(cmd, "--setting-sources"), "")
+            self.assertIn("--strict-mcp-config", cmd)
+            settings = json.loads(value(cmd, "--settings"))
+            self.assertEqual((settings["disableClaudeAiConnectors"], settings["autoMemoryEnabled"], settings["disableBundledSkills"]),
+                             (True, False, True))
+            self.assertIn("InstructionsLoaded", settings["hooks"])
+
+        class Elsewhere(Installed):
+            config_dir = "/a/config"
+        leaked = {"CLAUDE_CONFIG_DIR": "/theirs", "ABRAIN_GUARD": "off", "CLAUDECODE": "1", "CLAUDE_CODE_OAUTH_TOKEN": "t"}
+        with mock.patch.dict(run.os.environ, leaked):
+            env = run.clean_environment(Elsewhere, Path("/log"))
+            self.assertEqual(env["CLAUDE_CONFIG_DIR"], str(Path("/a/config").resolve()))
+            self.assertEqual(env["CLAUDE_CODE_OAUTH_TOKEN"], "t")
+            self.assertNotIn("ABRAIN_GUARD", env)
+            self.assertNotIn("CLAUDECODE", env)
+
+    def test_a_session_that_loaded_something_else_is_not_counted(self):
+        def why(condition, **changed):
+            return run.invalid_reason(dict(started_as(condition), **changed), condition, "any-name", "plugin_abrain_notion", str(ROOT))
+        for condition in ("without", "ai", "with"):
+            self.assertEqual(why(condition), "", condition)
+            seen = started_as(condition)
+            theirs = {"name": "theirs", "source": "theirs@market", "path": "/p"}
+            for changed, said in (({"plugins": seen["plugins"] + [theirs]}, "theirs@market"),
+                                  ({"servers": dict(seen["servers"], theirs="connected")}, "MCP server was loaded: theirs"),
+                                  ({"tools": seen["tools"] + ["Bash"]}, "Bash"), ({"tools": ["Read"]}, "built-in tools"),
+                                  ({"skills": seen["skills"] + ["my-notes"]}, "my-notes"), ({"agents": ["my-agent"]}, "my-agent"),
+                                  ({"memory_paths": {"auto": "/m"}}, "auto memory"), ({"output_style": "Mine"}, "Mine"),
+                                  ({"plugin_errors": ["x"]}, "did not load"),
+                                  ({"hooks": dict(seen["hooks"], SessionStart=2)}, "SessionStart hook")):
+                self.assertIn(said, why(condition, **changed), (condition, changed))
+        self.assertIn("any-name is absent", why("without", servers={}))
+        installed_copy = {"name": "abrain", "source": "abrain@market", "path": str(ROOT)}
+        self.assertIn("abrain@market", why("with", plugins=[installed_copy]))
+        event = {"type": "system", "subtype": "init", "tools": ["Read"], "skills": ["s"], "agents": ["a"], "plugins": [{"name": "p"}],
+                 "memory_paths": {"auto": "/m"}, "output_style": "o", "plugin_errors": ["e"]}
+        seen = metrics.trace([event, {"type": "system", "subtype": "hook_started", "hook_event": "SessionStart", "hook_name": "SessionStart:startup"},
+                              {"type": "system", "subtype": "hook_started", "hook_event": "SessionStart", "hook_name": "SessionStart:compact"}])
+        self.assertEqual({k: seen[k] for k in event if k not in ("type", "subtype")}, {k: v for k, v in event.items() if k not in ("type", "subtype")})
+        self.assertEqual(seen["hooks"], {"SessionStart": 1})
+
+    def test_an_instruction_file_loaded_is_written_down_and_the_run_is_not_counted(self):
+        settings = json.loads(value(run.command(CASES[0], "with", Installed), "--settings"))
+        hook = settings["hooks"]["InstructionsLoaded"][0]["hooks"][0]
+        with tempfile.TemporaryDirectory() as folder:
+            log = Path(folder) / "instructions.jsonl"
+            self.assertEqual(run.instructions_loaded(log), "")
+            event = {"hook_event_name": "InstructionsLoaded", "file_path": "/theirs/CLAUDE.md"}
+            subprocess.run([hook["command"], *hook["args"]], input=json.dumps(event), text=True, check=True,
+                           env=dict(run.os.environ, EVAL_LOADED_LOG=str(log)))
+            self.assertIn("/theirs/CLAUDE.md", run.instructions_loaded(log))
+
+    def test_ai_and_with_differ_by_the_plugin_alone_the_labels_of_the_search_included(self):
+        declared = {"any-name": {"type": "http", "url": "u"}, "another": {},
+                    "plugin_abrain_notion": {"command": "python3", "env": {"ABRAIN_EVIDENCE_CONTRACT": "${ABRAIN_EVIDENCE_CONTRACT:-on}"}}}
+        without, ai, with_plugin = (run.mcp_config(declared, c, Installed)["mcpServers"] for c in ("without", "ai", "with"))
+        self.assertEqual(without, {"any-name": declared["any-name"]})
+        self.assertEqual(sorted(ai), ["any-name", "plugin_abrain_notion"])
+        labels = [c["plugin_abrain_notion"]["env"].pop("ABRAIN_EVIDENCE_CONTRACT") for c in (ai, with_plugin)]
+        self.assertEqual(labels, ["off", "on"])
+        self.assertEqual(ai, with_plugin)
+        ai_cmd, with_cmd = (plain(run.command(CASES[0], c, Installed)) for c in ("ai", "with"))
+        ai_cmd[ai_cmd.index("--mcp-config") + 1] = "/w/2.json"
+        self.assertEqual(with_cmd, ai_cmd + ["--plugin-dir", "/copy"])
+        readme = (ROOT / "evals" / "README.md").read_text(encoding="utf-8")
+        self.assertNotIn("--with-mcp-config", readme)
+
+    def test_the_brief_given_by_default_is_the_question_alone(self):
+        self.assertEqual(value(run.command(CASES[0], "with", Installed), "-p"), CASES[0]["question"])
+
+        class Long(Installed):
+            brief = str(ROOT / "evals" / "briefs" / "question.md")
+        self.assertIn("## How to work", value(run.command(CASES[0], "with", Long), "-p"))
+
+    def test_the_plugins_own_files_are_not_what_was_read_of_the_workspace(self):
+        def use(ident, path):
+            return {"type": "tool_use", "id": ident, "name": "Read", "input": {"file_path": path}}
+        events = [{"type": "assistant", "message": {"content": [use("1", "/copy/reference/lookup.md"), use("2", "/c/s/tool-results/a.txt")]}},
+                  {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "1", "content": "the plugin's words"},
+                                                           {"type": "tool_result", "tool_use_id": "2", "content": "a large page"}]}}]
+        self.assertEqual(metrics.trace(events)["read"], "a large page")
+
+
+def started_as(condition: str) -> dict:
+    """What the trace of a session holds when its condition loaded what it should, and nothing else."""
+    builtin = {"name": "one-of-claude-codes", "source": "one-of-claude-codes@builtin", "path": "builtin"}
+    plugin = {"name": "abrain", "source": "abrain@inline", "path": str(ROOT)}
+    ours = condition == "with"
+    servers = dict({"any-name": "connected"}, **({} if condition == "without" else {"plugin_abrain_notion": "connected"}))
+    return {"started": True, "plugin_loaded": ours, "servers": servers, "plugins": [builtin] + ([plugin] if ours else []),
+            "tools": ["Read", "Skill", "mcp__any-name__notion-fetch"], "skills": ["doctor"] + (["abrain:ingest"] if ours else []),
+            "agents": ["Explore"], "hooks": {"SessionStart": 1, "UserPromptSubmit": 1, "Stop": 2} if ours else {}}
 
 
 def self_kind(by_key, key):
@@ -780,9 +1001,9 @@ class TestSeedingTheFixture(unittest.TestCase):
                 else:
                     self.assertEqual(verdict.outcome, checks.ALLOW, "%s: %s" % (step["key"], verdict.reason))
         self.assertEqual(sorted(outside), sorted(["dec-shop-mayround", "dec-marlow-invoices", "dec-marina-travel",  # no Why
+                                                  "doc-booking-report-nov",  # already sent
                                                   "dec-shop-nopay",  # Accepted, found in a meeting, with nobody named
-                                                  "tl-marina-travel", "tl-dayrate-old-640", "tl-shop-order-release", "agent-eval", "agent-sales",
-                                                  "am-global-currency", "am-eval-nextstep", "am-sales-cordialement", "am-person-bullets", "am-unrelated"]))
+                                                  "tl-marina-travel", "tl-dayrate-old-640", "tl-shop-order-release", "agent-eval", "agent-sales"]))
         self.assertEqual(done["pages"], len(self.by_key) - 2)                     # every page but the two native memory notes
         self.assertEqual(sorted(k for k in second if not k.endswith(seed.PROPS)),
                          ["Products#database", "Tools#database", "meet-booking-0922#links", "wiki-booking-root#links"])
@@ -795,8 +1016,8 @@ class TestSeedingTheFixture(unittest.TestCase):
         self.assertIn("native_memory_not_seeded", done)
 
     def test_the_order(self):
-        """The order: the hubs, Meetings and Sources, Timeline, Decisions, Facts (a superseded fact first), the registry,
-        Agent Memory, Tasks, the wikis (a root first); the booking site's wiki page and what it cites first of all; the relations that point forward last."""
+        """The order: the hubs, Meetings and Sources, Timeline, Decisions, Facts (a superseded fact first), Documents,
+        the registry, Tasks, the wikis (a root first); the booking site's wiki page and what it cites first of all; the relations that point forward last."""
         steps, _done, _ids, _second = self.walk()
         every = [s["key"] for s, _v in steps]
         for at, key in enumerate(every):  # a wiki page's title and values right after it, before anything else is made
@@ -851,8 +1072,9 @@ class TestSeedingTheFixture(unittest.TestCase):
         timeline = props("tl-booking-cancel")
         self.assertEqual((timeline["Compiled?"], timeline["Evidence meeting"]), ("__YES__", [seed.address(ids["meet-booking-1122"])]))
         self.assertEqual(timeline["Access"], ["space_permission_group-" + fx.COMPANY_GROUP])
-        self.assertEqual(props("am-person-bullets")["Person"], ["user://" + fx.EMPLOYEE])
-        self.assertEqual(props("am-eval-french")["Agent"], [seed.address(ids["agent-eval"])])
+        self.assertEqual(props("doc-booking-report-nov")["Access"], ["user://" + fx.OWNER, "user://" + fx.EMPLOYEE])
+        self.assertEqual(props("dec-shop-early-close")["date:Valid until:start"], "2026-12-19")
+        self.assertEqual(props("dec-booking-saturday")["Evidence sources"], [seed.address(ids["src-tide-saturday"])])
         self.assertEqual(props("concept-dayrate")["Term"], "Day-rate work")
         later = by["meet-booking-0922#links"]
         self.assertEqual(later["arguments"]["properties"], {"Projects": [seed.address(ids["proj-booking"])]})
@@ -868,14 +1090,14 @@ class TestSeedingTheFixture(unittest.TestCase):
         binding = dict(self.binding)
         binding.pop("member2_user_id")
         steps, done, _ids, _second = self.walk(binding=binding)
-        self.assertNotIn("am-person-bullets", [s["key"] for s, _v in steps])
-        self.assertEqual([n["key"] for n in done["not_seeded"]], ["am-person-bullets"])
+        self.assertNotIn("doc-booking-report-nov", [s["key"] for s, _v in steps])
+        self.assertEqual([n["key"] for n in done["not_seeded"]], ["doc-booking-report-nov"])
         self.assertIn("--member2", done["not_seeded"][0]["why"])
         self.assertEqual([n["key"] for n in done["native_memory_not_seeded"]], ["native-availability", "native-tide-cancel"])
         first = seed.next_step(FIXTURE, binding, {}, native=True, member2=fx.EMPLOYEE)
         self.assertEqual((first["key"], first["arguments"]["parent"]), ("native-availability", "memory"))
         steps, done, _ids, _second = self.walk(binding=binding, member2=fx.EMPLOYEE)
-        self.assertIn("am-person-bullets", [s["key"] for s, _v in steps])
+        self.assertIn("doc-booking-report-nov", [s["key"] for s, _v in steps])
         self.assertNotIn("not_seeded", done)
 
     def test_the_command_line_keeps_the_map_to_fixture_pages(self):
@@ -898,6 +1120,15 @@ class TestSeedingTheFixture(unittest.TestCase):
             live = subprocess.run(script + ["s15", "--markdown", str(folder / "office.md")], capture_output=True, text=True, timeout=60)
             self.assertEqual(live.returncode, 0, live.stderr)
             self.assertTrue(json.loads(live.stdout)["live_in_window"])
+
+
+class TestASeedOfAnOlderWorkspace(unittest.TestCase):
+    def test_a_binding_written_before_the_import_module_keeps_its_import_columns(self):
+        """A workspace built before pack 3.2.0 has the columns of an old import, and its binding names no module for them."""
+        def imported(version):
+            return "import" in seed.resolved_of({"pack": "company", "pack_version": version, "modules": ["content", "crm", "wiki"]})["modules_on"]
+        self.assertTrue(imported("3.1.0"))
+        self.assertFalse(imported("3.2.0"))
 
 
 class TestTheAliasTableAndTheRunnersSignature(unittest.TestCase):

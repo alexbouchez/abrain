@@ -26,10 +26,7 @@
 - After a page is made in a wiki, one line gives the update that sets what it does not say yet (its Status, Written by, its Author and
   Agent): a page made under a page takes no property at its create (``session.unmarked_note``).
 
-- After a query of Agent Memory, one line says that each row's page holds its lesson, which a query does not return
-  (``session.text_in_page``).
-
-- After a fact goes to Superseded, one note when no search of the session could find the pages that restate it (``settle.unsearched``).
+- After a fact or a decision goes to Superseded, or takes the last day it holds, one note when no search of the session could find the pages that restate it (``settle.unsearched``).
 
 - When ``ingest`` loads, one note gives what a write takes from the binding files (``starttext.write_note``), so that none is read.
 - Then, and after a fetch in a session that writes, the query that says who wrote a wiki page, when only that query does (``session.author_note``).
@@ -151,6 +148,7 @@ def main() -> int:
             rights.remember(session_id, connection, tool, tool_input, response, bindings[connection])
         page = kept[0] if kept and tool == "notion-fetch" else None
     elif tool == "notion-update-page":
+        confirm.outdated(session_id, tool_input)
         changed = session.remember_write(session_id, connection, tool_input, packs, bindings,
                                          tool_response=hook_input.get("tool_response"))
         if limited:
@@ -158,9 +156,12 @@ def main() -> int:
         page = tool_input.get("page_id") if changed and tool_input.get("command") == "update_content" else None
     else:
         return 0
+    if tool == "notion-create-pages" and kept or tool == "notion-update-page" and changed:
+        session.replacement_asked(session_id, connection, bindings[connection], kept if tool == "notion-create-pages" else [tool_input.get("page_id")])
     note = session.compiled_truth_room(session_id, connection, page, bindings, packs, aim=tool == "notion-fetch") if page else ""
-    if tool == "notion-update-page" and changed and checks._first((tool_input.get("properties") or {}).get("Status")) == "Superseded":
-        import settle  # loaded as a fact is retired alone
+    ended = checks._normalize_properties(tool_input.get("properties")) if tool == "notion-update-page" and changed and tool_input.get("properties") else {}
+    if checks._first(ended.get("Status")) == "Superseded" or ended.get("Valid to") or ended.get("Valid until"):
+        import settle  # loaded as a row is retired, or takes its last day, alone
 
         path = hook_input.get("transcript_path")
         note = "\n".join(n for n in (settle.told(settle.unsearched(session_id, bindings, path, "told")),
@@ -169,8 +170,6 @@ def main() -> int:
         note = session.author_note(session_id, connection, bindings[connection], packs, page)
     if tool == "notion-create-pages" and kept:
         note = session.unmarked_note(*session.unmarked_of(session_id, connection, bindings[connection], packs, agent.get("agent_id"), only=kept))
-    if tool == "notion-query-data-sources":
-        note = session.text_in_page(session_id, connection, kept, tool_input)
     if note:
         sys.stdout.write(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": note}}))
     return 0

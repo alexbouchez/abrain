@@ -85,13 +85,14 @@ def main() -> int:
         if connection in bindings and tool == "notion-create-pages":
             # The rows this session wrote: a second timeline row for one source and entity is refused.
             context["created_rows"] = session.created_rows(session_id, connection)
+            context["decisions"] = session.known_decisions(session_id, connection)  # none is told again on the timeline
             context["chat_sources"] = session.chat_sources(session_id, connection)  # the conversation's own rows: not held
         if connection in bindings and tool in checks.WRITE_TOOLS:
             # A session that digests the Inbox settles nothing alone (``checks.DIGEST_SETTLES``).
             context["digesting"] = checks.DIGEST_MARKER in context["markers"] or session.read_a_drop(session_id, connection)
         if connection in bindings:
-            # A row as this session read or wrote it: where a decision's evidence comes from, whether its successor waits.
-            context["row"] = lambda ident: session.read_row(session_id, connection, ident)
+            # A row as this session read or wrote it: where a decision's evidence comes from, whether its successor waits, whose it is.
+            context.update(session.deciding(session_id, connection), put=session.said(session_id, "put"))
             # The pages a tool ruled on its target names, as the session read them; None for one it never read.
             context["targets"] = {}
             for ident in checks.target_ids(tool, tool_input):
@@ -142,9 +143,12 @@ def main() -> int:
             added = rights.findings(tool, tool_input, bindings, connection, packs, agent, context)
             if added:
                 verdict = checks._verdict(list(verdict.findings) + added)
-        if verdict.outcome == checks.ASK and set(verdict.checks) - {"agent-rights"} in ({"decision-accepted"}, {"page-active"}) and confirm.accepted(
-                session_id, session.read_row(session_id, connection, tool_input.get("page_id"), tool_input), tool_input):
-            return 0  # one of the decisions or wiki pages the person accepted together
+        if verdict.outcome == checks.ASK and set(verdict.checks) - {"agent-rights"} in ({"decision-accepted"}, {"page-active"}, {"document-validated"}):
+            row = session.read_row(session_id, connection, tool_input.get("page_id"), tool_input) or {}
+            becomes = dict(row.get("properties") or {}, **(checks._written_properties(tool_input) or {}))  # who took it, when this very write says so
+            colleagues = checks.named(bindings[connection], context, becomes) if row.get("database") == "Decisions" else []
+            if confirm.accepted(session_id, row, tool_input, colleagues):
+                return 0  # one of the decisions, wiki pages or documents the person accepted together
         if verdict.outcome == checks.ASK and hook_input.get("permission_mode") in confirm.MODES:
             refusal = confirm.request(session_id, connection, tool, tool_input, verdict.reason)
             return decide(checks.DENY, refusal) if refusal else 0

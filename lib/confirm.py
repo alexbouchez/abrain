@@ -13,9 +13,9 @@ else (another option, a typed reply, a dialog closed or timed out, a result of a
 stays refused. A hook of the person's own that answers ``AskUserQuestion`` for them answers this too.
 
 Decisions have a second way, in every mode, so that one yes serves all those of a turn: the session asks once, in its own words
-and the person's language, a question that holds each decision's sentence, its Scope and its row's link. On one of ``ACCEPT``, the
+and the person's language, a question that holds each decision's sentence, its Scope, its row's link and the colleague who took it. On one of ``ACCEPT``, the
 write that sets Status to Accepted on a row the question holds goes through with no question of its own (``accepted``), once. A
-wiki page that becomes Active goes the same way: the question holds its title, its link and the word Active.
+wiki page that becomes Active, or a document that becomes Validated, goes the same way: the question holds its title, its link and that word.
 ``/abrain:setup`` puts its summary to the person the same way (``ask``, ``given``), before it writes anything.
 Standard library only.
 """
@@ -25,7 +25,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Iterable, Optional
 
 try:
     from . import checks, session  # type: ignore
@@ -38,7 +38,7 @@ ACCEPT = ("Yes, accept them", "Oui, les accepter")
 # plan: "In interactive terminal sessions with bypass permissions available", planning runs without prompts too.
 MODES = ("bypassPermissions", "plan")
 _LEAD = "abrain guard: a person must confirm: "
-_ASIDE = re.compile(r"(«[^»]*»)|\s*Confirm only if[^|]*|WARNING: |\s*%s\." % re.escape(checks.LESSON_ALONE))  # said to the session, not to the person; a row's quoted words stay
+_ASIDE = re.compile(r"(«[^»]*»)|\s*Confirm only if[^|]*|WARNING: ")  # said to the session, not to the person; a row's quoted words stay
 
 
 def _folder(session_id: str, env: Optional[Dict[str, str]] = None):
@@ -80,9 +80,7 @@ def request(session_id: str, connection: str, tool: str, tool_input: Any, reason
         return None
     asked = reason[len(_LEAD):] if reason.startswith(_LEAD) else reason
     question = ask(session_id, code, _ASIDE.sub(lambda m: m.group(1) or "", asked), env)
-    otherwise = ("On « %s », no row is written. %s (no AskUserQuestion: a subagent, a run with no one there)." % (NO, checks.LESSON_ALONE)
-                 if checks.LESSON_ALONE in reason else "Otherwise, or with no AskUserQuestion (a subagent, a run with no one there), leave it "
-                 "unwritten and say so.")
+    otherwise = "Otherwise, or with no AskUserQuestion (a subagent, a run with no one there), leave it unwritten and say so."
     return ("abrain guard refused this write until the person present says yes: %s\nAsk them with AskUserQuestion: this question, word "
             "for word, with the options \"%s\" and \"%s\":\n%s\nOn « %s », send this same call again, unchanged. %s" % (
                 asked, YES, NO, question, YES, otherwise))
@@ -113,10 +111,32 @@ def record(session_id: str, response: Any, env: Optional[Dict[str, str]] = None)
     return kept
 
 
-def accepted(session_id: str, row: Optional[dict], tool_input: Any, env: Optional[Dict[str, str]] = None) -> bool:
-    """Whether the person already accepted this decision, or this wiki page, in a question that held several (their yes is then used
-    up for it). The question holds the row's id, and its sentence and Scope as this session knows them; for a page, its link and title,
-    and the word Active. The write sets Status alone, and a decision's Why when it only adds to it (« Accepted by … on … »)."""
+def outdated(session_id: str, tool_input: Any, env: Optional[Dict[str, str]] = None) -> None:
+    """A page's text, or the file it stands for, changed after a yes: that yes was to what the person had read, so it is used up for the
+    page. A line of what was sent (``checks._only_versions``) says nothing new of it."""
+    sent = tool_input or {}
+    page = checks.normalize_id(str(sent.get("page_id") or ""))
+    changes = sent.get("command") in checks.CONTENT_COMMANDS and not checks._only_versions(sent)
+    if not page or not (changes or "File" in (checks._written_properties(sent) or {})):
+        return
+    folder = _folder(session_id, env)
+    for path in list(folder.glob("*.json")) + list((folder / "decisions").glob("*.json")) if folder.is_dir() else ():
+        held = session._read_json(path)
+        if not isinstance(held, dict) or page not in _same(held.get("accepted") or held.get("question")).replace("-", "").lower():
+            continue
+        session._write_json(path, dict(held, used=(held.get("used") or []) + [page]) if "accepted" in held else dict(held, yes=False))
+
+
+def _whole(row: dict, name: str) -> bool:
+    """Whether what this session knows of a row says that a property is empty: it fetched the row, or made it, and then knows what it sent."""
+    return bool(row.get("complete") or name in (row.get("properties") or {}) or (row.get("created") and name not in (row.get("unsure") or ())))
+
+
+def accepted(session_id: str, row: Optional[dict], tool_input: Any, colleagues: Iterable[str] = (), env: Optional[Dict[str, str]] = None) -> bool:
+    """Whether the person already accepted this decision, wiki page or document, in a question that held several (their yes is then used
+    up for it). The question holds the row's id, and its sentence and Scope as this session knows them, with the name of each colleague whose
+    decision it is or replaces (``checks.named``: "" for one that nobody can name, whom no question held, so the guard asks); for a page, its link and title, and the word Active. The write sets Status alone, and for a decision its Why
+    when it only adds to it (« Accepted by … on … »), and its Decided by when it names nobody yet: a person named there keeps their place."""
     sent = checks._written_properties(tool_input or {}) or {}
     page = checks.normalize_id(str((tool_input or {}).get("page_id") or ""))
     held = (row or {}).get("properties") or {}
@@ -124,11 +144,14 @@ def accepted(session_id: str, row: Optional[dict], tool_input: Any, env: Optiona
     def text(value: Any) -> str:
         return _same(checks.plain_text(str(checks._first(value) or "")))
     title, scope, why = text(held.get("Title")), text(held.get("Scope")), text(held.get("Why"))
-    if (row or {}).get("pack_row") is False:  # a page of a wiki that becomes Active
-        title, scope = _same(checks._page_title(checks._normalize_properties(held))), "Active"
-        if not page or set(sent) != {"Status"} or checks._first(sent["Status"]) != scope:
+    wiki, document = (row or {}).get("pack_row") is False, (row or {}).get("database") == "Documents"
+    if wiki or document:  # a page of a wiki that becomes Active, a document that becomes Validated
+        title, scope = _same(checks._page_title(checks._normalize_properties(held))) if wiki else title, "Active" if wiki else "Validated"
+        if not page or not title or set(sent) != {"Status"} or checks._first(sent["Status"]) != scope:
             return False
-    elif not page or not title or checks._first(sent.get("Status")) != "Accepted" or set(sent) - {"Status", "Why"}:
+    elif not page or not title or checks._first(sent.get("Status")) != "Accepted" or set(sent) - {"Status", "Why", "Decided by"}:
+        return False
+    elif "Decided by" in sent and (not checks._is_empty(held.get("Decided by")) or not _whole(row or {}, "Decided by")):
         return False
     if "Why" in sent and not (why and text(sent["Why"]).startswith(why)):
         return False
@@ -136,7 +159,7 @@ def accepted(session_id: str, row: Optional[dict], tool_input: Any, env: Optiona
     for path in sorted(folder.glob("*.json")) if folder.is_dir() else ():
         yes = session._read_json(path)
         said = _same(yes.get("accepted")) if isinstance(yes, dict) else ""
-        if title in said and scope in said and page in said.replace("-", "").lower() and page not in (yes.get("used") or []):
+        if title in said and scope in said and all(name and _same(name) in said for name in colleagues) and page in said.replace("-", "").lower() and page not in (yes.get("used") or []):
             session._write_json(path, dict(yes, used=(yes.get("used") or []) + [page]))
             return True
     return False

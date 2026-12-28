@@ -68,7 +68,7 @@ def company_binding(**changes) -> dict:
         "connection": COMPANY,
         "pack": "company",
         "pack_version": PACKS["company"]["version"],  # as /abrain:connect writes it after the last build; a test about an older pack names it
-        "modules": ["crm", "content", "wiki"],
+        "modules": ["crm", "content", "wiki", "import"],  # a workspace that holds the columns of an old import, as the three oldest do; TestAWorkspaceWithNoImport has the other kind
         "owner_user_id": OWNER,
         "bound_user_id": OWNER,
         "company_group_id": COMPANY_GROUP,
@@ -95,7 +95,7 @@ def personal_binding(**changes) -> dict:
         "connection": PERSONAL,
         "pack": "personal",
         "pack_version": PACKS["personal"]["version"],
-        "modules": ["content", "wiki"],
+        "modules": ["content", "wiki", "import"],
         "owner_user_id": OWNER,
         "bound_user_id": OWNER,
         "databases": copy.deepcopy(_PERSONAL_DBS),

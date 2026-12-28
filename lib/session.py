@@ -130,6 +130,13 @@ def state_root(env: Optional[Dict[str, str]] = None) -> Path:
     return Path(tempfile.gettempdir()) / ("abrain-" + user)
 
 
+def journal_root(env: Optional[Dict[str, str]] = None) -> Path:
+    """Where a build's journal is kept: beside the bindings, since the system empties its temporary folder while a person settles what stopped
+    the build. ``ABRAIN_STATE_DIR`` still holds everything, when it is set."""
+    held = os.environ if env is None else env
+    return state_root(env) if held.get("ABRAIN_STATE_DIR") else binding_folder(env)
+
+
 def session_dir(session_id: str, env: Optional[Dict[str, str]] = None) -> Path:
     safe = _SAFE.sub("_", str(session_id or "no-session"))[:128] or "no-session"
     return state_root(env) / "sessions" / safe
@@ -181,9 +188,21 @@ def guard_off(env: Optional[Dict[str, str]] = None) -> bool:
     return str((os.environ if env is None else env).get("ABRAIN_GUARD") or "").strip().lower() in ("off", "0", "false", "no")
 
 
+IMPORT, IMPORT_SINCE = "import", "3.2.0"  # the module of an old import's columns, and the packs that made it one
+
+
+def with_import(held: dict) -> dict:
+    """A binding or a settings page with the module ``import`` on, when it was written before that module existed: every workspace was built
+    with its columns then, and nothing names it. The build looks at the live databases before it writes the module down (``lib/runs.py``)."""
+    built, modules = checks._version(held.get("pack_version")), held.get("modules")
+    if not isinstance(modules, list) or IMPORT in modules or (built and built >= checks._version(IMPORT_SINCE)):
+        return held
+    return dict(held, modules=modules + [IMPORT])
+
+
 def load_bindings(folder: Optional[Path] = None) -> Tuple[Dict[str, dict], Dict[str, str]]:
-    """(bindings by connection name, unreadable binding files by connection name). A folder
-    that does not exist gives two empty maps: this machine is not bound."""
+    """(bindings by connection name, unreadable binding files by connection name), each with the modules its workspace has
+    (``with_import``). A folder that does not exist gives two empty maps: this machine is not bound."""
     folder = Path(folder) if folder is not None else binding_folder()
     bindings: Dict[str, dict] = {}
     errors: Dict[str, str] = {}
@@ -203,7 +222,7 @@ def load_bindings(folder: Optional[Path] = None) -> Tuple[Dict[str, dict], Dict[
         if connection != name:
             errors[name] = "%s names the connection %r; the file of a connection is <connection>.json" % (path.name, connection)
             continue
-        bindings[connection] = data
+        bindings[connection] = with_import(data)
     return bindings, errors
 
 
@@ -734,7 +753,7 @@ def _store(session_id: str, connection: str, page_id: str, database: Optional[st
            properties: dict, complete: bool, source: str, env: Optional[Dict[str, str]] = None,
            title: Optional[str] = None, deleted: Optional[bool] = None,
            kinds: Optional[Dict[str, str]] = None, compiled_truth: Optional[str] = None,
-           marks: Optional[Iterable[str]] = None, text: Optional[str] = None) -> Optional[dict]:
+           marks: Optional[Iterable[str]] = None) -> Optional[dict]:
     """Keep what a call showed of a row. Only a full read (a fetch) may say a row is no pack
     row, or whether it is in the trash (``deleted``); a partial read keeps the trash state the
     last fetch saw, and never replaces the row of another pack database: a guess about the row
@@ -764,6 +783,7 @@ def _store(session_id: str, connection: str, page_id: str, database: Optional[st
         entry["wiki"] = True
     if source == "create" or (same_row and old.get("created")):
         entry["created"] = True  # written by this session: kept through its later reads and updates
+    entry.update({k: True for k in ("accepted", "ended") if same_row and old.get(k)})
     if same_row and not complete and old.get("unsure"):
         entry["unsure"] = old["unsure"]
     if same_row and old.get("history"):
@@ -776,11 +796,6 @@ def _store(session_id: str, connection: str, page_id: str, database: Optional[st
         entry["compiled_truth"] = compiled_truth
     elif same_row and not complete and isinstance(old.get("compiled_truth"), str):
         entry["compiled_truth"] = old["compiled_truth"]
-    # What a row says in its page (``checks.holds_text``), as its fetch or its creation showed it: kept by a partial read too.
-    if text is not None:
-        entry["text"] = text
-    elif same_row and not whole and isinstance(old.get("text"), str):
-        entry["text"] = old["text"]
     _write_json(path, entry)
     return entry
 
@@ -881,15 +896,19 @@ def _wiki_file(session_id: str, source: str, env: Optional[Dict[str, str]] = Non
 
 
 def _follow_reading(session_id: str, connection: str, source: str, data: dict, result: dict, every: bool, env: Optional[Dict[str, str]] = None) -> None:
-    """Follow a reading of a wiki, in rows mode: with no filter, from its first page of rows to its last; or filtered on a title alone,
-    when one page of rows holds every answer. A page that was there when the reading began, and that it should have returned and did
-    not, is not in that wiki. ``every``: each row returned gave its address; one that did not could be any page."""
-    if data.get("mode") != "rows" or set(data) - {"mode", "data_source_url", "filter", "filter_properties", "limit", "sort", "start_cursor"}:
-        return
+    """Follow a reading of a wiki: with no filter, from its first page of rows to its last; or filtered on a title alone, when one page of
+    rows holds every answer. A page that was there when the reading began, and that it should have returned and did not, is not in that
+    wiki. Rows mode stops at 100 rows and gives no cursor (28-12-2026), so a larger wiki is read in view mode, on a view that a fetch of
+    the wiki showed to give every row (``_wiki_views``). ``every``: each row returned gave its address; one that did not could be any page."""
     path, cursor, whole = _wiki_file(session_id, source, env), data.get("start_cursor"), result.get("has_more") is False and every
     before = _read_json(path) or {}
     if before.get("connection") != connection:
         before = {"connection": connection}
+    if data.get("mode") == "view":
+        if set(data) - {"mode", "view_url", "filter_properties", "page_size", "start_cursor"} or (before.get("views") or {}).get(_view_id(data)) is not True:
+            return
+    elif data.get("mode") != "rows" or set(data) - {"mode", "data_source_url", "filter", "filter_properties", "limit", "sort", "start_cursor"}:
+        return
     if data.get("filter"):
         title = _asked_title(data["filter"])
         if title and whole and not cursor:
@@ -899,6 +918,30 @@ def _follow_reading(session_id: str, connection: str, source: str, data: dict, r
         return
     began = before.get("began") if cursor else time.time()
     _write_json(path, dict(before, began=began, next=result.get("next_cursor") if every else None, **({"whole": began} if whole else {})))
+
+
+def _view_id(data: dict) -> str:
+    """The view a view mode query reads, in either form of its address."""
+    text = str(data.get("view_url") or "")
+    return checks.normalize_id(text if text.lower().startswith("view://") else text.partition("v=")[2]) or ""
+
+
+def _wiki_views(session_id: str, connection: str, database: Optional[dict], marked: Iterable[str], env: Optional[Dict[str, str]] = None) -> None:
+    """Keep the views a fetch of a wiki lists, each with whether it gives every row (``notionread.parse_database``)."""
+    for source in [s for s in (database or {}).get("data_source_ids") or [] if s in marked]:
+        path = _wiki_file(session_id, source, env)
+        before = _read_json(path) or {}
+        if before.get("connection") != connection:
+            before = {"connection": connection}
+        _write_json(path, dict(before, views={v["view_id"]: bool(v.get("every_row")) for v in database.get("views") or []
+                                              if v.get("view_id") and v.get("data_source_id") == source}))
+
+
+def _wiki_of_view(session_id: str, connection: str, data: dict, marked: Iterable[str], env: Optional[Dict[str, str]] = None) -> str:
+    """The wiki a view belongs to, among the views a fetch of one showed; "" when none did."""
+    view = _view_id(data) if data.get("mode") == "view" else ""
+    held = {i: _read_json(_wiki_file(session_id, i, env)) or {} for i in marked} if view else {}
+    return next((i for i, e in held.items() if e.get("connection") == connection and view in (e.get("views") or {})), "")
 
 
 def _asked_title(asked: Any) -> str:
@@ -978,6 +1021,33 @@ def author_note(session_id: str, connection: str, binding: dict, packs: Optional
         if asked and not known.get("deleted") and not checks.persons_page(known) and once(session_id, "author", ident, env):
             said.append("abrain: %s, %s" % (checks._page_named(known, resolved, {"page_id": ident}), asked))
     return "\n".join(said)
+
+
+def said(session_id: str, what: str, env: Optional[Dict[str, str]] = None) -> List[str]:
+    """The pages a session said ``what`` of (``once``)."""
+    held = (_read_json(session_dir(session_id, env) / "said.json") or {}).get(what)
+    return held if isinstance(held, list) else []
+
+
+def deciding(session_id: str, connection: str, env: Optional[Dict[str, str]] = None) -> dict:
+    """What ``checks.decider`` tells whose a decision is with: the rows this session read or wrote, and the person's own People page."""
+    def own() -> List[str]:
+        import reflex  # its table is read for a decision alone
+        return reflex.own_pages(state_root(env), connection)
+    return {"row": lambda ident: read_row(session_id, connection, ident, env=env), "own_pages": own}
+
+
+def replacement_asked(session_id: str, connection: str, binding: dict, idents: Iterable[Any], env: Optional[Dict[str, str]] = None) -> None:
+    """Remember the colleagues' decisions that a row this session just accepted replaces: the person was asked with it (``checks._someone_elses``),
+    so that taking the old row out of force asks nothing more."""
+    context = deciding(session_id, connection, env)
+    for ident in idents:
+        row = context["row"](ident) or {}
+        props = row.get("properties") or {}
+        if row.get("database") == "Decisions" and checks._first(props.get("Status")) == "Accepted":
+            for old in checks._refs(props.get("Supersedes")):
+                if checks.decider((context["row"](old) or {}).get("properties"), binding, context)[0] == "member":
+                    once(session_id, "put", old, env)
 
 
 def once(session_id: str, what: str, ident: str, env: Optional[Dict[str, str]] = None) -> bool:
@@ -1085,8 +1155,7 @@ def remember_read(session_id: str, connection: str, tool: str, tool_input: dict,
             compiled = checks.compiled_truth_text(found.get("body"), resolved) if db and db["kind"] == "entity" else None
             if _store(session_id, connection, page_id, database, pack_row, found["properties"], True, "fetch", env,
                       _title_of(packs, binding, database), deleted=found.get("deleted"), kinds=_kinds_of(packs, binding, database),
-                      compiled_truth=compiled, marks=None if pack_row else checks._wiki_marks(found.get("body")),
-                      text=found["body"].strip() if pack_row and found["shown"] and checks.holds_text(database) else None):
+                      compiled_truth=compiled, marks=None if pack_row else checks._wiki_marks(found.get("body"))):
                 kept.append(page_id)
             history = not pack_row and _history_title(resolved, (found.get("properties") or {}).get("title"))
             if history:
@@ -1123,6 +1192,8 @@ def remember_read(session_id: str, connection: str, tool: str, tool_input: dict,
                         mark_wiki(session_id, connection, child, env, unread="listed")  # whose text, and its mark, no fetch showed
                 if marked and title and ((where and where != UNPLACED) or where == "" or _outside(entry, marked)):  # they are where it is
                     place_page(session_id, connection, child, marked, env, source=where or "", under=sits, unread="listed")
+        if marked and not kept:
+            _wiki_views(session_id, connection, notionread.parse_database(tool_response), marked, env)
         schema = notionread.parse_schema(tool_response) if says and checks.WRITTEN_BY in str(tool_response) and not kept else None
         if schema and schema.get("data_source_id") and place(data_source_id=schema["data_source_id"]) is None and not _classify(binding, schema["data_source_id"])[1]:
             _says_who_wrote(session_id, connection, schema["data_source_id"], schema["properties"], env)
@@ -1131,19 +1202,22 @@ def remember_read(session_id: str, connection: str, tool: str, tool_input: dict,
         # that database's own views, is kept: another view or source says nothing certain about
         # the rows it returns.
         ds, db_id, rows = parse_query(tool_input, tool_response)
-        wiki = place(data_source_id=ds or db_id) if ds or db_id else None
+        data = _query_data(tool_input)
+        by_view = _wiki_of_view(session_id, connection, data, marked, env)
+        wiki = by_view or (place(data_source_id=ds or db_id) if ds or db_id else None)
         if wiki is not None and (ds or wiki):
-            data, (listed, result) = _query_data(tool_input), _result_rows(tool_response)
+            listed, result = _result_rows(tool_response)
             asked = data.get("filter_properties", "all")
-            # Only in rows mode does a column missing from a row mean an empty one: a view may hide the column.
-            shows = wiki and data.get("mode") == "rows" and (asked == "all" or (isinstance(asked, list) and checks.WRITTEN_BY in asked))
+            # A column missing from a row means an empty one when the query names it (in both modes, 28-12-2026), or in rows mode when it
+            # names none: a view may hide the column.
+            shows = wiki and ((isinstance(asked, list) and checks.WRITTEN_BY in asked) or (asked == "all" and data.get("mode") == "rows"))
             for page_id, row in listed:  # the place of a wiki's page, which its own fetch may not name; and who wrote it, when asked
                 mark_wiki(session_id, connection, page_id, env, unread="listed")
                 if wiki:
                     said = {"author": str(checks._first(row.get(checks.WRITTEN_BY)) or "")} if shows or checks.WRITTEN_BY in row else {}
                     said["fields"] = wiki_fields(row)
                     place_page(session_id, connection, page_id, marked, env, source=wiki, unread="listed", **said)
-            if wiki and ds:
+            if wiki and (ds or by_view):
                 _follow_reading(session_id, connection, wiki, data, result, len(listed) == len(result.get("results") or []), env)
             return []
         database, pack_row = _classify(binding, ds, db_id)
@@ -1189,8 +1263,7 @@ def remember_read(session_id: str, connection: str, tool: str, tool_input: dict,
         title, kinds = _title_of(packs, binding, database), _kinds_of(packs, binding, database)
         for page_id, page in zip(ids, pages):
             if _store(session_id, connection, page_id, database, True, page.get("properties") or {}, False,
-                      "create", env, title, kinds=kinds,
-                      text=str(page.get("content") or "") if checks.holds_text(database) and not page.get("template_id") else None):
+                      "create", env, title, kinds=kinds):
                 kept.append(page_id)
     return kept
 
@@ -1203,8 +1276,6 @@ def remember_write(session_id: str, connection: str, tool_input: dict, packs: Op
     (``notionread.is_async_task``: it may still fail) is not merged: the properties it wrote
     become unknown, and the row partial, so the next update that depends on them asks for a
     fetch."""
-    if tool_input.get("command") in checks.CONTENT_COMMANDS:
-        _forget_text(session_id, connection, tool_input, env)
     if tool_input.get("command") == "insert_content":
         return _count_insert(session_id, connection, tool_input, env, tool_response)
     if tool_input.get("command") == "update_content":
@@ -1237,18 +1308,13 @@ def remember_write(session_id: str, connection: str, tool_input: dict, packs: Op
         _write_json(path, old)
         return False
     props.update(checks.stored_properties(written, title, kinds))
+    if checks._first(written.get("Status")) == "Accepted":
+        old["accepted"] = True  # by this session, on the person's yes
+    if checks._first(written.get("Status")) == "Superseded" or any(not checks._is_empty(written.get(p)) for p in ("Valid to", "Valid until")):
+        old["ended"] = True  # by this session, today or on a later day
     old.update(properties=props, source="update", unsure=[n for n in old.get("unsure") or [] if n not in written], at=time.strftime("%Y-%m-%dT%H:%M:%S%z"))
     _write_json(path, old)
     return True
-
-
-def _forget_text(session_id: str, connection: str, tool_input: dict, env: Optional[Dict[str, str]]) -> None:
-    """After an edit of a row's page, the text its fetch showed is no longer what it says: unknown until the next fetch."""
-    page_id = checks.normalize_id(str(tool_input.get("page_id") or ""))
-    path = _page_file(session_id, page_id, env) if page_id else None
-    old = _read_json(path) if path else None
-    if isinstance(old, dict) and old.get("connection") == connection and old.pop("text", None) is not None:
-        _write_json(path, old)
 
 
 def _compiled_after_edit(session_id: str, connection: str, tool_input: dict, packs: Optional[Dict[str, dict]],
@@ -1270,23 +1336,6 @@ def _compiled_after_edit(session_id: str, connection: str, tool_input: dict, pac
     old.update(source="update", at=time.strftime("%Y-%m-%dT%H:%M:%S%z"))
     _write_json(path, old)
     return True
-
-
-TEXT_IN_PAGE = ("abrain: the title of an %s row only names what it says, which its page holds: notion-fetch each of these rows that applies to the "
-                "work and whose page you have not read, before following it. When a page is empty, its title says it all.")
-
-
-def text_in_page(session_id: str, connection: str, pages: List[str], tool_input: Any = None, env: Optional[Dict[str, str]] = None) -> str:
-    """The note after a query of rows whose page holds what they say, a query returning properties alone; "" when nobody follows any
-    of them (To validate, Superseded). Said at each query: a page read by a subagent, or before a compaction, is not in the context."""
-    asked = json.dumps(tool_input, ensure_ascii=False)
-    waiting = '"enum_is"' in asked and "To validate" in asked and '"enum_is_not"' not in asked and "Active" not in asked
-    unsaid = "To validate" if waiting else "Active"  # a Status filtered on and not returned (doctor's list)
-    for page_id in pages:
-        row = known_row(session_id, connection, page_id, env) or {}
-        if checks.holds_text(row.get("database")) and str(checks._first(row["properties"].get("Status")) or unsaid) == "Active":
-            return TEXT_IN_PAGE % row["database"]
-    return ""
 
 
 def compiled_truth_room(session_id: str, connection: str, page_id: Any, bindings: Dict[str, dict], packs: Optional[Dict[str, dict]],
@@ -1316,6 +1365,18 @@ def created_rows(session_id: str, connection: str, env: Optional[Dict[str, str]]
     return found
 
 
+def known_decisions(session_id: str, connection: str, env: Optional[Dict[str, str]] = None) -> List[dict]:
+    """The rows of Decisions this session wrote or read through that connection: {"page_id", "properties"}. The one read of an entity
+    (``reference/read-an-entity.md``) covers several bases at once, so its rows are not kept (``remember_read``) and are not among them."""
+    folder = session_dir(session_id, env) / "pages"
+    found = []
+    for path in sorted(folder.glob("*.json")) if folder.is_dir() else []:
+        entry = _read_json(path)
+        if isinstance(entry, dict) and entry.get("connection") == connection and entry.get("database") == "Decisions" and entry.get("pack_row"):
+            found.append({"page_id": path.stem, "properties": entry.get("properties") or {}})
+    return found
+
+
 def chat_sources(session_id: str, connection: str, env: Optional[Dict[str, str]] = None) -> List[str]:
     """The Sources rows this session read or wrote whose Channel is Chat (``checks.CHAT_SOURCE``): the conversation's own rows,
     which the guard's one timeline row per source does not hold."""
@@ -1341,10 +1402,18 @@ def read_a_drop(session_id: str, connection: str, env: Optional[Dict[str, str]] 
     return False
 
 
+def _replaces(decision: dict, fact: str) -> bool:
+    """Whether a decision, as this session knows it, ends a fact: Accepted, with no end of its own (one that has only sets the fact
+    aside for a time), and its Why links the fact, which no relation between the two registers does."""
+    return (checks._first(decision.get("Status")) == "Accepted" and fact in str(decision.get("Why") or "").replace("-", "").lower()
+            and not decision.get("Valid until"))
+
+
 def superseding_rows(session_id: str, connection: str, page_id: Any, database: Optional[str],
                      env: Optional[Dict[str, str]] = None) -> List[str]:
     """The rows of that database this session read or wrote whose pair relation (``checks.pair_relation``: Supersedes) names
-    the page: its successors, which let the guard take Status Superseded."""
+    the page: its successors, which let the guard take Status Superseded. A fact's may be a decision, which holds the
+    value itself, no fact repeating it (packs 3.1.0): ``_replaces``."""
     relation = checks.pair_relation(database)
     target = checks.normalize_id(str(page_id or ""))
     folder = session_dir(session_id, env) / "pages"
@@ -1353,9 +1422,12 @@ def superseding_rows(session_id: str, connection: str, page_id: Any, database: O
     found = []
     for path in sorted(folder.glob("*.json")):
         entry = _read_json(path)
-        if not isinstance(entry, dict) or entry.get("connection") != connection or entry.get("database") != database:
+        if not isinstance(entry, dict) or entry.get("connection") != connection:
             continue
-        if target in checks._refs((entry.get("properties") or {}).get(relation)):
+        props = entry.get("properties") or {}
+        if entry.get("database") == database and target in checks._refs(props.get(relation)):
+            found.append(path.stem)
+        elif database == "Facts & Beliefs" and entry.get("database") == "Decisions" and _replaces(props, target):
             found.append(path.stem)
     return found
 
@@ -1507,8 +1579,6 @@ def known_row(session_id: str, connection: str, page_id: Any, env: Optional[Dict
              "created": bool(entry.get("created")), "unsure": entry.get("unsure") or []}
     if isinstance(entry.get("compiled_truth"), str):
         known["compiled_truth"] = entry["compiled_truth"]
-    if isinstance(entry.get("text"), str):
-        known["text"] = entry["text"]
     return known
 
 

@@ -23,8 +23,8 @@ version read, github.com/openai/codex/blob/rust-v0.166.0/codex-rs/):
   prompt, or by the model reading its ``SKILL.md`` in the shell. Both record what the guard needs;
   a prompt that starts with ``$abrain:<command>`` runs the command's deterministic part.
 - **Shorter results.** Codex shows its model about 10,000 tokens of a tool's result: a page longer
-  than that was not read whole, so its text takes no edit.
-- The reply check counts the rows a message states. Its second look reads Claude Code's
+  than that was not read whole, so its text is not replaced whole; a passage that was seen can change.
+- The reply check counts the rows a message announces. Its second look reads Claude Code's
   transcript, which Codex has not: it does not run.
 
 Standard library only.
@@ -76,7 +76,8 @@ def run_hook(name, payload):
 def wording(text):
     """The plugin's messages name Claude Code's ways: said here as a person does them on Codex."""
     return (text.replace("/abrain:", "$abrain:").replace("with the Skill tool", "by reading its SKILL.md in the shell")
-            .replace("update or reinstall the plugin (/plugin)", "update or reinstall the plugin (codex plugin)"))
+            .replace("update or reinstall the plugin (/plugin)", "update or reinstall the plugin (codex plugin)")
+            .replace("(/plugin, the Installed tab, Update now)", "(codex plugin)"))
 
 
 def context_of(answer):
@@ -219,8 +220,7 @@ def guard(payload):
     if not outcome or outcome == checks.ALLOW:
         return 0
     if outcome == checks.ASK:
-        reason += (" | Codex has no way for the guard to ask: this session %s and tells the person, who makes it in Notion if they agree" % (
-            "sends the row with Status To validate, not Active," if checks.LESSON_ALONE in reason else "leaves the change unmade"))
+        reason += " | Codex has no way for the guard to ask: this session leaves the change unmade and tells the person, who makes it in Notion if they agree"
     return deny(reason)
 
 

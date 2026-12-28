@@ -89,6 +89,9 @@ def trace(events: Iterable[dict]) -> dict:
     pending: Dict[str, Optional[str]] = {}  # call id -> the page a fetch asked for, None for a search or a query
     reply, cost, usage, plugin, servers, began, ended = "", None, {}, False, {}, False, False
     said, held_back, refused, read = [], [], [], []
+    loaded = {"tools": [], "skills": [], "agents": [], "plugins": [], "plugin_errors": [], "memory_paths": {}, "output_style": ""}
+    hooks: Dict[str, int] = {}  # hook event -> the hooks of it that started
+    guides = set()  # ids of the Read calls that open a file of the plugin's: not material about the workspace
     for event in events:
         if not isinstance(event, dict):
             continue
@@ -99,6 +102,11 @@ def trace(events: Iterable[dict]) -> dict:
             names = [str(p.get("name") or "") if isinstance(p, dict) else str(p) for p in event.get("plugins") or []]
             plugin = any(n == "abrain" or n.startswith("abrain@") for n in names)
             servers = {str(m.get("name")): str(m.get("status")) for m in event.get("mcp_servers") or [] if isinstance(m, dict)}
+            loaded = {key: event.get(key) or empty for key, empty in loaded.items()}
+        # A session that compacts starts its SessionStart hooks again, under another name: only those of its start are counted.
+        if event.get("type") == "system" and event.get("subtype") == "hook_started" \
+                and (event.get("hook_event") != "SessionStart" or str(event.get("hook_name")) == "SessionStart:startup"):
+            hooks[str(event.get("hook_event"))] = hooks.get(str(event.get("hook_event")), 0) + 1
         if event.get("type") == "system" and event.get("hook_event") in ("Stop", "SubagentStop") and '"block"' in str(event.get("stdout") or event.get("output") or ""):
             held_back += ["\n".join(said)] if said else []  # the answer a stop hook sent back: the final reply may only correct it
             said = []
@@ -111,6 +119,9 @@ def trace(events: Iterable[dict]) -> dict:
                     continue
                 said = []  # what precedes a call is not the answer
                 name, tool_input = str(block.get("name") or ""), block.get("input") or {}
+                # A large Notion result is read back from the session's tool-results; any other file read is the plugin's own.
+                if name == "Read" and "/tool-results/" not in str(tool_input.get("file_path") or ""):
+                    guides.add(str(block.get("id")))
                 match = NOTION_TOOL.match(name)
                 if not match:
                     continue
@@ -126,7 +137,8 @@ def trace(events: Iterable[dict]) -> dict:
         if event.get("type") == "user":
             blocks = (event.get("message") or {}).get("content")
             blocks = blocks if isinstance(blocks, list) else []
-            read += [_text(b.get("content")) for b in blocks if isinstance(b, dict) and b.get("type") == "tool_result"]
+            read += [_text(b.get("content")) for b in blocks
+                     if isinstance(b, dict) and b.get("type") == "tool_result" and str(b.get("tool_use_id")) not in guides]
             for block in blocks:
                 # A call counts on its result: a failed one ("is_error") read and listed nothing.
                 if isinstance(block, dict) and block.get("type") == "tool_result" and not block.get("is_error") and str(block.get("tool_use_id")) in pending:
@@ -147,7 +159,7 @@ def trace(events: Iterable[dict]) -> dict:
             "input_tokens": inputs, "output_tokens": int(usage.get("output_tokens") or 0), "usage": usage_classes([usage]),
             "held_back": held_back, "refused": refused, "read": "\n\n---\n\n".join(read),
             "plugin_loaded": plugin, "servers": servers, "started": began and ended,
-            "own_calls": sum(1 for c in calls if c["own"])}
+            "own_calls": sum(1 for c in calls if c["own"]), "hooks": hooks, **loaded}
 
 
 def result_level(fetched: Iterable[str], gold: Iterable[str], acceptable: Iterable[str] = (), listed: Iterable[str] = (),

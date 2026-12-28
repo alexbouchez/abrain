@@ -9,7 +9,7 @@ Search Content for the piece first. An idea is a row and is never deleted: its S
 - Title, Status, Channel and Format, from the values the pack declares. A piece is a record, not an entity: what it changes for the project it serves is ingested on that project.
 - One row per channel: a guide that becomes a post and an article is three rows, each with Derived from set to the first.
 - Link the entities it is about: the project or dossier it serves, the people it features, the product and tools it shows.
-- Status follows the work, through the values the pack declares, to `Published`, or `Delivered` for a client delivery. The drafting and scheduling tools keep the drafts and the schedule; Notion holds the plan, the status, the dates, the links and the published text.
+- Status follows the work, through the values the pack declares, to `Published`. What a client or a partner receives is a document (`documents.md`), not a piece. The drafting and scheduling tools keep the drafts and the schedule; Notion holds the plan, the status, the dates, the links and the published text.
 - Goal, Hook, Angle, Keyword, CTA, Planned on, Published on; Published URL and Draft link; Working folder for heavy media; Cover, a small finished image (`sources.md`).
 
 The page, in this order: Brief (goal, audience, angles, why it was accepted); Sources; Final text as published; Visuals, as links; Results.

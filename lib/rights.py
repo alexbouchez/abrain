@@ -21,7 +21,7 @@ What is alone, for « Its projects » and « A whole field »:
 - a row about one of them. An evidence row (``EVIDENCE``) may also be about something else: an event of two projects is one row.
   Any other row that also names a project, dossier or deal outside the rights is asked;
 - a wiki page linked to one of them, or under one of them;
-- a new person, and what this session writes on an entity page it created; an Agent Memory row of the agent's own.
+- a new person, and what this session writes on an entity page it created.
 
 Everything else is asked: another project's page, an existing contact, a new project, a catalogue row, the Inbox, a schema.
 Whoever writes, a change of an agent's scope or rights in the registry is asked too (``registry_findings``), but the very row
@@ -248,7 +248,6 @@ class _Judge:
         self.binding, self.pack = binding, pack
         self.entry = context.get("row") or (lambda ident: None)
         self.place = context.get("place") or (lambda ident: None)
-        self.own_row = checks.normalize_id(str((((binding.get("agents") or {}).get(context.get("agent_id")) or {}).get("page_id")) or ""))
         self.missing = _FETCH
 
     def database(self, row: Optional[dict]) -> Optional[dict]:
@@ -279,9 +278,6 @@ class _Judge:
             return True if True in found else (None if unread else False)
         if False in found:
             return False
-        if db["name"] == "Agent Memory":  # its own lesson: a person says yes before it is Active
-            others = [r for r in checks._refs(props.get("Agent")) if checks.normalize_id(r) != self.own_row]
-            return False if others else (None if unread or ("Agent" not in props and not known) else True)
         return None if unread else True in found
 
     def page(self, raw: Any, seen: Tuple[str, ...] = ()) -> Optional[bool]:

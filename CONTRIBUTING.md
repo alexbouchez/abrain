@@ -10,7 +10,7 @@ You need Python 3.9 or later and nothing else: no package to install, no Notion 
 python3 -m unittest discover -s lib/tests
 ```
 
-The same tests in parallel, in about 20 seconds on a recent Mac. GitHub runs them this way:
+The same tests in parallel, in one to two minutes on a recent Mac. GitHub runs them this way:
 
 ```bash
 python3 lib/tests/run_parallel.py
@@ -18,7 +18,7 @@ python3 lib/tests/run_parallel.py
 
 The tests run hundreds of hooks. Each one is a process of its own, forked from one interpreter to save its start (`lib/tests/hookrun.py`). One test starts each hook of `hooks.json` as Claude Code does; `ABRAIN_TEST_REAL_HOOKS=1` does so for all of them.
 
-One test is marked as an expected failure. The tests stand in for Notion and for the macOS Keychain: they never reach yours.
+The tests stand in for Notion and for the macOS Keychain: they never reach yours.
 
 ## Try your copy in Claude Code
 

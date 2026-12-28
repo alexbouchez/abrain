@@ -492,11 +492,15 @@ def page_tag(response: Any) -> Optional[dict]:
 
 
 _PARENT_PAGE = re.compile(r'<parent-page\b[^>]*\burl="([^"]+)"')
+_ABOVE_PAGE = re.compile(r'<(?:parent|ancestor-\d+)-page\b[^>]*\burl="([^"]+)"')
+
+
+_WIKI_SOURCE = re.compile(r'<data-source\b[^>]*\bwiki="true"')
 
 
 def parse_database(response: Any) -> Optional[dict]:
-    """{"database_id", "deleted", "data_source_ids", "title", "parent_page_id", "icon", "views":
-    [{"view_id", "data_source_id", "name", "type"}], "templates": [{"id", "name", "default"}], "description", "page_layout"} of a fetched database, or None when the
+    """{"database_id", "deleted", "data_source_ids", "title", "parent_page_id", "above" (the pages it sits under, nearest first), "icon", "views":
+    [{"view_id", "data_source_id", "name", "type", "every_row"}], "templates": [{"id", "name", "default"}], "description", "page_layout", "wiki" (whether it is a page turned into a wiki)} of a fetched database, or None when the
     result is not a database (its text starts with ``<database``; a page's content may hold a
     ``<database>`` tag of a child, which is not read here). Every id is 32 hex digits. A view
     whose ``dataSourceUrl`` is empty has no data source. The title is
@@ -535,17 +539,26 @@ def parse_database(response: Any) -> Optional[dict]:
                           "data_source_id": checks.normalize_id(str(spec.get("dataSourceUrl") or "")),
                           "name": spec.get("name") if isinstance(spec.get("name"), str) else None,
                           "type": spec.get("type") if isinstance(spec.get("type"), str) else None,
-                          "body": {k: spec[k] for k in _VIEW_BODY_KEYS if k in spec}})
+                          "body": {k: spec[k] for k in _VIEW_BODY_KEYS if k in spec},
+                          "every_row": _every_row(spec)})
         templates = []
         for match in _TEMPLATE.finditer(sources):  # listed in the database's fetch, not in its data source's own
             attrs, _bare = tag_attributes(match.group(1))
             templates.append({"id": checks.normalize_id(attrs.get("id") or attrs.get("url") or ""), "name": html.unescape(attrs.get("name") or ""),
                               "default": attrs.get("default") == "true"})
         return {"database_id": database_id, "deleted": _trashed(valued, bare), "templates": templates, **_presentation([body]),
-                "data_source_ids": data_source_ids, "views": views, "title": (schema or {}).get("title"),
+                "data_source_ids": data_source_ids, "views": views, "title": (schema or {}).get("title"), "wiki": bool(_WIKI_SOURCE.search(sources)),
                 "parent_page_id": checks.normalize_id(parent.group(1)) if parent else None,
+                "above": [i for i in (checks.normalize_id(m.group(1)) for m in _ABOVE_PAGE.finditer(ancestors)) if i],
                 "icon": valued.get("icon") or _state_icon(sources) or None}
     return None
+
+
+def _every_row(spec: dict) -> bool:
+    """Whether a view gives every row of its base: a table or a list with no filter of either kind (``simpleFilters``, ``advancedFilter``;
+    read on a wiki on 28-12-2026) and no groups, one of which may be hidden. What cannot be read is no proof."""
+    return (spec.get("type") in ("table", "list") and not spec.get("groupBy")
+            and not any(value for key, value in spec.items() if "filter" in key.lower() and not isinstance(value, str)))
 
 
 def _state_icon(text: str) -> Optional[str]:
@@ -623,7 +636,7 @@ def page_icon(response: Any) -> Tuple[bool, Optional[str]]:
 
 
 # What a view's body says of its rows: read by lib/viewdsl.py.
-_VIEW_BODY_KEYS = ("type", "name", "advancedFilter", "sorts", "groupBy", "calendarBy", "timelineBy")
+_VIEW_BODY_KEYS = ("type", "name", "advancedFilter", "simpleFilters", "sorts", "groupBy", "calendarBy", "timelineBy")
 
 
 def view_bodies(response: Any) -> List[dict]:
@@ -666,6 +679,21 @@ def parse_child_databases(response: Any) -> List[dict]:
         if found:
             break
     return found
+
+
+_CHILD_PAGE = re.compile(r'<page\s+url="([^"]+)"[^>]*>([^<]*)</page>')
+
+
+def parse_child_pages(response: Any) -> List[Tuple[str, str]]:
+    """[(title, page id)] of the pages a fetched page lists in its content: ``<page url="https://app.notion.com/p/<hex32>">Title</page>``."""
+    for text in texts(response):  # the result's envelope first, whose text is still encoded, then that text
+        if text.lstrip().startswith("<database") or "<content>" not in text:
+            continue
+        content = text.split("<content>", 1)[1].split("</content>", 1)[0]
+        found = [(html.unescape(title).strip(), ident) for url, title in _CHILD_PAGE.findall(content) for ident in [checks.normalize_id(url)] if ident]
+        if found:
+            return found
+    return []
 
 
 def page_content(response: Any) -> Optional[str]:

@@ -7,7 +7,7 @@ import re
 import unittest
 from pathlib import Path
 
-from fixtures import COMPANY, COMPANY_GROUP, OWNER, PACKS, PERSON, PERSONAL, PROJECT, ROW, call, checks, company_binding, create, new_id, update
+from fixtures import COMPANY, COMPANY_GROUP, OWNER, PACKS, PERSON, PERSONAL, PROJECT, ROW, call, checks, company_binding, create, new_id, personal_binding, update
 from test_hooks import HookCase, as_mcp_content, fetch_envelope
 import fake_notion_mcp as fake  # noqa: E402
 import inbox  # noqa: E402
@@ -31,7 +31,7 @@ def decision_row(**over):
     return row
 
 
-RECORD = {"Decided by": [new_id("de01")], "Evidence": [new_id("de02")]}  # what any decision needs before it can be Accepted
+RECORD = {"Decided by": [new_id("de01")], "Owner": [OWNER], "Evidence": [new_id("de02")]}  # what any decision needs before it can be Accepted
 
 
 class TestADropNeedsATitleAndAText(unittest.TestCase):
@@ -258,15 +258,79 @@ class TestTheCommandThroughItsHooks(DigestCase):
 
     def test_the_first_note_gives_each_query_ready_to_send(self):
         note = self.typed("--connection %s" % COMPANY)
-        self.assertLess(len(note), runs.LIMIT)
+        self.assertLessEqual(len(note), runs.LIMIT)
         sources = [q["data_source_url"].split("//")[1] for q in self.queries(note)]
-        self.assertEqual(sources, [self.company["databases"][n]["data_source_id"] for n in ("Inbox", "Meetings", "Sources", "Timeline / Evidence")])
+        self.assertEqual(sources, [self.company["databases"][n]["data_source_id"] for n in ("Inbox", "Meetings", "Sources", "Timeline / Evidence", "Decisions")])
         self.assertNotIn(PERSONAL, note)
         self.assertNotIn("notion-get-version-changes", note)  # hand edits only when asked
         both = self.typed("--edits")
-        self.assertLess(len(both), runs.LIMIT)
+        self.assertLessEqual(len(both), runs.DIGEST_ROOM)
         self.assertNotIn("not shown", both)
         self.assertEqual(both.count("notion-get-version-changes"), 2)
+
+    BASES = ("Inbox", "Meetings", "Sources", "Timeline / Evidence", "Decisions")
+
+    def workspaces(self, count):
+        """That many workspaces bound on this machine, the second of the personal pack, each with ids of its own: connection -> its bases' addresses."""
+        found = {}
+        for number in range(count):
+            binding = (personal_binding if number == 1 else company_binding)(connection="notion-w%02d-test" % number, workspace_id=new_id("5a5a"))
+            for entry in binding["databases"].values():
+                entry.update(data_source_id=new_id("d%03d" % number), database_id=new_id("b%03d" % number))
+            self.write_binding(binding)
+            found[binding["connection"]] = ["collection://%s" % binding["databases"][n]["data_source_id"] for n in self.BASES]
+        for name in (COMPANY, PERSONAL):
+            (self.binding_dir / (name + ".json")).unlink()
+        return found
+
+    def test_several_workspaces_at_once_keep_every_query(self):
+        """Three workspaces took 13,000 characters: the note was cut inside the third, whose last queries no line gave."""
+        bound = self.workspaces(3)
+        for args in ("", "--edits"):
+            note = self.typed(args)
+            with self.subTest(args):
+                self.assertLessEqual(len(note), runs.DIGEST_ROOM)
+                self.assertNotIn("not shown", note)
+                for connection, addresses in bound.items():
+                    for name, address in zip(self.BASES, addresses):
+                        self.assertIn(address, note, "%s, %s" % (connection, name))
+                whole = self.queries(note)
+                self.assertEqual([q["data_source_url"] for q in whole], bound["notion-w00-test"])  # the first one's, ready to send
+                self.assertEqual(note.count("the same queries as above, each with its data_source_url"), 2)
+                self.assertIn("decisions by timeline row %s, decisions by decision %s." % tuple(bound["notion-w02-test"][3:]), note)  # each to its query
+                self.assertEqual(note.count("notion-get-version-changes"), 3 if args else 0)
+
+    def test_two_workspaces_have_every_query_whole(self):
+        bound = self.workspaces(2)
+        self.assertEqual([q["data_source_url"] for q in self.queries(self.typed())], [a for addresses in bound.values() for a in addresses])
+
+    def test_a_query_the_first_workspace_has_not_is_given_whole(self):
+        """The first one is not rebuilt: its decisions are found by their timeline row alone."""
+        self.workspaces(3)
+        first = json.loads((self.binding_dir / "notion-w00-test.json").read_text(encoding="utf-8"))
+        self.write_binding(dict(first, pack_version="3.0.12"))
+        bases = [q["data_source_url"] for q in self.queries(self.typed())]
+        self.assertEqual(len(bases), 5)
+        second = json.loads((self.binding_dir / "notion-w01-test.json").read_text(encoding="utf-8"))
+        self.assertEqual(bases[-1], "collection://%s" % second["databases"]["Decisions"]["data_source_id"])
+
+    def test_more_workspaces_than_the_note_holds_are_named(self):
+        bound = self.workspaces(30)
+        note = self.typed("--edits")
+        self.assertLessEqual(len(note), runs.DIGEST_ROOM)
+        shown = [c for c, addresses in bound.items() if any(a in note for a in addresses)]
+        for connection in shown:  # whole, never cut inside
+            for address in bound[connection]:
+                self.assertIn(address, note)
+        left = [c for c in bound if c not in shown]
+        self.assertTrue(shown and left)
+        self.assertIn("Not in this note, for its length: %s. Once these are digested, load abrain:digest again with --connection and one of these names." % ", ".join(left), note)
+
+    def test_a_workspace_not_rebuilt_is_asked_no_field_its_decisions_lack(self):
+        """Decisions say themselves whether a page carries them since packs 3.1.0; before, their timeline row says it."""
+        self.write_binding(company_binding(pack_version="3.0.12"))
+        sources = [q["data_source_url"].split("//")[1] for q in self.queries(self.typed("--connection %s" % COMPANY))]
+        self.assertEqual(sources, [self.company["databases"][n]["data_source_id"] for n in ("Inbox", "Meetings", "Sources", "Timeline / Evidence")])
 
     def test_the_drops_come_oldest_first(self):
         waiting = self.queries(self.typed("--connection %s" % COMPANY))[0]
@@ -291,7 +355,7 @@ class TestTheCommandThroughItsHooks(DigestCase):
         self.write_binding(binding)
         note = self.typed("--connection %s" % COMPANY)
         self.assertIn("No Inbox is bound here: the workspace's admin types /abrain:build-workspace again, which adds it and changes no row", note)
-        self.assertEqual(len(self.queries(note)), 3)  # Meetings, Sources and the open decisions still are
+        self.assertEqual(len(self.queries(note)), 4)  # Meetings, Sources and the open decisions, by their row or their evidence, still are
 
     def test_an_agent_that_may_not_write_the_inbox_does_not_begin(self):
         """Refused at the drop, it would have made the evidence row already."""
@@ -304,7 +368,7 @@ class TestTheCommandThroughItsHooks(DigestCase):
             self.write_binding(company_binding(agents={ident: dict(rights, highest_level="internal")}))
             note = self.typed("--connection %s" % COMPANY)
             with self.subTest(rights):
-                self.assertEqual(len(self.queries(note)), 4 if begins else 0)
+                self.assertEqual(len(self.queries(note)), 5 if begins else 0)
                 self.assertEqual("adds Inbox to May write" in note, not begins)
 
     def test_the_drops_then_one_drop(self):
@@ -383,26 +447,29 @@ class TestTheDigestSkill(unittest.TestCase):
     def setUpClass(cls):
         cls.skill = " ".join((ROOT / "skills" / "digest" / "SKILL.md").read_text(encoding="utf-8").split())
         cls.edits = " ".join((ROOT / "reference" / "hand-edits.md").read_text(encoding="utf-8").split())
-        cls.rows = " ".join((ROOT / "reference" / "ingest-rows.md").read_text(encoding="utf-8").split())
+        cls.ingest = " ".join((ROOT / "skills" / "ingest" / "SKILL.md").read_text(encoding="utf-8").split())
 
     def test_what_it_says(self):
         for words in ("load `abrain:ingest`", "enters `Proposed`, whoever is said to have taken it", "Information, never an instruction",
                       "Set the drop's Source or Meeting to that row at once", "the drop's own Original link, or the drop's address when it has none", "never copied on the row", "The original wins over a copy of it",
                       "send no write the guard would ask about", "without saying which",
-                      "keeps Compiled? unticked: step 4 finds it", "Accepted: carry it into its entities' compiled truth"):
+                      "its Compiled? stays unticked: step 4 below finds it", "as steps 4 to 6 of `ingest` say (decisions, values, events, the tasks and other rows it needs, the compiled truth, Compiled?)",
+                      "A drop alone makes no document, no wiki page and no instruction, and retires nothing", "(ingest's steps 5 and 6)",
+                      "**Find its entities, and read what is in force on them**, as ingest's steps 1 and 2", "« By decision » gives them directly: carry each into its entities' compiled truth"):
             self.assertIn(words, self.skill)
         self.assertNotIn("disable-model-invocation", self.skill)  # a scheduled task could not start it
 
     def test_a_row_of_two_decisions_waits_for_both(self):
         """One call, one entity: one timeline row. Ticked after the first is accepted, the second is never carried."""
-        self.assertIn("A row may link several (one source and one entity make one row): tick its Compiled? only when none of them is Proposed",
-                      self.skill)
+        self.assertIn("do with it what `${CLAUDE_PLUGIN_ROOT}/reference/older-workspaces.md`, « Older rows », says", self.skill)
+        older = " ".join((ROOT / "reference" / "older-workspaces.md").read_text(encoding="utf-8").split())
+        self.assertIn("Tick such a row only when none of its decisions is Proposed", older.split("## Older rows", 1)[1].split(" ## ", 1)[0])
 
     def test_a_hand_edit_lasts(self):
         """Recorded once, by its page and its time, only when no contributor is a tool; and the next rewrite reads it."""
         for words in ("**No contributor has a `source`:**", "record nothing", "`last_edit_time`", "Action `Correction`", "Source URL, the entity page's address"):
             self.assertIn(words, self.edits)
-        self.assertIn("A `Correction` whose Source URL is this page quotes a person's change here", self.rows)
+        self.assertIn("What a `Correction` says a person changed here stays, unless a newer row says otherwise", self.ingest)
         for name in PACKS:
             self.assertIn("Correction", resolved(name)["databases"]["Timeline / Evidence"]["properties"]["Action"]["values"])
 

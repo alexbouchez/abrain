@@ -379,8 +379,8 @@ class TestTheBuildReadsTheRecordedResults(unittest.TestCase):
                        "type": "workspace_search"}
             scoped = {"query": "abrain settings"}  # the whole workspace, even with --parent
             note = runs.on_tool(dict(hook, tool_name="mcp__%s__notion-search" % PERSONAL, tool_input=scoped, tool_response=json.dumps(results)), env)
-            self.assertIn("built from nothing", note)
-            self.assertIn("the parent page", note)  # what a stopped build made there is adopted first
+            self.assertIn('no "abrain settings" page among the results', note)
+            self.assertIn("the parent page", note)  # it says whether the structure is new
             parent = "d6c10000-0000-0000-0000-00000000ffff"
             note = runs.on_tool(dict(hook, tool_name="mcp__%s__notion-fetch" % PERSONAL, tool_input={"id": parent},
                                      tool_response=fake.row_text(parent, {"title": "Home", "content": ""})), env)

@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import datetime
 import json
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 try:
     from . import checks, notionread, workspace  # type: ignore
@@ -25,7 +25,8 @@ except ImportError:  # loaded as a top-level module, lib/ on sys.path
     import notionread  # type: ignore
     import workspace  # type: ignore
 
-TIMELINE, MEMORY, DECISIONS, REVIEWED = "Timeline / Evidence", "Agent Memory", "Decisions", "Last reviewed"
+TIMELINE, DECISIONS, FACTS, REVIEWED = "Timeline / Evidence", "Decisions", "Facts & Beliefs", "Last reviewed"
+IN_FORCE = {DECISIONS: "Accepted", FACTS: "Active"}
 VERIFICATION = "Verification"
 SHOWN, FETCHED = 8, 5
 PLAN = "Notion's Business or Enterprise plan"
@@ -44,10 +45,11 @@ def _periods(entries: List[Tuple[str, Any]]) -> str:
     return "; ".join("%s %d days" % (", ".join(names), days) for days, names in sorted(by_days.items(), reverse=True))
 
 
-def closing_act(resolved: dict, names: List[str]) -> Optional[str]:
-    """The line of the build's closing list that turns the pack's review periods on."""
-    databases = _periods([(n, resolved["databases"][n]) for n in names if n in resolved["databases"]])
-    wikis = _periods([(w["name"], w) for w in resolved.get("wikis") or []])
+def closing_act(resolved: dict, names: List[str], there: Optional[Dict[str, List[str]]] = None, aside: Sequence[str] = ()) -> Optional[str]:
+    """The line of the build's closing list that turns the pack's review periods on. ``there``: {database: the types of the properties it
+    has}: one that has a verification is done. ``aside``: the wikis the admin left aside."""
+    databases = _periods([(n, resolved["databases"][n]) for n in names if n in resolved["databases"] and "verification" not in ((there or {}).get(n) or [])])
+    wikis = _periods([(w["name"], w) for w in resolved.get("wikis") or [] if w["name"] not in aside])
     if not databases:
         return None
     return ("the review periods, so that Notion says when a page is due: add the Verification property to these databases (%s): %s%s. A page "
@@ -85,14 +87,33 @@ def expired_query(source: Any, title: Optional[str] = None) -> str:
     return json.dumps(_query(source, [_is(VERIFICATION, "verification", "verification_is", "expired")], [title] if title else None), ensure_ascii=False)
 
 
+def not_followed_by_a_row() -> dict:
+    """The decisions and facts that no timeline row follows for them. Before packs 3.1.0 each cited its own timeline row and nothing else; since,
+    ``Evidence`` names an event of its own beside the source, whose ``Compiled?`` says nothing of the decision."""
+    def leaf(name: str, operator: str) -> dict:
+        return {"type": "property", "property": name, "propertyType": "relation", "operator": operator}
+    return {"type": "group", "operator": "or", "filters": [
+        leaf("Evidence", "is_empty"), leaf("Evidence sources", "is_not_empty"), leaf("Evidence meeting", "is_not_empty")]}
+
+
+def follows_itself(binding: dict, resolved: dict, name: str) -> bool:
+    """Whether the rows of a register say themselves that a page carries them (``Compiled?``, since packs 3.1.0)."""
+    spec = ((resolved["databases"].get(name) or {}).get("properties") or {}).get("Compiled?") or {}
+    built = checks._version(binding.get("pack_version"))
+    return bool(spec) and (not built or built >= checks._version(spec.get("since")))
+
+
 def queries(binding: dict, resolved: dict) -> List[dict]:
     """The ``data`` of each query that finds what waits, in order: the timeline first, whose dates the entity query compares."""
     dbs, out = resolved["databases"], []
     if TIMELINE in dbs and _source(binding, TIMELINE):
         out.append(_query(_source(binding, TIMELINE), [_is("Compiled?", "checkbox", "checkbox_is", False), _is("Written by", "select", "enum_is_not", "Import")],
                           [dbs[TIMELINE]["title"], "Date"] + list(dbs[TIMELINE].get("linked") or []), ("Date", "descending")))
-    if MEMORY in dbs and _source(binding, MEMORY):
-        out.append(_query(_source(binding, MEMORY), [_is("Status", "select", "enum_is", "To validate")], [dbs[MEMORY]["title"], "Scope"]))
+    for name in (DECISIONS, FACTS):
+        if name in dbs and _source(binding, name) and follows_itself(binding, resolved, name):
+            out.append(_query(_source(binding, name), [_is("Compiled?", "checkbox", "checkbox_is", False), _is("Status", "select", "enum_is", IN_FORCE[name]),
+                                                       _is("Written by", "select", "enum_is_not", "Import"), not_followed_by_a_row()],
+                              [dbs[name]["title"]] + list(dbs[name].get("linked") or [])))
     if DECISIONS in dbs and _source(binding, DECISIONS):
         out.append(_query(_source(binding, DECISIONS), [_is("Status", "select", "enum_is", "Proposed")], [dbs[DECISIONS]["title"], "Scope", "Date"], ("Date", "ascending")))
     for name in _reviewed(resolved):
@@ -172,25 +193,22 @@ def answer(store: Any, connection: str, resolved: dict, name: str, kind: str, ro
                        else "no page's verification has expired. A page never verified is not counted.")
     if kind != "database":
         return None
-    if name == MEMORY and conditions == ["Status"]:
-        listed = ["%s %s" % (_name(p, title), _link(i)) for i, p in rows]
-        return head + ("%d lesson(s) wait for a person's yes%s, and no agent follows them until then: %s." % (len(rows), first, _some(listed)) if rows
-                       else "no lesson waits for a person's yes.")
     if name == DECISIONS and conditions == ["Status"]:
         listed = ["%s %s" % (_name(p, title), _link(i)) for i, p in rows]
         return head + ("%d decision(s) wait for a person's yes%s, and what they would replace stays in force until then: %s." % (len(rows), first, _some(listed)) if rows
                        else "no decision waits for a person's yes.")
-    if name == TIMELINE and "Compiled?" in conditions:
-        return head + _uncompiled(store, connection, resolved, rows, first, names or {})
+    if name in (TIMELINE, DECISIONS, FACTS) and "Compiled?" in conditions:
+        return head + _uncompiled(store, connection, resolved, rows, first, names or {}, name)
     if name in _reviewed(resolved) and conditions == ["Status"]:
         return head + _late(store, connection, resolved, name, rows, first)
     return None
 
 
-def _uncompiled(store: Any, connection: str, resolved: dict, rows: List[Tuple[str, dict]], first: str, names: Dict[str, dict]) -> str:
+def _uncompiled(store: Any, connection: str, resolved: dict, rows: List[Tuple[str, dict]], first: str, names: Dict[str, dict], register: str = TIMELINE) -> str:
     if not rows:
         return "every row is carried into its entity's compiled truth."
-    keep_dates(store, connection, resolved, rows)
+    if register == TIMELINE:
+        keep_dates(store, connection, resolved, rows)
     counts: Dict[str, int] = {}
     dated = set(e for n in _reviewed(resolved) for e in _entities(resolved, rows, n))
     for _page, props in rows:
@@ -198,10 +216,10 @@ def _uncompiled(store: Any, connection: str, resolved: dict, rows: List[Tuple[st
             counts[entity] = counts.get(entity, 0) + 1
     ordered = sorted(counts, key=lambda e: -counts[e])
     listed = ["%s %s (%d)" % ("« %s »" % names[e]["name"] if e in names else "an entity", _link(e), counts[e]) for e in ordered]
-    oldest = "" if first else ", the oldest of %s" % min(_date(p, "Date") or "?" for _i, p in rows)
+    oldest = "" if first or register != TIMELINE else ", the oldest of %s" % min(_date(p, "Date") or "?" for _i, p in rows)
     text = "%d row(s) not yet carried into a compiled truth%s%s, by entity: %s. abrain:ingest rewrites the compiled truth, then ticks Compiled?." % (
         len(rows), first, oldest, _some(listed) or "none linked")
-    ask = [e for e in ordered if e not in dated][:FETCHED]
+    ask = [e for e in ordered if e not in dated][:FETCHED] if register == TIMELINE else []
     if ask:
         store.put("aged-" + connection, ask)
         text += " Their last edit is only in a fetch: notion-fetch %s." % ", ".join(workspace.dashed(e) or e for e in ask)

@@ -375,6 +375,12 @@ def load(root: Path) -> List[dict]:
     return entries
 
 
+def own_pages(root: Path, connection: str) -> List[str]:
+    """The People page of the person writing, as the table marks it (``self``), whatever the table's age: the mark says nothing of anyone else."""
+    pages = (_read(table_file(root, connection, "People")) or {}).get("pages")
+    return [i for i, page in pages.items() if isinstance(page, dict) and page.get("self") is True] if isinstance(pages, dict) else []
+
+
 def table_pages(root: Path, connection: str) -> Optional[Dict[str, dict]]:
     """One connection's table by page id: page id -> {"name", "database"}; None when no table of that connection was built, or one is too old. Read by
     /abrain:setup for an entity's title and by /abrain:doctor to compare the abrain lines' entity lines."""

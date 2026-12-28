@@ -6,9 +6,9 @@ A task is a unit of work to do, one row per action, its Status changed in place.
 
 Search the open tasks of the project or dossier for the same work first.
 
-- Name; Status `Backlog`, or `Ready` when it can start; Priority `P0` to `P3`; Kind: `Work`, `Follow-up`, `Message to send`, `Deadline` or `Reminder`.
-- Projects or Dossiers: exactly one page, the narrowest that carries the work; with none, the standing project or dossier that carries that kind of work, else the workspace's catch-all, which the note that opened `ingest` names.
-- Due for a deadline or a renewal; Waiting on and Owed to (People); Blocked by (Tasks); Raised in (the meeting it came from).
+- Name; Assignee, the member who does it, when one is named; Status `Backlog`, `Ready` when it can start, or `Waiting` with Waiting on set; Priority `P0` to `P3`; Kind: `Work`, `Follow-up`, `Message to send`, `Deadline` or `Reminder`.
+- Projects or Dossiers: exactly one page, the narrowest that carries the work; with none, the standing project or dossier that carries that kind of work, else the catch-all row.
+- Due for a deadline or a renewal; Owed to (People); Blocked by (Tasks); Raised in (the meeting it came from).
 - Company workspace: Access is a copy of the project's.
 
 ## The tasks to take next
@@ -33,6 +33,6 @@ Clear Delegated to, then:
 - Partial or blocked: Status back to `Ready`, or `Waiting` with Waiting on set.
 - Dropped: Status `Dropped`, Done on today.
 
-An agent's report of its run stays in its repository or its pull request, not in Notion. When the work done changes its project's or dossier's state (a step reached, a deadline met, a deliverable sent), that entity is ingested: a Timeline / Evidence row and its compiled truth rewritten. A task's own status change alone is no change of state.
+An agent's report of its run stays in its repository or its pull request, not in Notion. When the work done changes its project's or dossier's state (a step reached, a deadline met, a deliverable sent), that entity is ingested: a Timeline / Evidence row when something happened that no other row says, and its compiled truth rewritten. A task's own status change alone is no change of state.
 
 Status is set here, by the agent or the person: Notion's GitHub sync only reads.

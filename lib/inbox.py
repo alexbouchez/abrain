@@ -13,12 +13,13 @@ from __future__ import annotations
 
 import json
 import time
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
 try:
-    from . import checks, workspace  # type: ignore
+    from . import checks, review, workspace  # type: ignore
 except ImportError:  # loaded as a top-level module, lib/ on sys.path
     import checks  # type: ignore
+    import review  # type: ignore
     import workspace  # type: ignore
 
 INBOX = checks.INBOX
@@ -68,10 +69,19 @@ def evidence_query(data_source_id: Any, start: str) -> dict:
 
 
 def open_decisions_query(data_source_id: Any) -> dict:
-    """The timeline rows of a decision no compiled truth carries yet: a decision a person accepted since is among them."""
+    """The timeline rows of a decision no compiled truth carries yet, written when each decision had one (before packs 3.1.0): a decision
+    a person accepted since is among them."""
     return _rows(data_source_id, _group(
         "and", _property("Compiled?", "checkbox", "checkbox_is", False), _property("Action", "select", "enum_is", "Decision"),
         _property("Written by", "select", "enum_is", "Agent")), ["Title", "Date", "Decisions"])
+
+
+def accepted_query(data_source_id: Any) -> dict:
+    """The decisions in force no compiled truth carries yet, one a person accepted since among them. One from
+    before packs 3.1.0 is followed through its timeline row (``open_decisions_query``)."""
+    return _rows(data_source_id, _group(
+        "and", _property("Compiled?", "checkbox", "checkbox_is", False), _property("Status", "select", "enum_is", "Accepted"),
+        _property("Written by", "select", "enum_is_not", "Import"), review.not_followed_by_a_row()), ["Title", "Date"])
 
 
 def edited_search(address: str, start: str) -> dict:
@@ -94,8 +104,15 @@ def _json(value: dict) -> str:
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
 
 
-def reads(connection: str, binding: dict, resolved: dict, count: int, edits: bool) -> List[str]:
-    """The lines of the first note for one workspace: each query as the exact value of ``data``."""
+# Two queries list decisions: the word that opens each line above tells them apart where the address alone is given.
+SHORT = {"Timeline / Evidence": "decisions by timeline row", "Decisions": "decisions by decision"}
+
+
+def reads(connection: str, binding: dict, resolved: dict, count: int, edits: bool, again: bool = False,
+          given: Optional[Set[str]] = None) -> List[str]:
+    """The lines of the first note for one workspace: each query as the exact value of ``data``. ``again``: an earlier workspace's lines
+    already give the search of the hand edits, the same but for the databases. ``given``: the bases whose query an earlier workspace's
+    lines hold, the same but for its address; here the address alone is then given, and the bases given whole are added to it."""
     ids = binding.get("databases") or {}
 
     def source(name: str) -> Any:
@@ -104,25 +121,34 @@ def reads(connection: str, binding: dict, resolved: dict, count: int, edits: boo
     # A light model sent the connection's name as the tools' ``workspace`` argument, which takes an id: the run's first reads were
     # refused. The argument is required on a connection that covers several workspaces, so the id is given rather than forbidden.
     ident = workspace.dashed(binding.get("workspace_id"))
-    start, lines = start_day(count), ["%s (the tools of the MCP server %s%s):" % (
+    start, lines = start_day(count), ["%s (the tools of the MCP server %s%s; `data` goes to notion-query-data-sources):" % (
         connection, connection, "; their `workspace` argument, if you send one, is %s, never this name" % ident if ident else "")]
+    queries: List[Tuple[str, str, dict]] = []  # the base, the words that say what its query lists, the query
     if source(INBOX):
-        lines.append("- Inbox, the drops waiting: notion-query-data-sources, data = %s" % _json(waiting_query(source(INBOX))))
+        queries.append((INBOX, "Inbox, the drops waiting", waiting_query(source(INBOX))))
     else:
         lines.append("- No Inbox is bound here: the workspace's admin types /abrain:build-workspace again, which adds it and changes no "
                      "row, then each person types /abrain:connect.")
     for name in ("Meetings", "Sources"):
         if source(name):
-            lines.append("- %s a recorder or a person left unprocessed since %s, or undated: notion-query-data-sources, data = %s" % (
-                name, start, _json(evidence_query(source(name), start))))
+            queries.append((name, "%s a recorder or a person left unprocessed since %s, or undated" % (name, start) if name == "Meetings" else "%s, the same" % name,
+                            evidence_query(source(name), start)))
     if source("Timeline / Evidence"):
-        lines.append("- Decisions no compiled truth carries yet (one a person accepted since is among them): notion-query-data-sources, data = %s" %
-                     _json(open_decisions_query(source("Timeline / Evidence"))))
+        queries.append(("Timeline / Evidence", "Decisions no compiled truth carries yet, by timeline row", open_decisions_query(source("Timeline / Evidence"))))
+    if source("Decisions") and review.follows_itself(binding, resolved, "Decisions"):
+        queries.append(("Decisions", "The same, by decision", accepted_query(source("Decisions"))))
+    held = [q for q in queries if q[0] in (given or ())]
+    if held:
+        lines.append("- Here, the same queries as above, each with its data_source_url in place of theirs: %s." %
+                     ", ".join("%s %s" % (SHORT.get(name, name), query["data_source_url"]) for name, _words, query in held))
+    lines += ["- %s: data = %s" % (words, _json(query)) for name, words, query in queries if name not in (given or ())]
+    if given is not None:
+        given.update(name for name, _words, _query in queries)
     if edits:
         hubs = [n for n in workspace.build_order(resolved) if resolved["databases"][n]["kind"] == "entity" and source(n)]
-        lines.append("- Entity pages edited since %s: this connection's own notion-search (not the plugin's), once per database, with %s, "
-                     "data_source_url being in turn %s; then notion-get-version-changes on each page found, start_time %sT00:00:00Z." % (
-                         start, _json(edited_search("[the database]", start)),
+        search = "the search above" if again else "its own notion-search (not the plugin's), once per database, with %s" % _json(edited_search("[the database]", start))
+        lines.append("- Entity pages edited since %s: %s, data_source_url in turn %s; then notion-get-version-changes on each page found, start_time %sT00:00:00Z." % (
+                         start, search,
                          ", ".join("%s collection://%s" % (n, workspace.dashed(source(n))) for n in hubs), start))
     return lines
 

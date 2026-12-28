@@ -28,25 +28,26 @@ Where a command takes `[...]...`, you can repeat the argument.
 ```text
 /abrain:build-workspace --pack company|personal --connection <name> [--parent <page>] --perimeter "<sentence>"
     [--company "<name>"] [--modules <a,b>] [--company-group "<name>"]
-    [--place "<database>=<page>"]... [--wiki "<wiki>=<page>"]... [--container "<container>=<page>"]... [--dry-run]
+    [--place "<database>=<page>"]... [--wiki "<wiki>=<page>"]... [--container "<container>=<page>"]... [--finish] [--dry-run]
 ```
 
 Builds a workspace from a pack: databases, relations, views, the catch-all row, the settings page. Type it on one line.
 
 | Argument | What it is |
 |---|---|
-| `--pack` | `company` or `personal` |
+| `--pack` | `company` or `personal`. For a workspace already built, its own pack: with the other one, the command stops and changes nothing |
 | `--connection` | The Notion server to build through |
-| `--parent` | The page to build under. Needed the first time. Without it, the command completes the one structure the workspace already holds |
+| `--parent` | The page to build under, "Data foundation". Needed the first time. Without it, the command completes the workspace this Mac is linked to; on a Mac that is not, the one structure the workspace already holds |
 | `--perimeter` | What the workspace is for, in one sentence. A later run keeps it if you leave it out |
 | `--company` | The company's name, for the title of its wiki. By default, the name that opens the perimeter |
-| `--modules` | The modules to build, such as `crm,wiki`. By default, the pack's own defaults, on a later run too: repeat yours |
+| `--modules` | The modules to build, such as `crm,wiki`. By default, the pack's own defaults; on a later run, the ones the workspace has |
 | `--company-group` | The Notion group that holds everyone. By default, "&lt;workspace name&gt; Internal" |
 | `--place` | Where to put a database that lives elsewhere: `--place "Brand Kit=<page>"` |
-| `--wiki` | A wiki you made in the app, to record: `--wiki "Delivery & Clients=<page>"`. `--wiki "bootstrap=<page>"` records the Brain manual's index page |
+| `--wiki` | A wiki you made in the app, to record: `--wiki "Delivery & Clients=<page>"`. `--wiki "bootstrap=<page>"` records the Brain manual's index page. `--wiki "Delivery & Clients=none"` leaves a wiki as it is: [what that keeps](install.md#what-the-build-leaves-to-you) |
 | `--container` | The page for "Hubs" or "Agents": `--container "Hubs=<page>"` |
+| `--finish` | Says that the page "abrain settings" does not exist. On another Mac, it finishes a first build that stopped before writing it; it is refused once anybody has written a row there. When the page is gone for good, a Mac linked to the workspace writes it again from what it knew at its last `/abrain:connect`. It stops when that Mac does not know one of the databases that are there: use the Mac linked last. What you had added to the page by hand and the company group's name are lost |
 
-Run again, it adds what is missing and renames what a newer pack renamed. It removes nothing. It ends with [what is left for you to do](install.md#what-the-build-leaves-to-you).
+Run again, it adds what is missing and renames what a newer pack renamed. It removes nothing, and leaves an icon already there. What could stop it is read before its first write. A workspace in use is known by its page "abrain settings"; when that page is not found and the databases are there, the build [stops and changes nothing](troubleshooting.md#connecting). It ends with [what is left for you to do](install.md#what-the-build-leaves-to-you).
 
 ## /abrain:connect
 
@@ -54,7 +55,7 @@ Run again, it adds what is missing and renames what a newer pack renamed. It rem
 /abrain:connect [--connection <name>] [--parent <page>] [--dry-run]
 ```
 
-Links this machine to every workspace the session is connected to, or to one. Writes a binding file per workspace and the list of entity names. Ends with the [sign-in line](install.md#5-sign-in-to-search) for search.
+Links this machine to every workspace the session is connected to, or to one. A Mac already linked keeps its workspace; `--parent` links it to another. Writes a binding file per workspace and the list of entity names. Ends with the [sign-in line](install.md#6-sign-in-to-search) for search.
 
 Run it again when the settings, a module, a wiki or an agent's rights change. It changes no agent's rights.
 
@@ -100,9 +101,9 @@ Compares what should be with what is, and gives a fix for each difference:
 
 - **This repository:** its abrain lines, its agent row, its settings.
 - **This machine:** whether the binding still matches the settings page.
-- **The workspace:** each database against the pack, its views, its icons, a database in the Trash, the wikis not recorded.
+- **The workspace**, from an account that can open the databases, such as the admin's ([a colleague's cannot](workspace.md#hide-the-private-rows)): each database against the pack, its views, its icons, a database in the Trash, the wikis not recorded, a wiki the next build would stop on, a build that stopped halfway.
 - **The rows, on a sample:** a missing required field, a sensitive row open to a group, rows filed under the catch-all.
-- **What waits for you, and age:** lessons to validate, timeline rows not carried into a compiled truth, pages with a newer timeline row than their last review, pages past their review period. [How a page ages](workspace.md#how-a-page-ages).
+- **What waits for you, and age:** decisions that wait for a yes, decisions, facts and timeline rows not carried into a compiled truth, pages with a newer timeline row than their last review, pages past their review period. [How a page ages](workspace.md#how-a-page-ages).
 
 A result it has compared stays in the conversation as a short text, beside the findings, the counts and what was not covered; Claude can ask for it whole again.
 
@@ -114,7 +115,7 @@ It refreshes the local list of entity names, except in a dry run. (`/doctor` alo
 /abrain:module <name> on|off [--connection <name>] [--parent <page>] [--dry-run]
 ```
 
-Turns an optional part of a pack on or off: [`crm`, `content` or `wiki`](workspace.md#modules). Turning one off deletes nothing: the databases stay, and the guard refuses new writes to them. Everyone then runs `/abrain:connect`.
+Turns an optional part of a pack on or off: [`crm`, `content`, `wiki`, `video` or `import`](workspace.md#modules). Turning one on also adds its views to the databases already there. Turning one off deletes nothing: the databases stay, and the guard refuses new writes to them. Everyone then runs `/abrain:connect`.
 
 After you turn the wiki page into a Notion wiki, `/abrain:module wiki on` records its new address.
 

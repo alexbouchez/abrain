@@ -2,9 +2,8 @@
 """abrain reply check: the Stop hook that holds the end of a turn, on its last message.
 
 Three checks, and a fourth when it is turned on, one block at most per stop:
-- a number of rows stated in the last message (« 4 décisions », « two Timeline rows ») comes with those rows listed:
-  ``checks.count_mismatches`` counts the links to that database's rows in the lines that follow the number, each linked page's
-  database as this session read it (``lib/session.py``), never Notion;
+- a number that announces the list just below it (« I recorded 3 decisions: ») is the number of rows listed: ``checks.count_mismatches``
+  counts them, each linked page's database as this session read it (``lib/session.py``), never Notion; any other number is left alone;
 - a value this session replaced comes with a search for the pages that restate it, among the session's own calls
   (``settle.unsearched``): held once per value; and no page this session has in hand still says it (``settle.standing``), once too;
 - a page this session made in a wiki says in the wiki's properties how finished it is, who wrote it and for whom

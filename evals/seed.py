@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""abrain evaluation: seeding the fixture into a scratch workspace (memory model v3, packs 3.0.3).
+"""abrain evaluation: seeding the fixture into a scratch workspace (memory model v3, packs 3.1.0).
 
 The fixture is read through Notion's own search, so it lives in a real workspace: a structure built with
 ``/abrain:build-workspace`` (company pack) for this purpose, its wikis recorded with ``--wiki``, and bound with
@@ -15,8 +15,8 @@ once (the guard refuses a write from a session that has loaded no write skill); 
 
 ``next`` prints ONE JSON step: the fixture key, the tool, its arguments, what to read first, what to record after, and
 ``outside_the_plugin`` when the plugin's guard refuses that write from a session (a row Written by Import, among them the
-Timeline / Evidence rows of the old import, which cite no source; an Agent Memory row that does not enter To validate with
-its agent; an Agents registry row, which names no repository): such a step is made by a session without the plugin, or by
+Timeline / Evidence rows of the old import, which cite no source; a document already Sent; an Agents registry row, which names
+no repository): such a step is made by a session without the plugin, or by
 Notion's REST API. The guard is the judge: an imported decision (no Status, its old value in Imported status) and a fact
 created already Superseded are rows it lets a session make, so they are not marked; an imported decision with
 no Why is marked (the guard asks a session's decision for its Scope and its Why). When every step is made it prints ``{"done": true}`` with what is left to a person.
@@ -30,7 +30,7 @@ relation that points to a page made later, set once it exists (``<key>#links``);
 
 **The order**: the hubs (Organizations, Concepts, Projects, People), then Meetings and Sources, then
 Timeline / Evidence rows (the evidence they cite exists first), Decisions, Facts & Beliefs (a superseded fact before
-the one that supersedes it), the Agents registry, Agent Memory, Tasks, the wikis (a root before the pages below it); the
+the one that supersedes it), Documents, the Agents registry, Tasks, the wikis (a root before the pages below it); the
 relations that point forward are set in a second step. The wiki page « How it works » of the booking site is out of date on
 purpose, so it must be older than the booking site's compiled truth, its Timeline row, its meeting and its fact pair: the call it
 cites, its root and itself come first of all, their links to the hubs set afterwards.
@@ -57,10 +57,10 @@ LIB = HERE.parent / "lib"
 ENTITY_KINDS = ("Organizations", "Concepts", "Projects", "People")  # the hubs, in the order they are made (a Client is an Organization)
 DATABASE = {"Organizations": "Organizations", "Concepts": "Concepts", "Projects": "Projects", "People": "People",
             "Meetings": "Meetings", "Sources": "Sources", "Timeline": "Timeline / Evidence", "Decisions": "Decisions",
-            "Facts": "Facts & Beliefs", "Agents": "Agents registry", "AgentMemory": "Agent Memory", "Tasks": "Tasks"}
+            "Facts": "Facts & Beliefs", "Documents": "Documents", "Agents": "Agents registry", "Tasks": "Tasks"}
 WIKI = {"delivery": "Delivery & Clients", "main": "Main wiki", "brain_manual": "Brain manual", "direction": "Direction, HR & Legal"}
 NATIVE_KIND = "native-memory"
-STAGES = (NATIVE_KIND,) + ENTITY_KINDS + ("Meetings", "Sources", "Timeline", "Decisions", "Facts", "Agents", "AgentMemory", "Tasks", "wiki")
+STAGES = (NATIVE_KIND,) + ENTITY_KINDS + ("Meetings", "Sources", "Timeline", "Decisions", "Facts", "Documents", "Agents", "Tasks", "wiki")
 # The booking site's « How it works » is older than proj-booking's compiled truth, which contradicts it; the call it cites needs an entity made first.
 S06_FIRST = ("org-tidewater", "person-nadia", "meet-booking-0922", "wiki-tide-root", "wiki-booking-root", "wiki-booking-how")
 EMPTIED = ("Products", "Tools")  # packs 3.0.0 emptied both into Concepts; the seed makes them, empty, so a check can count their rows (none)
@@ -131,7 +131,8 @@ def readable(text: str, by_key: Dict[str, dict]) -> str:
 
 def resolved_of(binding: dict) -> dict:
     checks, workspace = _lib()
-    return workspace.resolved_pack(str(binding.get("pack") or "company"), binding.get("modules"), checks.load_packs())
+    import session  # noqa: E402  (a binding written before the module `import` existed has its columns)
+    return workspace.resolved_pack(str(binding.get("pack") or "company"), session.with_import(binding).get("modules"), checks.load_packs())
 
 
 def _types(resolved: dict, page: dict) -> Dict[str, str]:
@@ -199,9 +200,9 @@ def outside_the_plugin(page: dict) -> Optional[str]:
     if page["kind"] == "Agents":
         return ("an Agents registry row of a Repository agent names its Repository, which /abrain:setup writes from the repository's "
                 "origin; the evaluation's agents have none: make it in a session without the plugin, then record its id")
-    if page["kind"] == "AgentMemory" and (props.get("Status") != "To validate" or not props.get("Agent")):
-        return ("an Agent Memory row from a session enters To validate with its agent (the guard's write rule): a validated or Global "
-                "row is made in a session without the plugin, or with Notion's REST API, then record its id")
+    if page["kind"] == "Documents" and props.get("Status") not in ("Draft", "To validate"):
+        return ("a document enters as Draft or To validate (the guard's write rule): one a person validated, or that went out, is made in a "
+                "session without the plugin, or with Notion's REST API, then record its id")
     return None
 
 
@@ -297,7 +298,7 @@ def call_for(page: dict, binding: dict, ids: Dict[str, str], by_key: Dict[str, d
         out.setdefault("date:Last reviewed:start", "2026-12-01")
     if kind == "Agents":  # what /abrain:setup writes for an agent; the fixture gives its id, person, kind and state
         out.setdefault("Workspaces", [binding.get("connection")])
-        out.setdefault("May write", ["Timeline / Evidence", "Decisions", "Facts & Beliefs", "Agent Memory", "Meetings", "Sources", "Tasks"])
+        out.setdefault("May write", ["Timeline / Evidence", "Decisions", "Facts & Beliefs", "Documents", "Meetings", "Sources", "Tasks"])
         out.setdefault("Highest level", "internal")
     return create({"type": "data_source_id", "data_source_id": entry["data_source_id"]}, out, content)
 
@@ -348,8 +349,8 @@ def s15(fixture: dict) -> dict:
 
 def next_step(fixture: dict, binding: dict, ids: Dict[str, str], owner: Optional[str] = None, native: bool = False,
               member2: Optional[str] = None, second: Optional[Dict[str, str]] = None) -> dict:
-    """The next call, or what is left. Native memory pages are made only with ``native``; a Person-scoped row only with a
-    second member."""
+    """The next call, or what is left. Native memory pages are made only with ``native``; a row a second member
+    also reads only with that member."""
     second = dict(second or {})
     resolved = resolved_of(binding)
     by_key = {p["key"]: p for p in fixture["pages"]}
@@ -363,7 +364,7 @@ def next_step(fixture: dict, binding: dict, ids: Dict[str, str], owner: Optional
         if key in ids or (page["kind"] == NATIVE_KIND and not native):
             continue
         if "@member2" in json.dumps(page.get("properties") or {}) and not have_member2:
-            waiting.append({"key": key, "why": "its Person is a second workspace member: run next with --member2 <their Notion user id>"})
+            waiting.append({"key": key, "why": "its Access names a second workspace member: run next with --member2 <their Notion user id>"})
             continue
         step = dict(call_for(page, binding, ids, by_key, owner, member2, resolved, later.get(key)), key=key)
         why = outside_the_plugin(page)
@@ -485,7 +486,7 @@ def main() -> int:
     parser.add_argument("--binding")
     parser.add_argument("--map")
     parser.add_argument("--owner")
-    parser.add_argument("--member2", help="a workspace member other than the connection's user: the Person of the Person-scoped Agent Memory row")
+    parser.add_argument("--member2", help="a workspace member other than the connection's user: who also reads the document kept to two people")
     parser.add_argument("--native-memory", action="store_true", help="also seed the native memory pages, which are the seeding person's own")
     parser.add_argument("--fixture", default=str(HERE / "fixture.json"))
     parser.add_argument("--state", help="aliases: the folder the alias table goes under (a seed folder, copied into each run's ABRAIN_STATE_DIR)")

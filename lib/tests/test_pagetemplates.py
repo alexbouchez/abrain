@@ -38,7 +38,8 @@ class TestPageTemplates(_Replay):
         parts = [l for l in row["content"].splitlines() if l.startswith(("## ", "### ", "[view "))]
         self.assertEqual(parts, ["## Compiled truth", "## ③ Related", "### People", "[view People of People]", "### Sub-dossiers",
                                  "[view Sub-dossiers of Dossiers]", "### Tasks", "[view Tasks of Tasks]", "### Meetings",
-                                 "[view Meetings of Meetings]", "### Decisions and active facts", "[view Decisions of Decisions]",
+                                 "[view Meetings of Meetings]", "### Documents", "[view Documents of Documents]",
+                                 "### Decisions and active facts", "[view Decisions of Decisions]",
                                  "[view Facts & Beliefs of Facts & Beliefs]", "### Timeline", "[view Timeline of Timeline / Evidence]"])
         for view in row["views"]:  # each filtered on the page that holds it
             self.assertIn(checks.normalize_id(page), json.dumps(view["advanced_filter"]).replace("-", ""), view["name"])
@@ -52,7 +53,7 @@ class TestPageTemplates(_Replay):
         self.calls = []
         note = self.build(self.typed("build-workspace", self.build_args()))
         self.assertFalse([a for t, a in self.calls if t == "notion-create-view" or any(p.get("as_template") for p in a.get("pages") or [])])
-        self.assertNotIn("the page templates", note)
+        self.assertIn("the page templates: in Dossier page, Person page, Organization page, under « Compiled truth », the button", note)  # none is its base's default yet
 
     def test_a_build_stopped_in_a_template_goes_on_with_what_is_left(self):
         note = self.step(self.start())

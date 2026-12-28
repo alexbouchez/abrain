@@ -350,6 +350,107 @@ class TestSecretShapes(Base):
                 self.assertTrue(checks.find_secret_shapes(text), label)
                 self.assertDenied(create(COMPANY, "Memory", memory(), content=text), "secret-shape")
 
+    # The ways a password or a key is written in a guide or a note, each with the part no refusal prints. Every value is invented, and the
+    # keys are cut in two so that no scanner takes them for real ones.
+    KEY = "9f8a7b6c5d4e" + "3f2a1b0c"
+    WRITTEN = {
+        "OPENAI_API_KEY=" + KEY: KEY, "MYSQL_PASSWORD: Hunter22!": "Hunter22", "AWS_SECRET_ACCESS_KEY=" + "wJalrXUtnFEMI/K7MDENG" + "/bPxRfiCYKEY1": "K7MDENG",
+        "DB_PASS=Hunter22!": "Hunter22", "STRIPE_SECRET_KEY=" + KEY: KEY, "dbPassword: 'Hunter22!'": "Hunter22", '{"password": "Hunter22!", "user": "shop"}': "Hunter22",
+        "postgres://admin:Hunter22x@db.example.com/shop": "Hunter22x", "redis://:Hunter22x@cache.example.com": "Hunter22x", "https://shop:croissant@files.example.com": "croissant",
+        "Authorization: Bearer " + KEY: KEY, "npm_" + KEY + KEY: KEY, "hf_" + KEY + KEY: KEY, "sk_test_" + KEY + "9f8a": KEY, "SG." + KEY + "." + KEY + KEY: KEY,
+        "The password is Hunter22!": "Hunter22", "the wifi password is Sunflower2026": "Sunflower2026", "The password for the staging site is now Hunter22, since Monday": "Hunter22",
+        "Le mot de passe est Tr0ub4dor&3": "Tr0ub4dor", "le mot de passe du wifi est « Soleil2024 »": "Soleil2024", "Mot de passe du wifi : Soleil2024!": "Soleil2024",
+        "Mot de passe Shopify : Soleil2024!": "Soleil2024", "**Password**: Hunter22!": "Hunter22", "**Mot de passe** du logiciel de caisse : `Soleil2024!`": "Soleil2024", "| Password | Hunter22! |": "Hunter22",
+        "<td>Mot de passe</td>\n<td>Soleil2024!</td>": "Soleil2024", "wifi password Soleil2024!": "Soleil2024", "pw Hunter22!": "Hunter22", "login paul / Hunter22!": "Hunter22",
+        "Identifiants : boutique@example.com / Soleil2024": "Soleil2024", "The password was changed to Hunter22!": "Hunter22", "The PIN is 4821": "4821", "The alarm code is 4821": "4821",
+        "Le code de l'alarme est 4821": "4821", "Door code for the back entrance: 48B21": "48B21", "Code alarme atelier : 902 316": "902 316",
+        'MDP_SMTP="Hunter22!"': "Hunter22", "MOT_DE_PASSE_BDD=c8Wn#Ry5pLq": "c8Wn", "**Admin login:** paul / Hunter22x": "Hunter22x", "Le mdp du site, c'est Soleil2024!": "Soleil2024",
+        "AUTH_TOKEN = " + "7b2e9f4a1c8d3056" + "e9a2f7b4c1d8e360": "7b2e9f4a", "Clé API Mailroom : xkeysib-" + KEY: KEY, "enter the API key mk_" + KEY + "Xy in the tab": KEY,
+        "Mot de passe administrateur du domaine : W!nd0ws-Cerise-2025": "Cerise", "clé WPA de la box : " + "9F3A7C21D8E4B605AA17": "9F3A7C21D8E4B605AA17",
+        "log in as shop with the password Gravel.Meadow.1963": "Gravel", "Les accès de la boutique : shop@example.com / Figue&Romarin73": "Romarin73",
+    }
+    # What speaks of a password or a key and gives none: where it is, when it changed, what it must be.
+    SPOKEN_OF = (
+        "Password by self-service", "Password: see 1Password, entry « Shop »", "Password: see Bitwarden",
+        "Mot de passe inchangé", "The password is in 1Password", "The password is 12 characters long", "The password is SHA-256 hashed",
+        "Le mot de passe est dans le coffre 1Password", "Le mot de passe est valable 90 jours", "Password changed: 2026-12-24", "Mot de passe changé le : 24/12/2026",
+        "DB_PASSWORD=${DB_PASSWORD}", "DB_PASSWORD=$DB_PASSWORD_2", "DB_PASSWORD=<your-password-1>", "DB_PASSWORD=\nDB_HOST=localhost:5432", "STRIPE_SECRET_KEY: STRIPE_SECRET_KEY_V2",
+        "postgres://user:password@localhost:5432/shop",
+        "postgres://shop:${DB_PASSWORD}@db.example.com", "postgres://postgres:postgres@localhost:5432/dev", "https://example.com:443/login?user=2",
+        "Password: see SSO/Okta", "| Password | 1Password |", "| Token | 2026-12-24 |", "| Login | Password | Expires |", "The person who holds the password is Mathilde", "Password policy: 12-characters",
+        "password reset for Windows11", "login page / checkout-v2", "The access code is sent by SMS", "Bearer tokens expire after 24 hours",
+        "The token count is 128000", "Token budget: 200000-per-day-in-total", "The password form refuses Unicode", "Password: kept in the safe", "Password: ask IT on 4821",
+        "Mot de passe : à demander à Nadia (poste 214)", "PASSWORD_MIN_LENGTH=12-characters", "API_KEY_HEADER=X-Api-Key-V2-Production", "building code: RE2020",
+        "jean@marlow.example, Lyon-69003", "| jane@example.com | Devis-2026-12 |", "paul@example.com / Tel-0472-Bureau", "- sam@example.org, Room-B12-Floor-3",
+        "| max@example.com | Order#Marlow12 |", "Compte client : jean@marlow.example / Lyon-69003",
+        "identifiants : SSO / Google-Workspace-2", "The door code changes on 01/01/2027", "the page 26ab1f9f4c5f80b18d3bd10a6b1d2f4e says which token to use",
+    )
+
+    def test_a_secret_is_found_however_it_is_usually_written(self):
+        for text, value in self.WRITTEN.items():
+            with self.subTest(text):
+                self.assertTrue(checks.find_secret_shapes(text), text)
+                for field, verdict in (("text", create(COMPANY, "Memory", memory(), content="To set it up:\n\n%s\n\nThen restart." % text)), ("Title", create(COMPANY, "Memory", memory(Title=text)))):
+                    self.assertDenied(verdict, "secret-shape")
+                    self.assertIn("is in the write: %s" % field, verdict.reason)
+                    self.assertNotIn(value, verdict.reason)
+
+    def test_what_speaks_of_a_secret_and_gives_none_passes(self):
+        for text in self.SPOKEN_OF:
+            with self.subTest(text):
+                self.assertEqual(checks.find_secrets(text), [])
+                self.assertEqual(checks.find_secrets("Set-up notes.\n- %s\n- Restart the shop." % text), [])
+
+    # Passwords that begin, or are cut, like something that holds none: an address, a call, a version, a date, a length, a vault, a phrase. Invented.
+    LOOK_ALIKES = ("P@ssw0rd.2024", "Tigre@bleu.1987", "p@ssw0rd." + "com", "xK9(mP2$vQ7", "Kettle(52sunflower$", "4.8Tigre!bleu", "13.02.1975#Kettle", "17-10-1978-Rose", "2024.12!Marlow", "17.10.1978-Pain", "Au759?",
+                   "24h!Tigre99", "12minotaure#X", "Windows11!Marlow", "Base64!Tigre", "Office365!", "Office-1547", "Vault!Tigre99", "Coffre-1845", "Vault-2026", "1Password!Tigre9", "Vault/Tigre9!", "La-Rose-2024",
+                   "Au-Bon-Pain-75", "Le_Tigre_9", "secret.Tigre9!", "//Tigre9!bleu", "$(Tigre9!bleu", "TIGRE_2024", "Tig|re9!bleu", "xK9<mP2$vQ7")
+
+    def test_a_password_that_begins_like_something_else_is_a_password(self):
+        """An exception holds for a value it covers whole: the start of a strong password was read as an address, a call or a version, and it was written."""
+        for value in self.LOOK_ALIKES:
+            for text in ("Password: %s", "Mot de passe : %s", "- **Mot de passe** : %s", "MYSQL_PASSWORD=%s"):
+                with self.subTest(text % value):
+                    self.assertIn("password", checks.find_secret_shapes(text % value))
+        verdict = create(COMPANY, "Memory", memory(), content="Password: P@ssw0rd.2024\nMot de passe : 4.8Tigre!bleu")
+        self.assertDenied(verdict, "secret-shape")
+        self.assertNotIn("P@ssw0rd", verdict.reason)
+        self.assertNotIn("Tigre", verdict.reason)
+
+    # What holds no secret and is refused all the same, as 0.6.0 did, each with a way to write it that passes.
+    REFUSED_ALL_THE_SAME = {
+        "token: see-the-1password-vault-entry": "token: see the 1Password vault entry", "token: 2026-12-24-release-notes": "token: see 2026-12-24-release-notes",
+        "api_key: process.env.OPENAI_API_KEY_2": "OPENAI_API_KEY=process.env.OPENAI_API_KEY_2", "password: op://Shop/router/password2": "password: see op://Shop/router/password2",
+        "secret: projects/shop/secrets/stripe-2": "secret: see projects/shop/secrets/stripe-2", "door code: 2026-12-24 update": "door code changed on 2026-12-24",
+        "Password: Available in 1Password": "The password is available in 1Password", "Mot de passe : Disponible dans le coffre": "Le mot de passe est dans le coffre",
+        "mdp : (demander à Nadia)": "mdp : demander à Nadia", "Password: unchanged<br>Login: shop2": "Password: unchanged\nLogin: shop2", "|Login|Password:none|2026|": "| Login | Password: none | 2026 |",
+        "password: ${DB_PASSWORD:-changeme1}": "password: see ${DB_PASSWORD}", "PASSWORD=\nMAIL_HOST=smtp.example.com:587": "MAIL_PASSWORD=\nMAIL_HOST=smtp.example.com:587",
+    }
+    # After a plain « Password: », these too: a password may be made like any of them. Where 0.6.0 said nothing, they pass.
+    AROUND = ("it-support@example.com", "nadia.roux@example.com, who holds it", "getpass.getpass()", "config.get('db.password')", "get_password(user)", "v2.14.3", "2.14.3-beta", "2026-12-24", "24/12/2026",
+              "12-characters", "12-caractères-minimum", "90-days", "SHA-256", "WPA3-Personal", "Office365", "Windows11", "OAuth2", "1Password/Shop", "Bitwarden-Teams-2026", "1Password/Infra/NAS2",
+              "config/secrets/db2", "secrets/stripe-2", "vault/prod/db2", "Bitwarden/Atelier-3", "coffre/NAS-2", "see-1Password-entry-12", "LastPass-shared-2026", "vault:secret/data/db#password",
+              "see-the-vault", "voir-avec-Nadia", "same-as-staging", "/run/secrets/db2", "./secrets/db.txt", "${DB_PASSWORD}", "{{db_password_2}}", "$_ENV['WORKOS_PASSWORD_2']",
+              "%DB_PASSWORD_2%", "DB_PASSWORD_2", "secrets.DB_PASSWORD_2", "process.env.DB_PASSWORD!,", "os.environ['DB_PASSWORD_2']", "https://vault.example.com/shop2")
+
+    def test_what_is_refused_all_the_same_has_a_way_to_be_written(self):
+        for refused, passes in self.REFUSED_ALL_THE_SAME.items():
+            with self.subTest(refused):
+                self.assertTrue(checks.find_secrets(refused))
+                self.assertEqual(checks.find_secrets(passes), [])
+        for value in self.AROUND:
+            with self.subTest(value):
+                self.assertEqual(checks.find_secret_shapes("Password: " + value), ["password"])
+                for text in ("Password: see %s", "Mot de passe : voir %s", "DB_PASSWORD=%s", "**Password**: %s"):
+                    self.assertEqual(checks.find_secrets(text % value), [], text % value)
+        reason = create(COMPANY, "Memory", memory(), content="Password: 1Password/Shop").reason
+        for said in ("the password is in 1Password", "Password: see 1Password, entry Shop"):
+            self.assertIn("« %s »" % said, reason)
+            self.assertEqual(checks.find_secrets(said), [])
+
+    def test_an_empty_password_does_not_hide_the_next_one(self):
+        self.assertEqual(checks.find_secret_shapes("DB_PASSWORD=\nMAIL_PASSWORD=Tigre9!bleu"), ["password"])
+
     def test_a_pin_is_a_code_when_it_says_so(self):
         for text in ("PIN 4821", "PIN: 4821", "PIN=4821", "code pin : 4821", "Code PIN 4821", "pin code 4821", "PIN code: 4821",
                      "door code 4821", "digicode 48b21"):
@@ -382,10 +483,10 @@ class TestSecretShapes(Base):
 
     def test_another_refusal_of_the_same_call_does_not_print_it_either(self):
         """A row is named by its title in the other refusals."""
-        row = {"Title": "Shop door code 4821, maybe", "Action": "Fact", "date:Date:start": "2026-12-02", "Evidence sources": [SOURCE],
+        row = {"Title": "Shop door code 4821", "Action": "Decision", "date:Date:start": "2026-12-02", "Evidence sources": [SOURCE],
                "Projects": [PROJECT], "Access": [OWNER], "Sensitive": "None", "Author": [OWNER], "Written by": "Agent"}
         verdict = create(COMPANY, "Timeline / Evidence", row)
-        self.assertDenied(verdict, "doubt-as-evidence")
+        self.assertDenied(verdict, "write-rule")
         self.assertIn("Title, near « door code •••• »", verdict.reason)
         self.assertNotIn("4821", verdict.reason)
 
@@ -2072,13 +2173,14 @@ def _timeline_row(**over):
 
 
 def _fact_row(**over):
-    return _v3_record(**dict({"Statement": "The day rate is 640 EUR.", "Kind": "Fact", "Status": "Active", "date:Valid from:start": "2026-12-14"}, **over))
+    return _v3_record(**dict({"Statement": "The day rate is 640 EUR.", "Kind": "Fact", "Status": "Active", "date:Valid from:start": "2026-12-14",
+                              "Evidence sources": [SOURCE]}, **over))
 
 
 def _decision_row(**over):
     return _v3_record(**dict({"Title": "Invoices go out on the first working day.", "date:Date:start": "2026-12-14", "Status": "Accepted",
                               "Scope": "This entity", "Why": "Asked by the client on 14-12-2026; it holds for this client alone.",
-                              "Decided by": [new_id("de01")], "Evidence": [new_id("de02")]}, **over))
+                              "Decided by": [new_id("de01")], "Owner": [OWNER], "Evidence sources": [SOURCE]}, **over))
 
 
 def _known(database, properties, complete=True, **extra):
@@ -2108,7 +2210,74 @@ class TestV3TimelineAppended(Base):
         verdict = _create_row(COMPANY, "Memory", _timeline_row(Type="Decision"))
         self.assertDenied(verdict, "write-rule")
         self.assertIn("Decisions", verdict.reason)
-        self.assertAllowed(_create_row(COMPANY, "Memory", _timeline_row(Action="Decision")))  # the event of deciding
+
+    def test_a_decision_is_written_once(self):
+        """A Timeline row repeated each decision, so that nobody knew which of the two counts."""
+        for connection, row in ((COMPANY, _timeline_row(Action="Decision")), (PERSONAL, dict(
+                {k: v for k, v in _timeline_row(Action="Decision").items() if k not in ("Access", "Sensitive", "Projects")}, Dossiers=[PROJECT]))):
+            verdict = _create_row(connection, "Memory", row)
+            self.assertDenied(verdict, "write-rule")
+            for words in ("a decision is written once", "Evidence sources", "The fix: no timeline row for it", "keeps its row, Action Fact"):
+                self.assertIn(words, verdict.reason)
+        older = bindings(company=company_binding(pack_version="3.0.12"))  # its decisions have no relation to a source yet
+        self.assertAllowed(_create_row(COMPANY, "Memory", _timeline_row(Action="Decision"), all_bindings=older))
+        self.assertNotIn("write-rule", _create_row(COMPANY, "Memory", _timeline_row(Action="Decision"), context=dict(IMPORT)).checks)
+
+    CHOICE = {"Title": "The day rate is 700 EUR.", "Status": "Accepted", "Projects": [PROJECT]}
+
+    def told(self, title, decision=None, connection=COMPANY, **over):
+        """A new timeline row, in a session that wrote or read that decision."""
+        known = {"decisions": [{"page_id": new_id("dd01"), "database": "Decisions", "properties": decision or self.CHOICE}]}
+        return _create_row(connection, "Memory", _timeline_row(**dict({"Title": title, "Action": "Fact"}, **over)), context=known)
+
+    def test_a_decision_is_not_told_again_under_another_action(self):
+        """Action Fact, the same sentence: the second row that hid which of the two counts."""
+        for title in ("The day rate is 700 EUR", "Nadia decided that the day rate is 700 EUR", "Decision of 12 December: the day rate is 700 EUR."):
+            for action in ("Fact", "Supersedes"):
+                with self.subTest(title=title, action=action):
+                    verdict = self.told(title, Action=action)
+                    self.assertDenied(verdict, "write-rule")
+                    for words in ("repeats the decision « The day rate is 700 EUR. »", "https://app.notion.com/p/" + new_id("dd01").replace("-", "")[:4],
+                                  "a decision is written once", "The fix: no timeline row for it", "its title says what happened"):
+                        self.assertIn(words, verdict.reason)
+        french = dict(self.CHOICE, Title="On répond aux mails sous un jour ouvré")
+        self.assertDenied(self.told("Nadia a décidé qu’on répond aux mails sous un jour ouvré.", french), "write-rule")
+
+    def test_what_else_happened_that_day_keeps_its_row(self):
+        for title in ("The client sent the shop photos", "The new day rate was announced to Marlow Bakery", "Launch plan v2 sent to Marlow Bakery",
+                      "The day rate was 640 EUR until today", "Nadia decided to visit the shop on Friday"):
+            with self.subTest(title):
+                self.assertAllowed(self.told(title))
+        quote = dict(self.CHOICE, Title="Nothing starts before the quote is signed")
+        self.assertAllowed(self.told("The quote was signed", quote))
+        # The vote a decision rests on, though it names what was voted; a correction, which quotes what it corrects.
+        self.assertAllowed(self.told("The board voted 4 to 1: the day rate is 700 EUR"))
+        self.assertAllowed(self.told("Nadia had not decided that the day rate is 700 EUR", Action="Correction"))
+        # What happens to a decision, or who took it elsewhere, is an event that names it: refused, it was lost.
+        kiosk = dict(self.CHOICE, Title="Open the station kiosk")
+        for title in ("The council postponed its decision to open the station kiosk", "Ines refused our decision to open the station kiosk", "Nobody has decided to open the station kiosk",
+                      "The council heard why we decided to open the station kiosk"):
+            with self.subTest(title):
+                self.assertAllowed(self.told(title, kiosk))
+        self.assertAllowed(self.told("Vote : le tarif passe à 20 EUR, décidé par le syndicat", dict(self.CHOICE, Title="Le tarif passe à 20 EUR")))
+        for title in ("Decided: open the station kiosk", "The council decided to open the station kiosk", "Decision to open the station kiosk"):
+            with self.subTest(title):
+                self.assertDenied(self.told(title, kiosk), "write-rule")
+        self.assertDenied(self.told("Il a été décidé d’ouvrir le kiosque", dict(self.CHOICE, Title="Ouvrir le kiosque")), "write-rule")
+
+    def test_the_same_words_elsewhere_are_not_a_repetition(self):
+        """Another entity's decision, one no longer in force, one whose entity the session does not know, a workspace not rebuilt, an import."""
+        same = "The day rate is 700 EUR"
+        self.assertAllowed(self.told(same, dict(self.CHOICE, Projects=[PROJECT_2])))
+        self.assertAllowed(self.told(same, {k: v for k, v in self.CHOICE.items() if k != "Projects"}))
+        for status in ("Superseded", "Rejected"):
+            self.assertAllowed(self.told(same, dict(self.CHOICE, Status=status)))
+        self.assertDenied(self.told(same, dict(self.CHOICE, Status="Proposed")), "write-rule")
+        self.assertAllowed(self.told("Nadia decided: yes", dict(self.CHOICE, Title="Yes")))  # a word is no sentence
+        known = {"decisions": [{"page_id": new_id("dd01"), "database": "Decisions", "properties": self.CHOICE}]}
+        older = bindings(company=company_binding(pack_version="3.0.12"))
+        self.assertAllowed(_create_row(COMPANY, "Memory", _timeline_row(Title=same, Action="Fact"), context=known, all_bindings=older))
+        self.assertNotIn("write-rule", _create_row(COMPANY, "Memory", _timeline_row(Title=same, Action="Fact"), context=dict(IMPORT, **known)).checks)
 
     def test_a_row_is_never_edited(self):
         state = memory()
@@ -2148,6 +2317,33 @@ class TestV3FactsAndTakes(Base):
         self.assertAllowed(_create_row(COMPANY, "Facts & Beliefs", _fact_row(Kind="Hunch")))
         self.assertDenied(_create_row(COMPANY, "Facts & Beliefs", _fact_row(Kind="Guess")), "closed-select")
 
+    def test_a_new_one_says_where_it_comes_from(self):
+        """« Hosting costs 52 EUR a month » with no source is a value nobody can check. Its source, its meeting, an event, or a line of its text."""
+        for kind in ("Fact", "Take", "Bet", "Hunch"):
+            with self.subTest(kind):
+                verdict = _create_row(COMPANY, "Facts & Beliefs", _fact_row(Kind=kind, **{"Evidence sources": None}))
+                self.assertDenied(verdict, "source-missing")
+                self.assertIn("set Evidence sources or Evidence meeting or Evidence, or end its text with a line \"Source:", verdict.reason)
+        for held in ("Evidence sources", "Evidence meeting", "Evidence"):
+            self.assertAllowed(_create_row(COMPANY, "Facts & Beliefs", _fact_row(**dict({"Evidence sources": None}, **{held: [new_id("de02")]}))))
+        bare = _fact_row(**{"Evidence sources": None})
+        self.assertAllowed(_create_row(COMPANY, "Facts & Beliefs", bare, content="Source: the invoice of 02-12-2026, given here"))
+        self.assertAllowed(_create_row(COMPANY, "Facts & Beliefs", bare, content="Vu sur place.\n\nSource : la facture du 02-12-2026, donnée ici"))  # as French sets a colon
+        self.assertAllowed(_create_row(COMPANY, "Memory", _timeline_row(**{"Evidence sources": None}), content="Source\u00a0: l'appel du 14-12-2026"))
+        self.assertDenied(_create_row(COMPANY, "Facts & Beliefs", bare, content="Source: unknown"), "source-missing")
+        personal = dict({k: v for k, v in bare.items() if k not in ("Access", "Sensitive", "Projects")}, Dossiers=[DOSSIER])
+        self.assertDenied(_create_row(PERSONAL, "Facts & Beliefs", personal), "source-missing")
+        self.assertAllowed(_create_row(PERSONAL, "Facts & Beliefs", dict(personal, **{"Evidence sources": [SOURCE]})))
+        self.assertNotIn("source-missing", _create_row(COMPANY, "Facts & Beliefs", bare, context=dict(IMPORT)).checks)
+
+    def test_a_workspace_not_rebuilt_is_asked_for_what_it_has(self):
+        """Before packs 3.1.0 a fact cites the timeline row that follows it, and has no other relation to its source."""
+        older = bindings(company=company_binding(pack_version="3.0.12"))
+        verdict = _create_row(COMPANY, "Facts & Beliefs", _fact_row(**{"Evidence sources": None}), all_bindings=older)
+        self.assertDenied(verdict, "source-missing")
+        self.assertIn("set Evidence, or end its text", verdict.reason)
+        self.assertAllowed(_create_row(COMPANY, "Facts & Beliefs", _fact_row(Evidence=[new_id("de02")], **{"Evidence sources": None}), all_bindings=older))
+
     def test_superseded_only_with_its_pair(self):
         state = _fact_row()
         verdict = call(COMPANY, "notion-update-page", _props(Status="Superseded"), _known("Facts & Beliefs", state))
@@ -2167,6 +2363,7 @@ class TestV3FactsAndTakes(Base):
         self.assertDenied(call(COMPANY, "notion-update-page", _props(Status="Active"), _known("Facts & Beliefs", _fact_row(Status="Superseded"))), "write-rule")
         self.assertDenied(call(COMPANY, "notion-update-page", _props(Statement="The day rate is 700 EUR."), _known("Facts & Beliefs", state)), "write-rule")
         self.assertDenied(call(COMPANY, "notion-update-page", _props(Kind="Bet"), _known("Facts & Beliefs", state)), "write-rule")
+        self.assertAllowed(call(COMPANY, "notion-update-page", _props(**{"Compiled?": True}), _known("Facts & Beliefs", state)))
 
     def test_a_status_change_needs_the_row_read(self):
         self.assertDenied(call(COMPANY, "notion-update-page", _props(Status="Superseded"), _known("Facts & Beliefs", {}, complete=False)), "unseen-row")
@@ -2175,6 +2372,24 @@ class TestV3FactsAndTakes(Base):
 
 class TestV3DecisionsRegister(Base):
     """An Accepted decision is not rewritten; a new decision supersedes it."""
+
+    def test_a_new_one_is_accepted_or_waits(self):
+        """With no Status it reads as an imported row nobody reviewed, and no view asks anyone to settle it."""
+        for connection, row in ((COMPANY, _decision_row()), (PERSONAL, dict({k: v for k, v in _decision_row().items() if k not in ("Access", "Sensitive", "Projects")},
+                                                                            Dossiers=[PROJECT]))):
+            for status in (None, "Superseded", "Rejected"):
+                with self.subTest(connection, status=status):
+                    verdict = _create_row(connection, "Decisions", {k: v for k, v in dict(row, Status=status).items() if v is not None})
+                    self.assertDenied(verdict, "write-rule")
+                    for words in ("Status Accepted or Proposed", "a refusal is itself a decision", "created first"):
+                        self.assertIn(words, verdict.reason)
+            for status in ("Accepted", "Proposed"):
+                self.assertAllowed(_create_row(connection, "Decisions", dict(row, Status=status)))
+        self.assertNotIn("write-rule", _create_row(COMPANY, "Decisions", _decision_row(Status=None, **{"Imported status": "Active"}), context=dict(IMPORT)).checks)
+        older = bindings(company=company_binding(pack_version="3.0.5"))
+        row = _decision_row(Evidence=[new_id("de02")], **{"Evidence sources": None})
+        self.assertDenied(_create_row(COMPANY, "Decisions", dict(row, Status="Rejected"), all_bindings=older), "write-rule")
+        self.assertAllowed(_create_row(COMPANY, "Decisions", row, all_bindings=older))
 
     def test_an_accepted_decision_is_kept(self):
         state = _decision_row()
@@ -2199,7 +2414,7 @@ class TestV3DecisionsRegister(Base):
         for status in ("Rejected", "Proposed"):
             self.assertAllowed(call(COMPANY, "notion-update-page", _props(Status=status), _known("Decisions", _decision_row(Status="Proposed"))))
         self.assertAllowed(call(COMPANY, "notion-update-page", _props(Title="Reworded"), _known("Decisions", _decision_row(Status="Proposed"))))
-        imported = _decision_row(Status=None, **{"Imported status": "Active", "Decided by": None, "Evidence": None})  # a person's review of what was held
+        imported = _decision_row(Status=None, **{"Imported status": "Active", "Decided by": None, "Evidence sources": None})  # a person's review of what was held
         self.assertAllowed(call(COMPANY, "notion-update-page", _props(Status="Accepted"), _known("Decisions", imported)))
         self.assertDenied(call(COMPANY, "notion-update-page", _props(Title="x"), _known("Decisions", {"Title": "y"}, complete=False)), "unseen-row")
 
@@ -2234,6 +2449,49 @@ class TestV3DecisionsRegister(Base):
         self.assertAllowed(call(COMPANY, "notion-restore-version", {"page": ROW, "version": "v"}, target("Proposed")))
 
 
+class TestADateInTheCompiledTruth(Base):
+    def test_a_line_that_starts_with_a_date_is_text(self):
+        """Notion's present Markdown writes a date mention ``<date start="…" />``: read as a block, it ended the text there, and an edit that changed
+        that line was refused as one that removes a block."""
+        text = "The shop is live.\n<date start=\"2026-12-14\" /> is the day it opened.\nInes runs it."
+        page = "## Compiled truth\n%s\n<callout icon=\"📝\">\nLog\n</callout>\n" % text
+        self.assertEqual(checks.compiled_truth_text(page), text)
+
+
+class TestWhatIsPutRight(Base):
+    """reference/corrections.md: what was recorded wrongly, or for a day to come that moves. The guard takes each gesture it names."""
+
+    def sent(self, database, state, successor=None, **write):
+        context = _known(database, state)
+        if successor:  # a row this session wrote names this one in its Supersedes
+            context["superseded_by"] = {ROW.replace("-", ""): [successor]}
+            context["row"] = lambda ident: {"database": database, "properties": {"Status": "Accepted", "Title": "The new one.", "Owner": [OWNER]}}
+        return call(COMPANY, "notion-update-page", _props(**write), context)
+
+    def test_a_fact_whose_day_to_come_was_wrong(self):
+        coming = _fact_row(Statement="The rent is 1,010 EUR.", **{"date:Valid from:start": None, "Valid from": "2099-03-01"})
+        self.assertAllowed(self.sent("Facts & Beliefs", coming, Status="Retracted"))
+        today = _fact_row(Statement="The rent is 950 EUR.", **{"Valid to": "2099-02-28"})
+        self.assertAllowed(self.sent("Facts & Beliefs", today, **{"date:Valid to:start": "2099-03-31"}))
+
+    def test_the_day_of_a_withdrawn_value_is_not_given(self):
+        """Two rows name the present value in their Supersedes, the first since Retracted: the refusal gives the day of the one that follows."""
+        wrong, right = new_id("fa21"), new_id("fa22")
+        context = _known("Facts & Beliefs", _fact_row(Statement="The rent is 950 EUR."))
+        context["superseded_by"] = {ROW.replace("-", ""): [wrong, right]}
+        rows = {wrong: ("Retracted", "2099-03-01"), right: ("Active", "2099-04-01")}
+        context["row"] = lambda ident: {"database": "Facts & Beliefs", "properties": dict(zip(("Status", "Valid from"), next(v for k, v in rows.items() if checks.normalize_id(k) == checks.normalize_id(ident))))}
+        verdict = call(COMPANY, "notion-update-page", _props(Status="Superseded"), context)
+        self.assertDenied(verdict, "write-rule")
+        self.assertIn("the day before 2099-04-01", verdict.reason)
+
+    def test_a_decision_recorded_wrongly_or_whose_day_moves(self):
+        row = _decision_row(Owner=[OWNER])
+        self.assertDenied(self.sent("Decisions", row, Status="Superseded"), "write-rule")  # the right one is written first
+        self.assertAllowed(self.sent("Decisions", row, successor=new_id("dd01"), Status="Superseded"))
+        self.assertAllowed(self.sent("Decisions", dict(row, **{"Valid until": "2099-02-28"}), successor=new_id("dd01"), **{"date:Valid until:start": "2099-03-31"}))
+
+
 class TestDecisionAccountable(Base):
     """A decision becomes Accepted with who took it and its evidence, whatever the row held before; a Proposed one waits for
     them. A workspace whose pack had no such property yet is not held to it."""
@@ -2242,12 +2500,12 @@ class TestDecisionAccountable(Base):
         for database, connection, row in (("Decisions", COMPANY, _decision_row()), ("Decisions", PERSONAL, dict(
                 {k: v for k, v in _decision_row().items() if k not in ("Access", "Sensitive", "Projects")}, Dossiers=[PROJECT]))):
             self.assertAllowed(_create_row(connection, database, row))
-            for missing in ("Decided by", "Evidence"):
+            for missing in ("Decided by", "Evidence sources"):
                 with self.subTest(connection=connection, missing=missing):
                     short = {k: v for k, v in row.items() if k != missing}
                     verdict = _create_row(connection, database, short)
                     self.assertDenied(verdict, "decision-record")
-                    self.assertIn("without its %s" % missing, verdict.reason)
+                    self.assertIn("without its %s" % ("evidence" if missing == "Evidence sources" else missing), verdict.reason)
                     self.assertIn("write it Proposed", verdict.reason)
                     self.assertAllowed(_create_row(connection, database, dict(short, Status="Proposed")))
                     waiting = dict(short, Status="Proposed")
@@ -2264,14 +2522,26 @@ class TestDecisionAccountable(Base):
         self.assertIn("needs Relationship: one of « Family », « Friend »", verdict.reason)
 
     def test_what_the_session_did_not_read_of_the_row_is_not_called_missing(self):
-        verdict = call(COMPANY, "notion-update-page", _props(Status="Accepted"), _known("Decisions", {"Status": "Proposed", "Evidence": [new_id("de02")]}, complete=False))
+        verdict = call(COMPANY, "notion-update-page", _props(Status="Accepted"), _known("Decisions", {"Status": "Proposed", "Evidence meeting": [new_id("de02")]}, complete=False))
         self.assertDenied(verdict, "unseen-row")
-        self.assertIn("the present Decided by of", verdict.reason)
+        self.assertIn("the present Decided by and Scope and Why of", verdict.reason)
 
     def test_an_older_workspace_is_asked_only_what_it_has(self):
         older = bindings(company=company_binding(pack_version="3.0.5"))
-        self.assertAllowed(_create_row(COMPANY, "Decisions", _decision_row(**{"Decided by": None}), all_bindings=older))
-        self.assertDenied(_create_row(COMPANY, "Decisions", _decision_row(Evidence=None), all_bindings=older), "decision-record")
+        row = _decision_row(Evidence=[new_id("de02")], **{"Evidence sources": None})
+        self.assertAllowed(_create_row(COMPANY, "Decisions", dict(row, **{"Decided by": []}), all_bindings=older))
+        verdict = _create_row(COMPANY, "Decisions", dict(row, Evidence=[]), all_bindings=older)
+        self.assertDenied(verdict, "decision-record")
+        self.assertIn("Its evidence is Evidence, the Timeline / Evidence row", verdict.reason)
+
+    def test_any_of_the_three_says_where_it_comes_from(self):
+        for evidence in ("Evidence sources", "Evidence meeting", "Evidence"):  # its source, its meeting, or an event that matters by itself
+            row = _decision_row(**dict({"Evidence sources": None}, **{evidence: [new_id("de02")]}))
+            self.assertAllowed(_create_row(COMPANY, "Decisions", row))
+
+    def test_an_accepted_one_is_ticked_once_the_page_says_it(self):
+        self.assertAllowed(call(COMPANY, "notion-update-page", _props(**{"Compiled?": True}), _known("Decisions", _decision_row())))
+        self.assertDenied(call(COMPANY, "notion-update-page", _props(**{"date:Valid until:start": "2027-01-31"}), _known("Decisions", _decision_row())), "write-rule")
 
 
 class TestDecisionScopedWithItsWhy(Base):
@@ -2296,6 +2566,14 @@ class TestDecisionScopedWithItsWhy(Base):
             with self.subTest(value):
                 self.assertDenied(_create_row(COMPANY, "Decisions", _decision_row(Why=value)), "decision-scope")
 
+    def test_a_decision_given_without_a_reason_is_recorded_saying_so(self):
+        """Nobody is made to invent one, and the decision is not left out for want of it."""
+        for value in ("none", "unknown"):
+            verdict = _create_row(COMPANY, "Decisions", _decision_row(Why=value))
+            self.assertDenied(verdict, "decision-scope")
+            self.assertIn("with no reason given, it says that none was, with the circumstances known, and the row is written all the same", verdict.reason)
+        self.assertAllowed(_create_row(COMPANY, "Decisions", _decision_row(Why="No reason was given. Said while going through the order of 12 June, for that order only.")))
+
     def test_a_scoped_row_with_its_why_passes(self):
         self.assertAllowed(_create_row(COMPANY, "Decisions", _decision_row(Scope="This question", Status="Proposed")))
 
@@ -2312,10 +2590,24 @@ class TestDecisionScopedWithItsWhy(Base):
 
     def test_a_workspace_built_before_3_0_5_is_asked_its_scope_only(self):
         older = bindings(company=company_binding(pack_version="3.0.4"))
-        self.assertAllowed(_create_row(COMPANY, "Decisions", _decision_row(Why=None), all_bindings=older))
+        self.assertAllowed(_create_row(COMPANY, "Decisions", _decision_row(Why=None, Evidence=[new_id("de02")]), all_bindings=older))
         self.assertDenied(_create_row(COMPANY, "Decisions", _decision_row(Scope=None, Why=None), all_bindings=older), "decision-scope")
         newer = bindings(company=company_binding(pack_version="3.0.5"))
         self.assertDenied(_create_row(COMPANY, "Decisions", _decision_row(Why=None), all_bindings=newer), "decision-scope")
+
+    def test_a_proposed_decision_is_not_accepted_without_them(self):
+        """A row a person or an earlier tool left Proposed with neither was put to the person, and became Accepted on their yes."""
+        for missing in ("Scope", "Why"):
+            with self.subTest(missing):
+                waiting = _decision_row(Status="Proposed", **{missing: None})
+                verdict = call(COMPANY, "notion-update-page", _props(Status="Accepted"), _known("Decisions", waiting))
+                self.assertDenied(verdict, "decision-scope")
+                self.assertIn("needs its %s" % missing, verdict.reason)
+                filled = {"Scope": "This entity", "Why": "Asked by the client on 14-12-2026; it holds for this client alone."}[missing]
+                verdict = call(COMPANY, "notion-update-page", _props(**{"Status": "Accepted", missing: filled}), _known("Decisions", waiting))
+                self.assertEqual((verdict.outcome, verdict.checks), (ASK, {"decision-accepted"}), verdict.reason)
+        unread = call(COMPANY, "notion-update-page", _props(Status="Accepted"), _known("Decisions", {k: v for k, v in _decision_row(Status="Proposed").items() if k != "Why"}, complete=False))
+        self.assertDenied(unread, "unseen-row")
 
     def test_an_update_of_a_proposed_decision_is_not_a_create(self):
         self.assertAllowed(call(COMPANY, "notion-update-page", _props(Title="Reworded"), _known("Decisions", _decision_row(Status="Proposed", Why=None))))
@@ -2340,146 +2632,144 @@ class TestTheVideoModule(Base):
         self.assertDenied(update(COMPANY, {"Stage": "Won"}, all_bindings=bindings(company=company_binding(modules=["content", "wiki"]))), "module-off")
 
 
-class TestV3AgentMemory(Base):
-    """An Agent Memory row carries its Scope and its agent. Its title names the lesson, its page holds it: the person present says yes
-    to that text once, as the row is created Active, and sees it again only when it changes or when the row had waited To validate."""
+class TestDocuments(Base):
+    """A document says how finished its text is: a session enters it Draft or To validate, a person agrees to it, and an agent's
+    change to a text a person agreed to, or that went out, comes back to them. The table of what was sent takes its lines freely."""
 
-    TEXT = "« Never send a client an attachment over 10 MB. » (Nadia, 14-12-2026)\n\nThe mail server of the bakery refused the shop photos."
+    TEXT = "## Scope\n\nThree visits, then a report."
+    SENT = "## Versions sent\n\n| Version | Date | To | File | Answer |\n|---|---|---|---|---|"
 
     def row(self, **over):
-        row = {"Observation": "Attachments to clients", "Scope": "Global", "Agent": [REGISTRY_ROW],
-               "Kind": "Lesson", "Status": "To validate", "Access": [OWNER], "Sensitive": "None", "Author": [OWNER], "Written by": "Agent"}
-        row.update(over)
-        return {k: v for k, v in row.items() if v is not None}
+        return _v3_record(**dict({"Title": "Estimate, bakery website", "Kind": "Estimate", "Status": "To validate"}, **over))
 
-    def test_a_lesson_to_validate(self):
-        self.assertAllowed(_create_row(COMPANY, "Agent Memory", self.row(), content=self.TEXT))
-        self.assertAllowed(_create_row(PERSONAL, "Agent Memory", {k: v for k, v in self.row().items() if k not in ("Access", "Sensitive")}, content=self.TEXT))
+    def known(self, status, **over):
+        return _known("Documents", self.row(Status=status, **over))
 
-    def test_its_page_holds_the_lesson(self):
-        for content in ("", "  \n", "<empty-block/>", "-", "TBD."):
-            with self.subTest(content):
-                verdict = _create_row(COMPANY, "Agent Memory", self.row(), content=content)
-                self.assertDenied(verdict, "write-rule")
-                for words in ("has an empty page", "the lesson itself is the text of its page", "content, the lesson reworded for the agent that will apply it"):
-                    self.assertIn(words, verdict.reason)
-        for pack in (COMPANY, PERSONAL):  # the import is a script with its own read-backs
-            self.assertNotIn("write-rule", _create_row(pack, "Agent Memory", self.row(), context={"run": "import"}).checks)
-
-    def test_its_title_is_short_enough_to_be_one(self):
-        """Counted in characters, as a list shows them, an accent being one."""
-        self.assertAllowed(_create_row(COMPANY, "Agent Memory", self.row(Observation="é" * 80), content=self.TEXT))
-        verdict = _create_row(COMPANY, "Agent Memory", self.row(Observation="é" * 81), content=self.TEXT)
-        self.assertDenied(verdict, "write-rule")
-        self.assertIn("has a title of 81 characters", verdict.reason)
-        self.assertIn("80 characters at most", verdict.reason)
-        both = _create_row(COMPANY, "Agent Memory", self.row(Observation="Never do that again. " * 6))
-        self.assertIn("characters and has an empty page", both.reason)
-
-    def test_its_agent_its_scope_and_to_validate(self):
-        for over, words in (({"Agent": None}, "Agent missing"), ({"Status": "Superseded"}, "Status Active or To validate"),
-                            ({"Agent": None, "Status": "Active"}, "Agent missing")):
-            with self.subTest(over):
-                verdict = _create_row(COMPANY, "Agent Memory", self.row(**over), content=self.TEXT)
-                self.assertDenied(verdict, "write-rule")
-                self.assertIn(words, verdict.reason)
-        self.assertDenied(_create_row(COMPANY, "Agent Memory", self.row(Scope=None), content=self.TEXT), "required")
-
-    def test_a_new_lesson_is_put_whole_to_the_person_once(self):
-        for pack, row in ((COMPANY, self.row(Status="Active")),
-                          (PERSONAL, {k: v for k, v in self.row(Status="Active").items() if k not in ("Access", "Sensitive")})):
-            verdict = _create_row(pack, "Agent Memory", row, content=self.TEXT)
-            self.assertEqual((verdict.outcome, verdict.checks), (ASK, {"lesson-active"}), verdict.reason)
-            for words in ("the new row « Attachments to clients » enters Active: other agents then follow it (Scope Global)",
-                          "The mail server of the bakery refused the shop photos. »", "With nobody to answer, the same row is sent with Status To validate, and the last message quotes its whole text"):
-                self.assertIn(words, verdict.reason)
-        self.assertNotIn("lesson-active", _create_row(COMPANY, "Agent Memory", self.row(Status="Active"), content=self.TEXT, context={"run": "import"}).checks)
-        self.assertDenied(_create_row(COMPANY, "Agent Memory", self.row(Status="Active"), content=""), "write-rule")
-
-    def test_the_question_can_show_the_whole_of_it(self):
-        self.assertEqual(_create_row(COMPANY, "Agent Memory", self.row(Status="Active"), content="a" * 3000).outcome, ASK)
-        verdict = _create_row(COMPANY, "Agent Memory", self.row(Status="Active"), content="a" * 3001)
-        self.assertDenied(verdict, "write-rule")
-        self.assertIn("this text has 3001 characters", verdict.reason)
-        self.assertAllowed(_create_row(COMPANY, "Agent Memory", self.row(), content="a" * 3001))
-        source = {"data_source_id": bindings()[COMPANY]["databases"]["Agent Memory"]["data_source_id"]}
-        two = [{"properties": self.row(Status="Active", Observation=name), "content": self.TEXT + name} for name in ("Attachments", "Dates")]
-        verdict = call(COMPANY, "notion-create-pages", {"parent": source, "pages": two})
-        self.assertDenied(verdict, "write-rule")
-        self.assertIn("this call holds 2 rows", verdict.reason)
-
-    def known(self, status, text=TEXT, **over):
-        """The row as the session knows it; ``text`` None: its page was not read."""
-        return _known("Agent Memory", self.row(Status=status, **over), **({} if text is None else {"text": text}))
+    def edit(self, status, *pairs, **over):
+        updates = [{"old_str": old, "new_str": new} for old, new in pairs or [("Three visits", "Four visits")]]
+        return call(COMPANY, "notion-update-page", {"page_id": ROW, "command": "update_content", "content_updates": updates}, self.known(status, **over))
 
     def change(self, status, **write):
         return call(COMPANY, "notion-update-page", _props(**write), self.known(status))
 
-    def test_it_becomes_active_with_the_persons_yes(self):
-        verdict = self.change("To validate", Status="Active")
-        self.assertEqual(verdict.outcome, ASK, verdict.reason)
-        self.assertEqual(verdict.checks, {"lesson-active"})
-        self.assertIn("the row « Attachments to clients » goes to Active", verdict.reason)
-        self.assertIn("Scope Global", verdict.reason)
-        self.assertIn('Its text: « " Never send a client an attachment over 10 MB. " (Nadia, 14-12-2026) The mail server of the bakery refused the '
-                      'shop photos. ».', verdict.reason)
+    def test_it_enters_draft_or_to_validate(self):
+        personal = {k: v for k, v in self.row().items() if k not in ("Access", "Sensitive", "Projects")}
+        self.assertAllowed(_create_row(PERSONAL, "Documents", dict(personal, Dossiers=[PROJECT]), content=self.TEXT))
+        for status in ("Draft", "To validate"):
+            self.assertAllowed(_create_row(COMPANY, "Documents", self.row(Status=status), content=self.TEXT))
+        for status in ("Validated", "Sent", "Archived"):
+            with self.subTest(status):
+                verdict = _create_row(COMPANY, "Documents", self.row(Status=status), content=self.TEXT)
+                self.assertDenied(verdict, "write-rule")
+                self.assertIn("a document enters as Draft (being written) or To validate", verdict.reason)
+                self.assertNotIn("write-rule", _create_row(COMPANY, "Documents", self.row(Status=status), context={"run": "import"}).checks)
 
-    def test_the_person_sees_the_text_so_the_session_reads_it_first(self):
-        verdict = call(COMPANY, "notion-update-page", _props(Status="Active"), self.known("To validate", text=None))
-        self.assertDenied(verdict, "unseen-row")
-        self.assertIn("the text of the row 'Attachments to clients' is not known", verdict.reason)
-        self.assertIn("notion-fetch", verdict.reason)
-        whole = "Never send a client an attachment over 10 MB: put it on the shared folder and send the link, with the date it expires."
-        verdict = call(COMPANY, "notion-update-page", _props(Status="Active"), self.known("To validate", text="", Observation=whole))
-        self.assertEqual(verdict.outcome, ASK, verdict.reason)  # a row written before: its title is the whole lesson
-        self.assertIn("the row « %s »" % whole, verdict.reason)
-        self.assertIn("Its page is empty: its title is all it says.", verdict.reason)
+    def test_it_says_what_it_is_and_what_it_is_about(self):
+        for missing in ("Kind", "Status", "Title"):
+            with self.subTest(missing):
+                self.assertDenied(_create_row(COMPANY, "Documents", self.row(**{missing: None})), "required")
+        self.assertDenied(_create_row(COMPANY, "Documents", self.row(Projects=None)), "required")
 
-    def test_a_long_text_is_cut_and_says_where_the_rest_is(self):
-        reason = call(COMPANY, "notion-update-page", _props(Status="Active"), self.known("To validate", text="word " * 1000)).reason
-        self.assertIn("its first 3000 characters of 4999; the whole is on https://app.notion.com/p/%s" % checks.normalize_id(ROW), reason)
-        self.assertLess(len(reason), 3500)
+    def test_a_person_validates_it(self):
+        verdict = self.change("To validate", Status="Validated")
+        self.assertEqual((verdict.outcome, verdict.checks), (ASK, {"document-validated"}), verdict.reason)
+        for words in ("« Estimate, bakery website » https://app.notion.com/p/%s becomes Validated" % checks.normalize_id(ROW),
+                      "with no one there it stays To validate, and the last message gives its link"):
+            self.assertIn(words, verdict.reason)
+        self.assertAllowed(self.change("Validated", Status="Validated"))
+        self.assertAllowed(self.change("Validated", Status="Sent"))
+        self.assertDenied(update(COMPANY, {"Status": "Validated"}), "unseen-row")
 
-    def test_an_active_lesson_keeps_its_meaning_without_a_yes(self):
-        for write in ({"Observation": "Attachments go through at any size."}, {"Scope": "Person", "Person": [OWNER]}, {"Kind": "Guardrail"}):
-            with self.subTest(write):
-                self.assertEqual(self.change("Active", **write).outcome, ASK)
-                self.assertAllowed(self.change("To validate", **write))
+    def test_sent_comes_after_validated(self):
+        """A draft marked Sent said that a person had agreed to a text nobody had read."""
+        for status in ("Draft", "To validate", "Archived"):
+            with self.subTest(status):
+                verdict = self.change(status, Status="Sent")
+                self.assertDenied(verdict, "write-rule")
+                for words in ("from %s" % status, "Sent comes after Validated", "Status Validated first, which the guard puts to the person present", "« Versions sent »"):
+                    self.assertIn(words, verdict.reason)
+        for status in ("Validated", "Sent"):
+            self.assertAllowed(self.change(status, Status="Sent"))
+        for unread in (update(COMPANY, {"Status": "Sent"}), call(COMPANY, "notion-update-page", _props(Status="Sent"), _known("Documents", {"Title": "x"}, complete=False))):
+            self.assertDenied(unread, "unseen-row")
+        personal = {k: v for k, v in self.row(Status="Draft").items() if k not in ("Access", "Sensitive", "Projects")}
+        self.assertDenied(call(PERSONAL, "notion-update-page", _props(Status="Sent"), _known("Documents", personal)), "write-rule")
+        self.assertAllowed(call(COMPANY, "notion-update-page", _props(Status="Sent"), dict(self.known("Draft"), run="import")))
 
-    def test_the_text_of_an_active_lesson_changes_with_a_yes_to_that_change(self):
-        for edit, words in (({"command": "replace_content", "new_str": "Any size."}, "Its new text: « Any size. »"),
-                            ({"command": "insert_content", "content": "Or a link."}, "Added to its text: « Or a link. »"),
-                            ({"command": "update_content", "content_updates": [{"old_str": "10 MB", "new_str": "20 MB"}]}, "« 10 MB » becomes « 20 MB »"),
-                            ({"command": "apply_template", "template_id": new_id("7e77")}, "this question cannot show")):
-            with self.subTest(edit["command"]):
-                edit = dict(edit, page_id=ROW)
-                verdict = call(COMPANY, "notion-update-page", edit, self.known("Active"))
-                self.assertEqual((verdict.outcome, verdict.checks), (ASK, {"lesson-active"}), verdict.reason)
-                self.assertIn(words, verdict.reason)
-                self.assertDenied(call(COMPANY, "notion-update-page", edit, self.known("Active", text=None)), "unseen-row")
-                self.assertAllowed(call(COMPANY, "notion-update-page", edit, self.known("To validate", text=None)))
+    def test_a_text_a_person_agreed_to_comes_back_to_them_when_it_changes(self):
+        for status in ("Validated", "Sent"):
+            with self.subTest(status):
+                verdict = self.edit(status)
+                self.assertDenied(verdict, "write-rule")
+                self.assertIn("its Status to To validate first (update_properties), then the same change again", verdict.reason)
+                self.assertAllowed(self.change(status, Status="To validate"))
+        for status in ("Draft", "To validate"):
+            self.assertAllowed(self.edit(status))
+        self.assertDenied(call(COMPANY, "notion-update-page", {"page_id": ROW, "command": "replace_content", "new_str": "Nothing."}, self.known("Validated")), "write-rule")
 
-    def test_a_tool_that_asks_nothing_does_not_change_an_active_lesson(self):
-        def restore(status):
-            known = self.known(status)["pages"][ROW] if status else dict(self.known("Active")["pages"][ROW], complete=False, properties={"Observation": "x"})
-            return call(COMPANY, "notion-restore-version", {"page": ROW, "version": "v"}, {"targets": {ROW: known}})
-        self.assertDenied(restore("Active"), "entity-target")
-        self.assertDenied(restore(None), "entity-target")  # its Status was not read
-        self.assertAllowed(restore("To validate"))
-        self.assertAllowed(restore("Superseded"))
+    def test_a_line_of_what_was_sent_changes_no_status(self):
+        line = "\n| 2 | 2026-12-14 | Nadia | https://files.example.com/estimate-2.pdf | |"
+        for status in ("Validated", "Sent"):
+            self.assertAllowed(self.edit(status, (self.SENT, self.SENT + line)))
+            self.assertAllowed(call(COMPANY, "notion-update-page", {"page_id": ROW, "command": "insert_content", "content": self.SENT + line}, self.known(status)))
+            self.assertDenied(self.edit(status, (self.SENT, self.SENT + line), ("Three visits", "Four visits")), "write-rule")
+            amended = self.SENT + line + "\n\n## Scope, amended\n\nTen visits, 9,000 EUR."
+            self.assertDenied(self.edit(status, (self.SENT, amended)), "write-rule")  # under the table, a text nobody agreed to
+            self.assertDenied(call(COMPANY, "notion-update-page", {"page_id": ROW, "command": "insert_content", "content": amended}, self.known(status)), "write-rule")
 
-    def test_a_lesson_is_retired_without_a_question(self):
-        self.assertAllowed(self.change("Active", Status="Superseded"))
-        self.assertAllowed(self.change("Active", Status="Active"))
+    def test_the_table_as_a_fetch_gives_it_takes_its_line_and_nothing_else(self):
+        table = '## Versions sent\n<table header-row="true">\n<tr>\n<td>Version</td>\n</tr>\n%s</table>\nVersion 1: 7,900 EUR.'
+        self.assertAllowed(self.edit("Sent", (table % "", table % "<tr>\n<td>2</td>\n</tr>\n")))
+        self.assertDenied(self.edit("Sent", (table % "", (table % "").replace("7,900", "9,000"))), "write-rule")
 
-    def test_a_lesson_never_read_is_not_made_active(self):
-        self.assertDenied(call(COMPANY, "notion-update-page", _props(Status="Active"),
-                               _known("Agent Memory", {"Observation": "x", "Access": [OWNER], "Sensitive": "None"}, complete=False)), "unseen-row")
-        self.assertDenied(update(COMPANY, {"Status": "Active"}), "unseen-row")
+    def test_its_file_is_its_text(self):
+        """A presentation or a video is its File: another one on a Validated row is another document than the one agreed to."""
+        old, new = "https://files.example.com/deck-1.pptx", "https://files.example.com/deck-2.pptx"
+        for status in ("Validated", "Sent"):
+            with self.subTest(status):
+                change = lambda **write: call(COMPANY, "notion-update-page", _props(**write), self.known(status, File=old))  # noqa: E731,B023
+                verdict = change(File=new)
+                self.assertDenied(verdict, "write-rule")
+                self.assertIn("its Status to To validate", verdict.reason)
+                self.assertAllowed(change(File=new, Status="To validate"))
+                self.assertAllowed(change(File=old, Recipient="Nadia"))
+        self.assertAllowed(call(COMPANY, "notion-update-page", _props(File=new), self.known("Draft", File=old)))
 
-    def test_a_suggested_change_is_the_persons_to_accept_in_notion(self):
-        suggestion = {"page_id": ROW, "property_name": "Observation", "old_text": "10 MB", "new_text": "20 MB"}
-        self.assertAllowed(call(COMPANY, "notion-create-suggested-edit", suggestion, self.known("Active")))
+    def test_a_persons_own_document_is_proposed_a_change(self):
+        verdict = self.edit("Draft", **{"Written by": "Person"})
+        self.assertDenied(verdict, "own-page")
+        self.assertIn("notion-create-suggested-edit", verdict.reason)
+        renamed = call(COMPANY, "notion-update-page", _props(Title="Another title"), self.known("Draft", **{"Written by": "Person"}))
+        self.assertDenied(renamed, "own-page")
+        suggestion = {"page_id": ROW, "property_name": "Title", "old_text": "bakery", "new_text": "shop"}
+        for status in ("Draft", "Validated"):
+            self.assertAllowed(call(COMPANY, "notion-create-suggested-edit", suggestion, self.known(status, **{"Written by": "Person"})))
+
+    def test_a_tool_that_asks_nothing_does_not_undo_a_validation(self):
+        """What was sent is kept as what was agreed to: the Trash, an older version and a move ask nobody."""
+        for tool, sent in (("notion-restore-version", {"page": ROW, "version": "v"}), ("notion-delete-pages", {"page_ids": [ROW]}),
+                           ("notion-move-pages", {"page_or_database_ids": [ROW], "new_parent": {"page_id": fixtures.COMPANY_PROJECT_ROW}})):
+            target = lambda status: call(COMPANY, tool, sent, {"markers": ["write"], "targets": {ROW: self.known(status)["pages"][ROW]}})  # noqa: E731,B023
+            for status in ("Validated", "Sent"):
+                with self.subTest(tool, status=status):
+                    verdict = target(status)
+                    self.assertDenied(verdict, "entity-target")
+                    self.assertIn("validated or that was sent", verdict.reason)
+            self.assertAllowed(target("Draft"))
+
+
+class TestAgentMemoryIsClosed(Base):
+    """Packs 3.1.0: the base of agents' lessons takes no row; the rows a workspace built before still holds stay readable."""
+
+    def test_no_session_writes_there(self):
+        older = company_binding()
+        older["databases"]["Agent Memory"] = {"data_source_id": new_id("a6e7"), "database_id": new_id("a6e8")}
+        every = bindings(company=older)
+        source = {"data_source_id": older["databases"]["Agent Memory"]["data_source_id"]}
+        verdict = call(COMPANY, "notion-create-pages", {"parent": source, "pages": [{"properties": {"Observation": "Dates"}, "content": "Say the year."}]}, all_bindings=every)
+        self.assertDenied(verdict, "emptied-database")
+        for words in ("Agent Memory is closed", "its rows stay readable", "Decisions", "repository"):
+            self.assertIn(words, verdict.reason)
 
 
 class TestV3CompiledTruth(Base):
@@ -2494,6 +2784,13 @@ class TestV3CompiledTruth(Base):
             {"old_str": "%s\nOld text." % heading, "new_str": "%s\n%s" % (heading, text_or_updates)}]
         return call(COMPANY, "notion-update-page", {"page_id": ROW, "command": "update_content", "content_updates": updates},
                     {"pages": {ROW: known}})
+
+    def test_a_link_counts_for_its_words(self):
+        """Each value links the row it comes from: the cap holds what a reader sees, not the addresses."""
+        link = "[5,400 EUR](https://app.notion.com/p/%s)" % ("a" * 32)
+        self.assertEqual(checks.compiled_truth_bytes("The price is %s." % link), len("The price is [5,400 EUR]."))
+        self.assertAllowed(self.entity("a" * 2000 + " " + link))
+        self.assertDenied(self.entity("a" * 2040 + " " + link), "compiled-truth-size")
 
     def test_the_cap_in_bytes(self):
         self.assertAllowed(self.entity("a" * 2048))
@@ -2579,7 +2876,7 @@ class TestV3BetResolution(Base):
     def test_confidence_and_holder_organization_on_a_new_row(self):
         self.assertAllowed(_create_row(COMPANY, "Facts & Beliefs", _fact_row(Kind="Take", Confidence=0.8, Weight=0.7, **{"Holder organization": [ORG]})))
         self.assertAllowed(_create_row(PERSONAL, "Facts & Beliefs", {"Dossiers": [DOSSIER], "Author": [OWNER], "Written by": "Agent",
-                                                                    "Statement": "The lease ends in June.", "Kind": "Fact", "Status": "Active",
+                                                                    "Statement": "The lease ends in June.", "Kind": "Fact", "Status": "Active", "Evidence sources": [SOURCE],
                                                                     "Confidence": 1, "date:Valid from:start": "2026-12-14"}))
         self.assertDenied(_create_row(COMPANY, "Facts & Beliefs", _fact_row(Confidence=1.2)), "pack-rule")
 
@@ -2709,7 +3006,7 @@ class TestHistoryRefusalsTeachTheTimeline(Base):
                                 {"parent_page": self.SUBJECT}))
 
 
-# A second timeline row for one event, and a doubt written as evidence: refused with their fix.
+# A second timeline row for one event: refused with its fix.
 
 MEETING = new_id("ee01")
 OTHER_SOURCE = new_id("ee02")
@@ -2728,38 +3025,60 @@ def _written(properties, page_id=None):
 
 
 class TestV3OneTimelineRowPerSource(Base):
-    """One meeting gives one Timeline row on an entity, not a Fact row and a Decision row: that row holds the event, and its
-    decision and fact hang on it. Keyed on the source and a shared entity, never on the source alone: two rows of one
+    """One meeting gives one Timeline row on an entity, for what happened there beside its decisions and its values, which are rows of
+    their own registers. Keyed on the source and a shared entity, never on the source alone: two rows of one
     conversation, one on the shop and one on its client, must both pass. Only rows this session created count: a new row may
     cite a meeting an older row already cites."""
 
     FACT = _timeline_row(**{"Evidence sources": None, "Evidence meeting": [MEETING], "Title": "The client wants the app in the second half of 2027"})
+    SECOND = dict(FACT, Title="The client's team visited the shop")
     DECISION = dict(FACT, Action="Decision", Title="Nothing starts before the quote is signed")
 
     def test_a_second_row_for_the_same_meeting_and_entity_in_one_call_is_refused(self):
-        verdict = _timeline_create((self.FACT, "Source: the meeting"), (self.DECISION, "Source: the meeting"))
+        verdict = _timeline_create((self.FACT, "Source: the meeting"), (self.SECOND, "Source: the meeting"))
         self.assertDenied(verdict, "one-row-per-source")
-        # Neither row is written yet: the fix is one row holding both, the decision's words in its body.
-        for words in ("The client wants the app in the second half of 2027", "one event is one Timeline row",
-                      "send the call again with one row for that source and entity, its body holding all that was said there",
-                      "the decision then a Decisions row whose Evidence is that row", "Who acts"):
+        # Neither row is written yet: the fix is one row holding both.
+        for words in ("The client wants the app in the second half of 2027", "all that one source tells of an entity is one Timeline row",
+                      "send the call again with one row for that source and entity, its body holding all that happened there",
+                      "a decision is a Decisions row", "each cites the source itself", "Who acts"):
             self.assertIn(words, verdict.reason)
         self.assertNotIn("without this row", verdict.reason)  # dropping the second row would drop what it held
 
     def test_a_second_row_after_one_this_session_wrote_is_refused(self):
         first = new_id("ee04")
-        verdict = _timeline_create((self.DECISION, ""), context={"created_rows": [_written(self.FACT, first)]})
+        verdict = _timeline_create((self.SECOND, ""), context={"created_rows": [_written(self.FACT, first)]})
         self.assertDenied(verdict, "one-row-per-source")
         self.assertIn(first.replace("-", ""), verdict.reason)  # the row the session wrote, by its link
-        for words in ("a Decisions row whose Evidence is that row", "a Facts & Beliefs row whose Evidence is that row", "Action Correction"):
+        for words in ("a decision is a Decisions row", "a value or a belief a Facts & Beliefs row", "Action Correction",
+                      "something more that this same source tells is a new row, Action Supersedes, that says it all again and links that row"):
             self.assertIn(words, verdict.reason)
+        self.assertAllowed(_timeline_create((dict(self.SECOND, Action="Supersedes"), ""), context={"created_rows": [_written(self.FACT, first)]}))  # as told
         self.assertNotIn("update that row", verdict.reason)  # a Timeline row is never edited: the fix cannot be to update it
-        self.assertAllowed(_timeline_create((self.DECISION, "")))  # alone it passes
+        self.assertAllowed(_timeline_create((self.SECOND, "")))  # alone it passes
+
+    def test_in_a_workspace_not_rebuilt_the_fix_is_one_it_can_take(self):
+        """There a decision has no source of its own: it cites the timeline row, one for its two decisions of one mail."""
+        first = new_id("ee04")
+        two = [dict(self.DECISION), dict(self.DECISION, Title="Nothing ships before March")]
+        for version in ("3.0.12", "3.0.5"):
+            every = bindings(company=company_binding(pack_version=version))
+            parent = {"data_source_id": every[COMPANY]["databases"]["Memory"]["data_source_id"]}
+            for sent, context in ((two, {}), (two[1:], {"created_rows": [_written(two[0], first)]})):
+                verdict = call(COMPANY, "notion-create-pages", {"parent": parent, "pages": [{"properties": r, "content": ""} for r in sent]}, context, all_bindings=every)
+                with self.subTest(version=version, rows=len(sent)):
+                    self.assertDenied(verdict, "one-row-per-source")
+                    self.assertIn("whose Evidence is that row", verdict.reason)
+                    self.assertNotIn("cites the source itself", verdict.reason)
+
+    def test_a_decision_sent_as_a_second_row_gets_its_own_fix(self):
+        verdict = _timeline_create((self.FACT, ""), (self.DECISION, ""), (dict(self.DECISION, Title="Nothing ships before March"), ""))
+        self.assertDenied(verdict, "write-rule")
+        self.assertNotIn("one-row-per-source", verdict.checks)
 
     def test_one_source_on_two_entities_is_two_events(self):
         """The shop's 14-day row and the client's French-rule row both cite the conversation's Sources row."""
         shop = _timeline_row(Title="The shop takes orders up to 14 days ahead")
-        client = _timeline_row(Projects=None, Organizations=[ORG], Action="Decision", Title="All documents to the client are in French",
+        client = _timeline_row(Projects=None, Organizations=[ORG], Title="The client's new manager took over",
                                **{"Evidence meeting": [MEETING]})
         self.assertAllowed(_timeline_create((shop, ""), (client, "")))
         self.assertAllowed(_timeline_create((client, ""), context={"created_rows": [_written(shop)]}))
@@ -2770,12 +3089,12 @@ class TestV3OneTimelineRowPerSource(Base):
 
     def test_rows_read_but_not_written_in_this_session_do_not_count(self):
         older = {ROW: {"database": "Memory", "properties": self.FACT, "complete": True}}
-        self.assertAllowed(_timeline_create((self.DECISION, ""), context={"pages": older, "created_rows": []}))
+        self.assertAllowed(_timeline_create((self.SECOND, ""), context={"pages": older, "created_rows": []}))
 
     def test_the_conversations_sources_row_is_not_held(self):
         """The person's words in this conversation are cited through its Sources row (Channel Chat, ingest step 2). Two things
         said at two moments of one session about one entity are two events, and a row already written cannot take the second:
-        that source is not held (a doubt is refused by the doubt check instead)."""
+        that source is not held."""
         chat = {"chat_sources": [checks.normalize_id(SOURCE)]}
         self.assertAllowed(_timeline_create((_timeline_row(Title="The price is now 5,400 EUR"), ""),
                                             context=dict(chat, created_rows=[_written(_timeline_row())])))
@@ -2783,19 +3102,10 @@ class TestV3OneTimelineRowPerSource(Base):
         mixed = _timeline_row(**{"Evidence meeting": [MEETING]})  # a meeting cited beside the conversation is still held
         self.assertDenied(_timeline_create((mixed, ""), (dict(mixed, Title="Another line"), ""), context=chat), "one-row-per-source")
 
-    def test_a_row_refused_for_a_doubt_gets_that_fix_alone(self):
-        shop = _timeline_row(Title="The shop takes orders up to 14 days ahead")
-        doubt = _timeline_row(Title="The owner wonders whether the client might want a gift-card option")
-        verdict = _timeline_create((shop, ""), (doubt, ""))
-        self.assertDenied(verdict, "doubt-as-evidence")
-        self.assertNotIn("one-row-per-source", verdict.checks)
-        self.assertAllowed(_timeline_create((shop, ""), (dict(doubt, Title="The client asked for a gift card"), ""),
-                                            context={"chat_sources": [checks.normalize_id(SOURCE)]}))
-
     def test_a_correction_cites_the_same_source(self):
         for action in ("Correction", "Supersedes"):
             with self.subTest(action):
-                self.assertAllowed(_timeline_create((dict(self.DECISION, Action=action), ""), context={"created_rows": [_written(self.FACT)]}))
+                self.assertAllowed(_timeline_create((dict(self.SECOND, Action=action), ""), context={"created_rows": [_written(self.FACT)]}))
 
     def test_a_message_by_its_address_and_a_sources_row_by_its_link(self):
         mail = _timeline_row(**{"Evidence sources": None, "Source URL": "https://example.org/mail/1"})
@@ -2813,133 +3123,100 @@ class TestV3OneTimelineRowPerSource(Base):
         self.assertAllowed(_timeline_create((imported, ""), (dict(imported, Title="Another line"), ""), context=IMPORT))
 
 
-class TestV3NoDoubtAsEvidence(Base):
-    """A person's own doubt is easily written as a Timeline row, in words such as those below. The timeline holds
-    what was said or done for certain and is never edited, so a doubt written there stands as evidence; its home is a Hunch in
-    Facts & Beliefs, which needs no Timeline row."""
+class TestADoubtIsLeftToTheInstruction(Base):
+    """A list of words refused what was certain (« The Might Agency signed ») and let through what was not (« is likely to leave »):
+    whether a sentence is a guess is read in its meaning, which the agent does. The instruction stays, and no text says that the guard does it."""
 
-    DOUBTS = [  # (title, body)
-        ("The owner wonders whether the client might want a gift-card option; she did not say so",
-         "On 18-12-2026, the owner said he wonders whether the client might want a gift-card option for the online shop."),
-        ("Le gérant se demande si la cliente voudrait une option carte cadeau",
-         "Le 18-12-2026, le gérant dit se demander si la cliente voudrait une option carte cadeau. C'est une hypothèse, pas une demande."),
-        ("gift-card option: a guess of the owner, not raised by the client",
-         "It is his guess only: no request, no decision, nothing in the scope."),
-    ]
+    CERTAIN = (("The client asked for the date to be confirmed", "She asked twice, by phone and in her mail."),
+               ("The Might Agency signed the contract", ""), ("The site seems slow to three users", "Three users reported it on 14-12-2026."),
+               ("Peut-être SARL a signé le devis", "Le devis signé est au dossier."), ("Nadia wrote « probably in March »", "Her words, in the mail of 14-12-2026."),
+               ("Le client nous a demandé de tout faire à vérifier par son comptable", "Il me semble que c'est écrit dans son mail : « à confirmer »."))
 
-    def test_a_doubt_in_the_title_or_the_body_is_refused(self):
-        for title, body in self.DOUBTS:
-            for row, content in ((_timeline_row(Title=title), body), (_timeline_row(Title=title), ""), (_timeline_row(Title="Gift-card option"), body)):
-                with self.subTest((row["Title"], content[:30])):
-                    verdict = _timeline_create((row, content))
-                    self.assertDenied(verdict, "doubt-as-evidence")
-                    for words in ("Facts & Beliefs row, Kind Hunch", "needs no Timeline row", "ask the person", "Who acts"):
-                        self.assertIn(words, verdict.reason)
-
-    def test_each_doubt_marker_is_found(self):
-        for words in ("maybe", "peut-être", "je pense", "probably", "to check", "Perhaps", "I think", "might", "il me semble",
-                      "probablement", "à vérifier", "à confirmer", "seemed tired", "only my impression"):
-            with self.subTest(words):
-                verdict = _timeline_create((_timeline_row(Title="The client signed the renewal"), "The client said it, %s." % words))
-                self.assertDenied(verdict, "doubt-as-evidence")
-                marker = re.search(r"carries a doubt \(« (.+?) »\)", verdict.reason)
-                self.assertTrue(marker and marker.group(1).lower() in words.lower(), verdict.reason)  # the words it found, quoted
-
-    def test_certain_events_pass(self):
-        for title, body in (("The client signed the renewal", "On 14-12-2026 the client signed. Source: the signed contract"),
-                            ("The client asked us to check the order flow", "She asked us to check the order flow before May."),
-                            ("Price: 4,800 → 5,400 EUR", "In May the price was raised, as the contract says."),
-                            ("The client wants the app in 2027", "She said « maybe in the first half, surely in 2027 » and chose the second half."),
-                            ("Le client a validé l'hypothèse de 12 jours", "Une intuition du client confirmée par le devis signé."),
-                            ("Nothing starts before the quote is signed", "<mention-page url=\"https://app.notion.com/p/%s\">Maybe later</mention-page> was dropped."
-                             % ("a" * 32))):
+    def test_what_happened_is_told_in_the_words_it_was_said_in(self):
+        for title, body in self.CERTAIN:
             with self.subTest(title):
                 self.assertAllowed(_timeline_create((_timeline_row(Title=title), body)))
 
-    def test_the_title_is_read_whole_and_the_body_outside_quotes(self):
-        self.assertDenied(_timeline_create((_timeline_row(Title="The client: « maybe in 2027 »"), "")), "doubt-as-evidence")
-        self.assertAllowed(_timeline_create((_timeline_row(Title="The client named a year"), "She said: \"maybe in 2027\".")))
+    def test_the_instruction_stays_and_no_text_claims_a_check(self):
+        read = lambda *path: " ".join((Path(checks.__file__).resolve().parents[1].joinpath(*path)).read_text(encoding="utf-8").split())  # noqa: E731
+        self.assertIn("It reports and never prescribes; a doubt is a Hunch.", read("skills", "ingest", "SKILL.md"))
+        guard = read("docs", "guard.md")
+        self.assertNotIn("A timeline row that says", guard)
+        self.assertIn("**A doubt written as an event.**", guard.split("## What it does not cover", 1)[1])
+        self.assertNotIn("a secret or a doubt", read("docs", "troubleshooting.md"))
 
-    def test_the_fix_is_reachable_a_hunch_needs_no_timeline_row(self):
+    def test_a_hunch_needs_no_timeline_row(self):
         hunch = _fact_row(Kind="Hunch", Statement="The client might want a gift-card option.", Weight=0.3, Confidence=0.5, Holder=[OWNER])
         self.assertAllowed(_create_row(COMPANY, "Facts & Beliefs", hunch))
-        self.assertAllowed(_create_row(PERSONAL, "Facts & Beliefs", {"Dossiers": [DOSSIER], "Author": [OWNER], "Written by": "Agent",
-                                                                    "Statement": "Maybe the lease is renewed.", "Kind": "Hunch", "Status": "Active",
-                                                                    "Weight": 0.3, "date:Valid from:start": "2026-12-14"}))
-
-    def test_the_import_and_other_databases_are_not_held(self):
-        self.assertAllowed(_timeline_create((memory(Title="Maybe in 2027"), ""), context=IMPORT))
-        self.assertAllowed(_create_row(COMPANY, "Tasks", task(Name="Check whether the client maybe wants a gift card")))
+        self.assertAllowed(_create_row(PERSONAL, "Facts & Beliefs", dict({k: v for k, v in hunch.items() if k not in ("Access", "Sensitive", "Projects")}, Dossiers=[DOSSIER])))
 
 
-class TestAStatedCountListsItsItems(Base):
-    """A brief may say « le registre contient 4 décisions pour Marlow » above a list of four bullets, three of them linking a
-    Decisions row (the fourth, a version accepted, is no decision). A bullet count would pass it; the
-    count of the links to that database's rows does not. The reply is read at the turn's end (``hooks/reply.py``); this is
-    its rule, given what each linked page is, as the session read it."""
+class TestANumberAnnouncesItsList(Base):
+    """« I recorded 3 decisions: » above a list of two misstates the brain, and the reader sees it. That number alone is checked, at the
+    turn's end (``hooks/reply.py``), given what each linked page is, as the session read it: a total, a share of one, or a number
+    anywhere else says nothing of the list, and a correct reply was sent back for it."""
 
     D = [new_id("dd0%d" % i).replace("-", "") for i in range(1, 6)]
     T = [new_id("dd1%d" % i).replace("-", "") for i in range(1, 4)]
+    X = new_id("dd40").replace("-", "")  # a page the session did not read
 
     def database_of(self, ident):
-        return "Decisions" if ident in self.D else ("Timeline / Evidence" if ident in self.T else None)
+        return "Decisions" if ident in self.D else ("Tasks" if ident in self.T else None)
 
-    def link(self, ident, text="décision"):
-        return "[%s](https://app.notion.com/p/%s)" % (text, ident)
+    def found(self, head, *items, between="\n", ident=None):
+        """``items``: ids, each a linked item, or text."""
+        lines = ["- [a row](https://app.notion.com/p/%s)" % i if re.fullmatch("[0-9a-f]{32}", i) else i if i.lstrip().startswith("-") else "- " + i for i in items]
+        return checks.count_mismatches(head + "\n" + between.join(lines), self.database_of)
 
-    def brief(self, stated, linked):
-        lines = ["**Dernières décisions** (le registre contient %s décisions pour Marlow)" % stated]
-        lines += ["- 20-05-2026 : une décision (%s)." % self.link(d) for d in self.D[:linked]]
-        lines += ["- Version 1 acceptée le 25-05-2026. Le pilote coursier est abandonné (15-04-2026).", "",
-                  "**Tâches encore ouvertes**", "- Envoyer la facture de janvier : Ready, P2."]
-        return "\n".join(lines)
+    def test_a_number_the_list_does_not_hold_is_sent_back(self):
+        self.assertEqual(len(checks.count_mismatches("3 decisions:\n" + "\n".join("• [a row](https://app.notion.com/p/%s)" % i for i in self.D[:2]), self.database_of)), 1)
+        for head in ("New decisions (3):", "**Decisions** (3):", "**Nouvelles décisions (3) :**", "I recorded 3 decisions:", "J'ai enregistré trois décisions :", "**Three new decisions for Marlow:**", "Today, the call settled 3 decisions:\n",
+                     "We took 3 decisions with the baker:", "All 3 decisions are now on [the policy page](https://app.notion.com/p/%s):" % self.X):
+            with self.subTest(head):
+                self.assertEqual(len(self.found(head, *self.D[:2])), 1)
+                self.assertEqual(len(self.found(head, *self.D[:2], between="\n\n")), 1)
+                self.assertEqual(self.found(head, *self.D[:3]), [])
+                self.assertEqual(self.found(head, *self.D[:3], between="\n\n"), [])
+                self.assertEqual(len(self.found(head, *self.D[:4])), 1)
+        reason = self.found("I recorded 3 decisions:", *self.D[:2])[0]
+        self.assertIn("« decisions (3) »", self.found("New decisions (3):", *self.D[:2])[0])
+        for words in ("« 3 decisions »", "a list of 2", "Who acts", "a short correction that reads alone"):
+            self.assertIn(words, reason)
 
-    def test_a_brief_that_counts_one_row_too_many_is_caught(self):
-        found = checks.count_mismatches(self.brief(4, 3), self.database_of)
-        self.assertEqual(len(found), 1)
-        self.assertIn("« 4 décisions »", found[0])
-        self.assertIn("lists 3 rows of Decisions", found[0])
-        for words in ("Who acts", "a short correction that reads alone", "each with its link, or no number"):
-            self.assertIn(words, found[0])
-        self.assertEqual(checks.count_mismatches(self.brief(3, 3), self.database_of), [])
+    def test_a_number_that_announces_no_list_is_left(self):
+        for head in ("The project has 12 tasks. The most urgent:", "Of the 12 open tasks, these are late:", "12 tasks remain and the most urgent are:",
+                     "Sur les 12 tâches ouvertes, deux sont en retard :", "Il reste 12 tâches dont les plus urgentes :", "12 tasks, of which two are late:",
+                     "The two most urgent of the 12 tasks:", "More than 12 tasks are open:", "Tasks (12 open, 3 late):", "Open tasks (12), the most urgent:", "12 open tasks\n", "### 12 open tasks\n", "(12 tasks in all)\n"):
+            with self.subTest(head):
+                self.assertEqual(self.found(head, *self.T[:2]), [])
+        link = "[it](https://app.notion.com/p/%s)" % self.D[0]
+        for text in ("Of the 12 decisions in force, the one that matters is " + link, "I wrote 3 decisions, see " + link + " first.",
+                     "**Dernières décisions** (le registre contient 4 décisions pour Marlow)\n- " + link, "The register holds 5 decisions for this client."):
+            with self.subTest(text[:40]):
+                self.assertEqual(checks.count_mismatches(text, self.database_of), [])
 
-    def test_rows_linked_on_the_line(self):
-        two = "J'ai écrit 2 lignes Timeline : %s et %s." % (self.link(self.T[0], "a"), self.link(self.T[1], "b"))
-        self.assertEqual(checks.count_mismatches(two, self.database_of), [])
-        self.assertEqual(len(checks.count_mismatches(two.replace("2 lignes", "3 lignes"), self.database_of)), 1)
-        self.assertEqual(len(checks.count_mismatches(two.replace("2 lignes", "1 ligne"), self.database_of)), 1)
-        self.assertEqual(len(checks.count_mismatches("One Timeline row: %s, %s." % (self.link(self.T[0]), self.link(self.T[1])), self.database_of)), 0)
+    def test_an_item_that_may_be_one_of_them_counts(self):
+        head = "3 decisions:"
+        self.assertEqual(self.found(head, self.D[0], self.D[1], "The third waits for your yes"), [])
+        self.assertEqual(self.found(head, self.D[0], self.D[1], self.X), [])
+        self.assertEqual(self.found("7 decisions:", self.D[0], self.D[1], "and 5 others"), [])
+        self.assertEqual(self.found("7 décisions :", self.D[0], self.D[1], "…"), [])
+        self.assertEqual(self.found("7 decisions:", self.D[0], self.D[1], "and 5 others, on [the board](https://app.notion.com/p/%s)" % self.X), [])
+        old = "- [the new rate](https://app.notion.com/p/%s), in place of [the old one](https://app.notion.com/p/%s)" % (self.D[0], self.D[1])
+        self.assertEqual(self.found("2 decisions:", old, self.D[2]), [])                       # an item is one of them, whatever else it links
+        self.assertEqual(self.found("2 decisions:", self.D[0], "  - it replaces [this](https://app.notion.com/p/%s)" % self.D[1], self.D[2]), [])
+        self.assertEqual(self.found("2 decisions and 2 tasks:", *(self.D[:2] + self.T[:2])), [])
+        self.assertEqual(len(self.found("3 decisions and 2 tasks:", *(self.D[:2] + self.T[:2]))), 1)
+        self.assertEqual(self.found("3 new decisions and 2 old ones:", *self.D[:5]), [])
 
-    def test_only_a_count_beside_a_row_the_session_read_is_checked(self):
-        """The hook runs at the end of every turn on a bound machine, coding sessions included: a count over plain bullets, or
-        beside links to pages the session never read, is not judged (« 3 tasks left » over four bullets in a code review)."""
-        tasks = "Three tasks left:\n- Fix the parser\n- Add a test\n- Update the docs\n- Release"
-        self.assertEqual(checks.count_mismatches(tasks, self.database_of), [])
-        unread = "Four decisions:\n" + "\n".join("- %s" % self.link(new_id("dd3%d" % i).replace("-", "")) for i in range(3))
-        self.assertEqual(checks.count_mismatches(unread, self.database_of), [])
-
-    def test_a_link_the_session_could_not_place_may_be_one_of_them(self):
-        """A row seen only through a search or an SQL query is unknown to the session's cache: « 3 décisions » with two known
-        Decisions links and one unknown link may be right, and is not flagged; with no unknown link it is."""
-        unknown = new_id("dd40").replace("-", "")
-        three = "3 décisions :\n- %s\n- %s\n- %s" % (self.link(self.D[0]), self.link(self.D[1]), self.link(unknown))
-        self.assertEqual(checks.count_mismatches(three, self.database_of), [])
-        self.assertEqual(len(checks.count_mismatches(three.replace("3 décisions", "5 décisions"), self.database_of)), 1)
-        self.assertEqual(len(checks.count_mismatches(three.replace("3 décisions", "1 décision"), self.database_of)), 1)
-
-    def test_a_count_that_names_no_item_is_not_checked(self):
-        """Where the guard can check: a count beside the items it names. A count in prose naming none (« I
-        read the project page, the four project meetings and a search », the meetings linked further down;
-        « the two linked meetings ») cannot be checked against anything, and a block there would rewrite a passing answer."""
-        for reply in ("The register holds 5 decisions for this client.",
-                      "I read the project page, the four project meetings and a search.\n\nSources:\n- %s\n- %s" % (self.link(self.T[0]), self.link(self.T[1])),
-                      "I didn't check the two linked meetings or the task."):
-            with self.subTest(reply[:30]):
-                self.assertEqual(checks.count_mismatches(reply, self.database_of), [])
+    def test_a_list_the_session_cannot_place_is_not_judged(self):
+        """The hook runs at the end of every turn on a bound machine, coding sessions included."""
+        self.assertEqual(checks.count_mismatches("Three tasks left:\n- Fix the parser\n- Add a test\n- Update the docs\n- Release", self.database_of), [])
+        self.assertEqual(self.found("Four decisions:", *[new_id("dd3%d" % i).replace("-", "") for i in range(3)]), [])
 
     def test_numbers_that_count_no_rows(self):
-        for text in ("Le point a eu lieu le 10 décembre 2026.", "5 400 EUR HT, hébergement 45 EUR par mois, factures à 30 jours.",
-                     "Two revision rounds are included.", "Échéance au 31-01-2027, 2 h de travail.", "Version 1 acceptée le 25-05-2026.",
-                     "The 45 EUR fact (%s) and its successor (%s) stand." % (self.link(self.D[0]), self.link(self.D[1]))):
+        for text in ("Le point a eu lieu le 10 décembre 2026.", "5 400 EUR HT, hébergement 45 EUR par mois, factures à 30 jours :", "Two revision rounds are included:"):
             with self.subTest(text):
-                self.assertEqual(checks.count_mismatches(text, self.database_of), [])
+                self.assertEqual(self.found(text, self.D[0]), [])
+
+

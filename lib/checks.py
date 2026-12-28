@@ -24,7 +24,7 @@ A ``Verdict`` has ``outcome`` (``"allow"``, ``"deny"`` or ``"ask"``), ``reason``
 the hook should then stay silent, so that Claude Code's own permission settings still apply.
 ``"ask"`` is never returned on a guess: an update that adds people or a group to the Access of a
 Sensitive record, or that clears or lowers its mark, a decision written with the widest Scope
-its pack declares, and an Agent Memory row created or made Active or, once Active, given another meaning.
+its pack declares, and a document that becomes Validated.
 
 Inputs
 ------
@@ -148,6 +148,7 @@ from __future__ import annotations
 
 import json
 import re
+import unicodedata
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple
@@ -199,13 +200,14 @@ CHECKS = {
     "sensitive-widening": "An update that adds people or a group to the Access of a Sensitive record",
     "sensitive-lowering": "An update that clears the mark of a Sensitive record, or replaces it by one that more people may see",
     "sensitive-source": "A row created, shared with more people or newly linked while a record it cites, as this session read it, is marked Sensitive and is not open to all of the row's readers: the person present confirms it",
-    "lesson-active": "An Agent Memory row created or made Active, or an Active one whose lesson changes, its page's text included: other agents follow it, so a person confirms, the text before them",
-    "decision-record": "A decision made Accepted, at its creation or later, with no Decided by or no Evidence, counting what the row holds; an imported row being reviewed and a workspace whose pack has no such property yet are not held",
+    "document-validated": "A row of Documents that becomes Validated, which says that a person agreed to its text: the person present confirms it",
+    "decision-record": "A decision made Accepted, at its creation or later, with no Decided by, or with none of its Evidence relations (its source, its meeting, a timeline row), counting what the row holds; an imported row being reviewed and a workspace whose pack has no such property yet are not held",
     "decision-found": "A decision created Accepted whose evidence, as this session read it, comes from elsewhere than what the person said in the conversation: it enters Proposed, whoever is said to have taken it",
     "decision-accepted": "A decision found elsewhere that becomes Accepted: the person present confirms it",
+    "others-decision": "A decision recorded as Accepted in the name of another member of the workspace, or one of theirs replaced, rejected, reworded, given a last day, trashed, moved or restored: the person present confirms it, told whose it is; a session that cannot tell whose it is reads the page that says it first",
     "decision-waits": "An Accepted decision superseded by one that is still Proposed: it stays in force until the new one is accepted",
     "original-missing": "A Sources row created with neither its original's link nor a line that says where the original is",
-    "source-missing": "A memory created with neither an evidence relation nor a Source line in its text",
+    "source-missing": "A timeline row, a fact or a belief created with neither an evidence relation nor a Source line in its text",
     "wide-scope": "A decision whose Scope is the widest the pack declares: the person present confirms it",
     "wiki-sources": "A wiki page, or, in a workspace whose pack still takes one, a page created under an entity's row, without its sources section",
     "hr-and-pay": "Sensitive 'HR and pay' written from a session whose bound Notion user is not the workspace owner",
@@ -219,7 +221,7 @@ CHECKS = {
     "schema-tool": "Schema tools on the pack's databases outside build-workspace, add-entity-type and module",
     "pack-rule": "A rule the database declares in its pack",
     "binding": "The binding or its pack cannot be read (the guard fails closed)",
-    "unseen-row": "An update of Access or Sensitive on a row whose present state the session has not read; from a session not bound to the owner, any update of a row that may carry an owner-only mark",
+    "unseen-row": "A decision that a query showed without what says whose it is, about to be changed or replaced; an update of Access or Sensitive on a row whose present state the session has not read; from a session not bound to the owner, any update of a row that may carry an owner-only mark",
     "undeclared-property": "A property the row's database does not declare",
     "trashed-row": "An update of a page the session's last fetch showed in the trash",
     "unseen-parent": "A page created under a page the session never read and the binding does not name",
@@ -236,13 +238,13 @@ CHECKS = {
     "person-form": "A person in a people property written in a form other than user:// and the id with its dashes, or a group other than space_permission_group-<id>",
     "entity-target": "A hosted write tool that can remove or falsify an entity's ① or ④ without a trace, aimed at an entity's page, a history page, one of the brain's databases or the page that holds them, as HOSTED_TOOLS rules it per tool; on notion-update-page, apply_template, is_skill or allow_deleting_content on an entity's page",
     "unseen-target": "Such a tool aimed at a page the session never read and the binding does not name, or at no page the guard can tell: refused until the page is fetched (fail closed, as unseen-page)",
-    "write-rule": "The write rules (WRITE_RULES): a Timeline / Evidence row appended, never edited; a fact or take changed only Active → Superseded with its superseding pair, or Active → Retracted; an Accepted decision not rewritten, superseded by a new one; an Agent Memory row with its Scope and Agent, a short title and its lesson in its page, entering To validate; aimed at such a row by a hosted tool that can rewrite or remove it",
+    "write-rule": "The write rules (WRITE_RULES): a Timeline / Evidence row appended, never edited; a fact or take changed only Active → Superseded with its superseding pair, or Active → Retracted; an Accepted decision not rewritten, superseded by a new one; a decision written in Decisions alone, no Timeline row repeating it; a document entering Draft or To validate, going to Sent from Validated alone, its text changed once Validated or Sent only after its Status went back to To validate; aimed at such a row by a hosted tool that can rewrite or remove it",
     "compiled-truth-size": "An entity page's compiled truth written over its pack's max_bytes (2,048 bytes of the section's text, UTF-8), from the edit's own text or, for an edit inside the section, from the section the session's fetch read",
     "template-block": "An edit of an entity page whose old text holds a block of the template (the Log evidence button, its line, a view) that the new text drops",
-    "emptied-database": "A row written into a database the pack empties into another (Products and Tools into Concepts), from a session; the import (run: import) still lands there",
+    "emptied-database": "A row written into a database the pack empties into another (Products and Tools into Concepts) or has closed (Agent Memory), from a session; the import (run: import) still lands there",
     "register-link": "A session's write that sets, on a row of any database but the confidential register, a relation pointing to the register: an open row never points to it, the link lives on the register's side; the import (run: import) is not held",
     "decision-scope": "A session's new Decisions row with no Scope or no Why (a placeholder is none): a decision is scoped when it is captured and carries its reason and its reach; a workspace built with a pack before 3.0.5 is asked its Scope only",
-    "digest": "In a session that digests the Inbox (it loaded abrain:digest or read a drop): a new Decisions row that is not Proposed is refused; a decision accepted, rejected or superseded, or a fact superseded or retracted, is asked of the person present, and refused in bypassPermissions mode, where the question may not be shown",
+    "digest": "In a session that digests the Inbox (it loaded abrain:digest or read a drop): a new Decisions row that is not Proposed is refused; a decision accepted, rejected or superseded, a fact superseded or retracted, or either given a last day, is asked of the person present, and refused in bypassPermissions mode, where the question may not be shown",
     "written-by": "Who wrote a page: a session's new row or entity page whose Written by is not Agent, or which leaves the Agent relation empty when the binding names its registry row; a change of the mark after the create; a new page whose text holds such a line, or an edit that drops, changes or adds one; under a pack before 3.0.12 (company) or 3.0.13 (personal), a page under an entity's row created without it. Person is a person's own mark, which no session writes or changes. The import (run: import) is not held",
     "own-page": "A person's own page (a page that is no row, whose text says « Written by: Person »): an edit of its text or its title, or a hosted tool that rewrites or trashes it; its change is proposed with notion-create-suggested-edit. A page with no mark, which may be a person's, replaced whole",
     "suggestion-accept": "A suggested edit accepted by a session, on any page: a person accepts it in Notion, since the guard sees the call and not who chose it",
@@ -694,7 +696,8 @@ def stored_properties(props: Dict[str, Any], title: Optional[str] = None,
     HH:MM:SSZ``). ``kinds`` maps a property to its type in the pack:
 
     - date-times: ``YYYY-MM-DDTHH:MM:SSZ`` in UTC (``canonical_datetime``), any property;
-    - title and rich text: plain text (``plain_text``), ``""`` when empty;
+    - title and rich text: plain text (``plain_text``), ``""`` when empty; a decision's Why keeps its links, since the one to the
+      fact it replaces is all that leads there (``session._replaces``);
     - multi-select, people, relation, files: a list, a JSON-list string decoded, ``[]`` when
       empty; a relation's pages in the fetch's address form.
 
@@ -708,7 +711,7 @@ def stored_properties(props: Dict[str, Any], title: Optional[str] = None,
     for name, value in (props or {}).items():
         kind = "title" if title and name == title else kinds.get(name)
         if kind in _TEXT_TYPES:
-            value = "" if value is None else plain_text(value)
+            value = "" if value is None else value if name == "Why" else plain_text(value)
         elif kind == "unique_id":
             number = re.search(r"(\d+)$", str(value)) if isinstance(value, (str, int)) and not isinstance(value, bool) else None
             value = int(number.group(1)) if number else value
@@ -935,7 +938,7 @@ def resolve_pack(pack: dict, modules_on: Optional[Iterable[str]] = None,
         overrides = raw.get("linked") or {}
         one_way = bool(raw.get("links_one_way"))  # no back side on the entity's row: a page made for people shows no memory
         if kind == "record":
-            # ``unlinked`` (3.0.0): a record database with no linked-entity relation (Agent Memory, the Confidential register),
+            # ``unlinked`` (3.0.0): a record database with no linked-entity relation (the Confidential register),
             # so the guard's "at least one linked entity" does not apply to it. A linked relation marked ``one_way`` has no
             # back side whatever its database says (3.0.0: Products and Tools re-pointed at Concepts beside Terms), and so has
             # one marked in its database's ``linked`` (the personal Tasks, Meetings and Sources on Dossiers).
@@ -1056,7 +1059,8 @@ def resolve_pack(pack: dict, modules_on: Optional[Iterable[str]] = None,
         "parent_page": dict(pack.get("parent_page") or {}),
         "starting_rows": [dict(r) for r in pack.get("starting_rows") or [] if isinstance(r, dict)],
         "history_page": _history_page_spec(pack),
-        "emptied": {str(e.get("name")): {"into": e.get("into"), "rule": e.get("rule")} for e in pack.get("emptied") or [] if isinstance(e, dict)},
+        "emptied": dict({str(e.get("name")): {"into": e.get("into"), "rule": e.get("rule")} for e in pack.get("emptied") or [] if isinstance(e, dict)},
+                        **{str(e.get("name")): {"closed": str(e.get("why") or "")} for e in pack.get("closed") or [] if isinstance(e, dict)}),
         "compiled_truth": _compiled_truth_spec(pack),
         "wiki_mark_since": next((str(p.get("since") or "") for p in pack.get("wiki_properties") or [] if isinstance(p, dict) and p.get("name") == WRITTEN_BY), ""),
         "wiki_fields_since": next((str(p.get("since") or "") for p in pack.get("wiki_properties") or [] if isinstance(p, dict) and p.get("name") == "Author"), ""),
@@ -1359,6 +1363,10 @@ _SCRUB = re.compile(
     r"space_permission_group-[0-9A-Fa-f-]+|" + _UUID.pattern
 )
 
+# Two lists and one rule: whatever 0.6.0 refused is refused. ``_SECRET_PATTERNS`` and ``_accept`` are its own (4a588dc), run as they were on the text it
+# read. No exception is added there, however harmless it looks (a version, a date, an address, a phrase, a vault's bare name): each one let a password
+# through that begins, reads like it or follows it. What later versions catch beside, where
+# 0.6.0 said nothing (a password told in a sentence, set in bold, named MYSQL_PASSWORD, in a table's cell), is ``_SAID_PATTERNS``, with exceptions of its own.
 # In a pattern that names what it looks for, ``at`` is that word and ``value`` the secret; elsewhere the whole match is the secret.
 _SECRET_PATTERNS: List[Tuple[str, "re.Pattern", Any]] = [
     ("private key", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"), None),
@@ -1418,6 +1426,145 @@ def _accept(kind: Any, match: "re.Match") -> bool:
     return True
 
 
+_HARMLESS = frozenset((
+    "1Password", "Bitwarden", "Coffre", "Dashlane", "KeePass", "KeePassXC", "Keychain", "LastPass", "NordPass", "ProtonPass", "Trousseau", "Vaultwarden",  # a vault, bare
+    "self-service", "Self-service", "libre-service", "Libre-service", "SSO/Okta",  # how it is had
+    "Required", "Optional", "Unchanged", "Unknown", "Obligatoire", "Facultatif", "Inchangé", "Inconnu",  # what a form or a table says of it
+    "Stored", "Contact", "Demander"))  # the first word of a sentence: « Stored in the safe », « Contact IT », « Demander à l'accueil »
+
+
+# What a secret is written beside. Its name may be joined to others (MYSQL_PASSWORD, MDP_SMTP, dbPassword) and said of something (« du wifi », « for
+# the staging site »), then set apart by a sign, a table's cell or a verb. The value is judged by ``_accept_said``. A word that describes the secret
+# (« password policy: », TOKEN_LIMIT=) opens none.
+_CHANGES = r"(?:(?:chang|rotat|expir|updat|renew|reset|sent|shar|modifi|renouvel|r[ée]initialis|envoy|partag)[^\W_]*(?![^\W_]))"
+_DESCRIBES = (r"(?:%s|(?:policy|manager|length|rules?|hint|field|form|page|screen|counts?|budget|limits?|usage|price|cost|sale|ticket|issue|bug|version|release|hash|"
+              r"algorithm|url|file|ttl|min|max|minimum|maximum|type|format|date|name|header|strength|generator|holder|owner|id|lost|forgotten|politique|longueur|r[èe]gles?|champ|"
+              r"formulaire|[ée]cran|gestionnaire|oubli[^\W_]*|perdu|prix|co[ûu]t)(?![^\W_]))" % _CHANGES)
+_JOINED = r"(?:(?<![^\W_])|(?-i:(?<=[a-z])(?=[A-Z])))"
+_TAIL = r"(?:_(?!%s)[A-Za-z0-9]+){0,4}" % _DESCRIBES
+_PASSWORD = (r"(?:(?:passwords?|passwd|passphrase|passcode|pwd|pw|(?<=_)pass|mots?[ _]de[ _]passe|mdp|phrase secr[èe]te|psk|pre-?shared key|cl[ée] pr[ée]-?partag[ée]e|"
+             r"cl[ée] (?:du |de la )?(?:wi-?fi|wpa\d?|r[ée]seau|box)|(?:wi-?fi|wpa\d?|network) key)%s)" % _TAIL)
+_KEY = (r"(?:(?:(?:secret[_ -]?)?access[_ -]?key|api[_ -]?key|secret[_ -]?key|client[_ -]?secret|(?:auth|access|refresh)[_ -]?token|cl[ée][ _](?:d['’]\s?)?api|"
+        r"cl[ée] secr[èe]te|bearer|token|jeton|secret)%s)" % _TAIL)
+_CODE = (r"(?:digicode|code (?:d['’]|de l['’]|de la |de |du )?(?:acc[eè]s|porte|alarme|portail|portillon|coffre|bo[îi]te [àa] cl[ée]s|b[âa]timent|immeuble|parking|garage)|"
+         r"(?:access|door|gate|alarm|entry|safe|lockbox|garage) code|code pin|pin code|(?-i:PIN))")
+_OF = r"[*_`]*(?:\s+(?!%s)[^\s:=|.,;!?]{1,30}(?:\s+(?!%s)[^\s:=|.,;!?]{1,30}){0,6}?|\s*\([^()\n]{1,40}\))" % (_DESCRIBES, _CHANGES)
+# Each run of blanks is read whole, up to what is not one ((?!\s)): two runs side by side that share it out take minutes on a long one.
+_SIGN = (r"[\"'*_`»”]*\s*(?::=|[:=])[^\S\n]*(?![^\S\n])[*_`]*(?:\s*\n[^\S\n]*(?!\s|[A-Za-z_][\w.\-]*[ \t]*[:=][ \t]*[^\s=]))?"  # an empty one, then the next line's name, gives nothing
+         r"[^\S\n]*(?!\s)[\"'*_`«“(]*[^\S\n]*")
+_CELL = r"[*_`]*\s*(?:\||</t[dh]>\s*<t[dh]>)\s*[*_`]*"
+_VERB = (r"(?:[\"'*_`»”]*\s+(?:(?:(?:is|was|has been|est|a [ée]t[ée])\s+)?(?:changed|set|reset|chang[ée]e?|remplac[ée]e?)\s+(?:to|en|par)|"
+         r"(?:is|are|was|est|sont|[ée]tait|devient|becomes)(?:\s+(?:now|still|maintenant|d[ée]sormais|toujours))?)|,?\s+c['’]est)(?:\s*:)?\s+(?!\s)[\"'*_`«“]*\s*")
+_LOGIN = (r"(?:login|logins|identifiants?|credentials)[*_`]*\s*(?!\s):?[*_`]*\s*(?!\s)(?:(?:is|are|est|sont)\s+)?(?!%s|(?:button|link|flow|bouton|lien)\b)[\w.@+\-]{2,60}" % _DESCRIBES)
+
+# A Notion id left out of the text (``_SCRUB``) has the shape of many API keys: right after a key's name and its sign, it is one.
+_KEYED = re.compile(r"(?i)%s%s(?:%s?(?:%s|%s|%s)|\s+)[\w\-.]{0,20}$" % (_JOINED, _KEY, _OF, _SIGN, _CELL, _VERB))
+
+# What 0.6.0 did not refuse. ``at`` and ``value`` as above.
+_SAID_PATTERNS: List[Tuple[str, "re.Pattern", Any]] = [
+    ("API token", re.compile(
+        r"(?<![A-Za-z0-9])(?:ASIA[0-9A-Z]{16}|(?:sk|rk)_test_[A-Za-z0-9]{16,}|(?:npm|hf)_[A-Za-z0-9]{30,}|whsec_[A-Za-z0-9+/=]{24,}|shpat_[A-Fa-f0-9]{32}|"
+        r"SG\.[A-Za-z0-9_\-]{16,}\.[A-Za-z0-9_\-]{16,})"), None),
+    ("password in an address", re.compile(
+        r"(?i)\b(?P<at>[a-z][a-z0-9+.\-]{1,20})://(?P<who>[^\s/:@<>|\"']*):(?P<value>[^\s/@<>|\"']{3,})@(?P<host>[\w.\-\[]+)"), "address"),
+    ("key or token", re.compile(
+        r"(?i)%s(?P<at>%s)%s?(?:%s|%s|%s)(?P<value>[A-Za-z0-9_\-./+=:]{16,})" % (_JOINED, _KEY, _OF, _SIGN, _CELL, _VERB)), "mixed"),
+    ("key or token", re.compile(r"(?i)%s(?P<at>%s)\s+(?P<value>[A-Za-z0-9_\-./+=]{16,})" % (_JOINED, _KEY)), "mixed"),
+    ("password", re.compile(r"(?i)%s(?P<at>%s)%s(?P<value>(?![|<])\S{6,})" % (_JOINED, _PASSWORD, _SIGN)), "password"),
+    ("password", re.compile(r"(?i)%s(?P<at>%s)(?:%s|%s%s|%s?%s)(?P<value>[^\s|<]{6,})" % (_JOINED, _PASSWORD, _CELL, _OF, _SIGN, _OF, _VERB)), "said"),
+    ("password", re.compile(r"(?i)%s(?P<at>%s|pass\s*[:=])\s+(?P<value>[^\s|<]{6,})" % (_JOINED, _PASSWORD)), "beside"),
+    ("password", re.compile(r"(?i)\b(?P<at>%s)\s*[/,;|:]\s*(?!//)(?P<value>[^\s|<]{6,})" % _LOGIN), "paired"),
+    ("password", re.compile(r"(?i)\b(?P<at>acc[èe]s|access|account|compte)\b[^\n|]{0,60}?[\w.+\-]{1,64}@[\w\-]+(?:\.[\w\-]+)*\.[a-z]{2,}\s*/\s*(?P<value>[^\s|<]{6,})"), "marked"),
+    ("access code", re.compile(r"(?i)\b(?P<at>%s)\b(?:\s*|%s?(?:%s|%s|%s))(?P<value>\d{3} \d{3}|(?=(?:[A-Za-z#*]*\d){3})[0-9A-Za-z#*]{4,10})(?!\w|[-/.]\d)" % (_CODE, _OF, _SIGN, _CELL, _VERB)), None),
+]
+
+# A value that holds no secret, where 0.6.0 said nothing: it points to where one is kept (a vault, a variable, a file, an address, a person), or gives a
+# date, a version, a length or a method. Each holds for a value it covers whole: a password may begin like any of them.
+_KEPT_IN = re.compile(r"(?i)(?:(?:[\w.\-]+/)*(?:1password|bitwarden|vaultwarden|lastpass|keepass(?:xc)?|dashlane|nordpass|protonpass|keychain|trousseau|coffre|vault|secrets?)"
+                      r"(?:/[\w.\-]+)+/?|(?:1password|bitwarden|vaultwarden|lastpass|keepass(?:xc)?|dashlane|nordpass|protonpass)(?:[-_.:/][^\W_]+)*)$")
+_POINTS = re.compile(
+    r"(?:<|\[|\{\{[\w.\-]+\}?\}?$|\$\{\{?[^{}!#$]+\}?\}?$|\$_?[A-Z][A-Z0-9_]*(?:\[%(name)s\]?)?$|%%[A-Z][A-Z0-9_]+%%$|"  # a placeholder, a variable
+    r"(?:process|os|import)\.[\w.]+(?:[\[(]%(name)s[\])]?)?!?$|(?:ENV|env)[\[(.]%(name)s[\])]?$|secrets?\.[A-Z0-9_]+$|vault:[\w./#\-]+$|"
+    r"[A-Z0-9_]*(?:PASS|PWD|MDP|SECRET|KEY|TOKEN|AUTH|CRED)[A-Z0-9]*(?:_[A-Z0-9]+)*$|[A-Z]+(?:_[A-Z]+)+$|"  # the name of a variable
+    r"[A-Za-z][A-Za-z0-9+.\-]*://[\w.\-]|//[\w\-]+\.[a-z]|(?:~|\.{1,2})?(?:/[\w.\-]+){2,}/?$|(?:\.{1,2}/)?[\w.\-]+(?:/[\w.\-]+)+\.[a-z]{1,5}(?::[\d\-]+)?$|[@#][^\W\d]+$)"  # an address, a file, whom to ask
+    % {"name": r"(?:['\"]?[\w.\-]+['\"]?)?"})
+_MAIL = re.compile(r"[\w.+\-]{2,}@[\w\-]+(?:\.[\w\-]+)*\.[A-Za-z]{2,}$")
+_CALL = re.compile(r"[A-Za-z_][A-Za-z_.]*\((?:['\"][\w.\-/ ]*['\"]?|[A-Za-z_][\w.]*(?:\[['\"\w.\-]*\]?)?)?(?:,.*)?$")
+_WHOLE = re.compile(
+    r"(?i)(?:v?\d{1,4}(?:\.\d{1,4})+(?:-(?:alpha|beta|rc|dev)[\w.]*)?|"  # a version, a date with or without its hour
+    r"(?:(?:19|20)\d\d[-/.](?:0?[1-9]|1[0-2])(?:[-/.]\d{1,2})?|\d{1,2}[-/.]\d{1,2}[-/.](?:19|20)?\d\d|\d{1,2}[-/.](?:19|20)\d\d)(?:T\d\d:\d\d[\d:.]*Z?)?)$")
+_MEASURE_OR_METHOD = re.compile(
+    r"(?i)(?:\d+[-+]?(?:char(?:acter)?s?|car(?:act[èe]res?)?|digits?|chiffres?|days?|jours?|weeks?|semaines?|months?|mois|years?|ans?|hours?|heures?|h|min(?:ute)?s?|"
+    r"sec(?:ond)?s?|secondes?|bits?|octets?|bytes?)|sha[-_]?(?:1|2|3|224|256|384|512)|aes[-_]?(?:128|192|256)|rsa[-_]?\d{4}|md[45]|wpa[23]?|oauth[12]?|base(?:32|58|64|85)|"
+    r"utf[-_]?(?:8|16|32)|tls[-_]?1?|argon2|pbkdf2|fido2?|iso[-_]?\d{4,5}|windows[-_]?(?:7|8|10|11|20\d\d)|(?:office|microsoft)[-_]?(?:365|20\d\d))(?P<rest>[-_/+]\D+)?$")
+_POINTING = set("see voir ask in to be not by with from same as dans chez par avec non pas demander".split())  # an article alone (« La-Rose-2024 ») points nowhere
+_WORDS_ONLY = re.compile(r"(?:[^\W\d_]?[^\W\d_A-Z]*|[^\W\d_a-z]+)")  # one word: lower case, capitalised, or all capitals
+_ENDS = re.compile(r"(?:\s*[\"'*_`»”)\]])*\s*(?:$|[|.,;\n(<–—])")
+_STANDS_ALONE = re.compile(r"(?:\s*[\"'*_`»”)\]])*(?:$|\s*[|.,;:!?\n(<–—]|\s+(?:and|or|for|on|since|until|but|at|in|to|now|with|et|ou|pour|sur|depuis|mais|à|dans|avec|jusqu)\b)")
+
+
+def _worded(value: str) -> List[str]:
+    """The parts of a value made of words and short numbers alone (« see-the-1password-vault-entry »); [] when one part is neither, as in a key."""
+    parts = [p for p in re.split(r"[-_/.:+&'’]", value) if p]
+    return parts if all(re.fullmatch(r"[A-Za-z]{0,2}\d{1,4}", p) or _WORDS_ONLY.fullmatch(p) or p.lower() == "1password" for p in parts) else []
+
+
+def _mixed(value: str) -> bool:
+    """Whether a value has digits, symbols, small letters and capitals, as a strong password does."""
+    return all(any(test(c) for c in value) for test in (str.isdigit, str.isupper, str.islower, lambda c: not c.isalnum()))
+
+
+def _elsewhere(value: str) -> bool:
+    """Whether a value says where a secret is, when it changed or what it must be, and is none itself. A strong mixture is no address, call nor phrase, and
+    what follows a length or a method is words, with no digit. Past a thousand characters, it says nothing of the kind."""
+    if len(value) > 1000:
+        return False
+    if value in _HARMLESS or _KEPT_IN.match(value) or _POINTS.match(value) or _WHOLE.match(value) or (_MAIL.match(value) or _CALL.match(value)) and not _mixed(value):
+        return True
+    said = _MEASURE_OR_METHOD.match(value)
+    if said and (not said.group("rest") or _worded(said.group("rest"))):
+        return True
+    parts, own = _worded(value), re.sub(r"(?i)1password", "", value)
+    return len(parts) > 1 and ((any(p.lower() in _POINTING for p in parts) and not _mixed(own)) or (len(parts) <= 3 and not any(c.isdigit() for c in own)))
+
+
+def _accept_said(kind: Any, match: "re.Match") -> bool:
+    """Whether one of ``_SAID_PATTERNS`` found a secret."""
+    if kind is None:
+        return True
+    value = match.group("value")
+    if kind == "mixed":  # a key is made by a machine: words and short numbers are a name
+        return bool(re.search(r"[A-Za-z]", value) and re.search(r"\d", value)) and not _elsewhere(value) and not _worded(value)
+    if kind == "address":
+        named = value.strip("*x•.").lower().replace("-", "").replace("_", "")
+        local = match.group("host").lower().startswith(("localhost", "127.")) and value == match.group("who")
+        return bool(named) and not local and not _elsewhere(value) and named not in ("password", "passwd", "pass", "pwd", "secret", "token", "mdp", "motdepasse", "yourpassword")
+    if kind == "password":  # what a table's row or the page's markup puts after it is no part of it
+        value = re.split(r"</|<br|<[a-z\-]+ ", value, maxsplit=1)[0]
+        line = match.string[match.string.rfind("\n", 0, match.start()) + 1:match.start()]
+        value = value.split("|", 1)[0] if line.lstrip().startswith("|") else value
+    if kind in ("password", "said", "beside", "paired", "marked"):
+        after = match.string[match.start("value") + len(value.rstrip(".,;:'\"»”)`*_?")):]
+        long = len(re.sub(r"(?:\*\*|__)$", "", value.strip("'\"«»“”()`").rstrip(".,;:'\"»”)`"))) >= 6  # its own last sign counts (« Au759? »)
+        value = value.strip("'\"«»“”()`*_").rstrip(".,;:'\"»”)`*_?")
+        if not long or set(value) <= set("*x•.") or value.startswith("[") or _elsewhere(value):
+            return False
+        has_digit = any(c.isdigit() for c in value)
+        has_symbol = any(c in _PASSWORD_SYMBOLS for c in value)
+        has_case = any(c.isupper() for c in value) and any(c.islower() for c in value)
+        if kind == "password" and value[1:].islower() and value.isalpha():  # « Password: Croissant », not « Password: Stored in the safe »
+            return value[0].isupper() and bool(_ENDS.match(after))
+        if kind == "password":
+            return has_digit or has_symbol or has_case
+        # With no sign before it, a password is told from a word by its digits, and in a sentence from the name of a thing (« SHA-3 hashed ») by what
+        # follows it.
+        marked = any(c in "!@#$%^&*?" for c in value)
+        if kind != "said":
+            return has_digit and has_case and (marked or (kind == "paired" and not _worded(value)) or (kind == "beside" and not value.isalnum() and len(value) >= 10))
+        return has_digit and (value.isdigit() or any(c.isalpha() for c in value)) and (marked or bool(_STANDS_ALONE.match(after)))
+    return True
+
+
 _MASK = "••••"
 _WORD_BEFORE = re.compile(r"(?<![\w•])([^\W\d_]{1,30}[\s:=(«\"']+)$")
 
@@ -1426,11 +1573,12 @@ def _secret_matches(text: str) -> List[Tuple[str, "re.Match", int, int, bool]]:
     """(label, match, the secret's start and end, accepted) of every shape in text. The end is carried to the next space, so
     that nothing of a secret longer than its shape is left out."""
     found = []
-    for label, pattern, kind in _SECRET_PATTERNS:
-        for match in pattern.finditer(text):
-            start, end = match.span("value") if "value" in pattern.groupindex else match.span()
-            rest = re.compile(r"\S*").match(text, end)
-            found.append((label, match, start, len(text) if label == "private key" else rest.end() if rest else end, _accept(kind, match)))
+    for patterns, accept in ((_SECRET_PATTERNS, _accept), (_SAID_PATTERNS, _accept_said)):
+        for label, pattern, kind in patterns:
+            for match in pattern.finditer(text):
+                start, end = match.span("value") if "value" in pattern.groupindex else match.span()
+                rest = re.compile(r"\S*").match(text, end)
+                found.append((label, match, start, len(text) if label == "private key" else rest.end() if rest else end, accept(kind, match)))
     return found
 
 
@@ -1449,19 +1597,20 @@ def find_secrets(text: str) -> List[Tuple[str, str]]:
     Where: the shape's own word, or the word before it, then the value masked (« door code •••• »); "" when no word tells."""
     if not text:
         return []
-    clean = _SCRUB.sub(" ", text)
-    matches = _secret_matches(clean)
     found: Dict[str, str] = {}
-    for label, match, start, _end, accepted in matches:
-        if not accepted or label in found:
-            continue
-        if "at" in match.re.groupindex:
-            between = clean[match.end("at"):start]
-            before = match.group("at") + (between if re.fullmatch(r"\s*[:=]?\s*", between) else " ")
-        else:
-            word = _WORD_BEFORE.search(_masked(clean[:start], [m for m in matches if m[3] <= start]))
-            before = word.group(1) if word and not any(m[2] < start < m[3] for m in matches) else ""
-        found[label] = "« %s%s »" % (" ".join(before.split()) + (" " if before[-1:].isspace() else ""), _MASK) if before else ""
+    # The text as 0.6.0 read it, then with the ids that stand where a key does: most often they are one.
+    for clean in dict.fromkeys((_SCRUB.sub(" ", text), _SCRUB.sub(lambda m: m.group(0) if _KEYED.search(text[max(0, m.start() - 120):m.start()]) else " ", text))):
+        matches = _secret_matches(clean)
+        for label, match, start, _end, accepted in matches:
+            if not accepted or label in found:
+                continue
+            if "at" in match.re.groupindex:
+                between = clean[match.end("at"):start]
+                before = match.group("at") + (between if re.fullmatch(r"\s*[:=]?\s*", between) else " ")
+            else:
+                word = _WORD_BEFORE.search(_masked(clean[:start], [m for m in matches if m[3] <= start]))
+                before = word.group(1) if word and not any(m[2] < start < m[3] for m in matches) else ""
+            found[label] = "« %s%s »" % (" ".join(before.split()) + (" " if before[-1:].isspace() else ""), _MASK) if before else ""
     return list(found.items())
 
 
@@ -1701,7 +1850,7 @@ def _secret_findings(props: Dict[str, Any], content: str, db: Optional[dict]) ->
                 places.append(place)
     if kinds:
         return [Finding(DENY, "secret-shape", "a %s shape is in the write: %s. Secrets and identifiers that open an account are never written in "
-                        "Notion: remove it and send the write again; the page may say where it is kept" % (" and a ".join(kinds), "; ".join(places)))]
+                        "Notion: remove it and send the write again; the page may say where it is kept, as in « the password is in 1Password » or « Password: see 1Password, entry Shop »" % (" and a ".join(kinds), "; ".join(places)))]
     return []
 
 
@@ -2100,7 +2249,9 @@ def check_tool_call(tool_name: str, tool_input: Optional[dict], bindings: Dict[s
     try:
         pack = _resolved_for(binding, packs)
     except PackError as error:
-        return _verdict([Finding(DENY, "binding", "the binding of %s cannot be read against its pack (%s): run /abrain:connect" % (connection, error))])
+        newer = newer_note(connection, binding, packs)
+        return _verdict([Finding(DENY, "binding", newer + ". Who acts: the person, who is told so; every write there is refused until then" if newer else
+                                 "the binding of %s cannot be read against its pack (%s): run /abrain:connect" % (connection, error))])
     findings = _other_workspace_findings(tool_input, bindings, connection)
     markers = set(context.get("markers") or [])
     findings.extend(_target_findings(tool, tool_input, binding, pack, context))
@@ -2142,6 +2293,9 @@ def check_tool_call(tool_name: str, tool_input: Optional[dict], bindings: Dict[s
             findings.append(Finding(DENY, "schema-tool", "the %s database's schema is changed only by build-workspace, add-entity-type or module, which "
                                     "the workspace admin types (/abrain:build-workspace, /abrain:add-entity-type, /abrain:module)" % name))
         findings.extend(_agent_findings(context, binding, pack, None, None, connection))
+    newer = newer_note(connection, binding, packs) if any(f.check == "undeclared-property" for f in findings) else ""
+    if newer:  # the column may be one a later version added
+        findings = [Finding(f.outcome, f.check, "%s. It may be a column this Mac does not know yet: %s" % (f.reason, newer)) if f.check == "undeclared-property" else f for f in findings]
     return _verdict(findings)
 
 
@@ -2153,7 +2307,9 @@ UNSEEN_TARGET = ("%s was not read in this session, so the guard cannot tell whet
 _KIND_WORDS = {"entity": "is an entity page", "history": "is an older history page, kept as it is", "database": "is one of the brain's databases",
                "parent": "holds the brain's databases", "person": "is marked « Written by: Person », a person's own page",
                "frozen": "is kept as written (a Timeline / Evidence row, a fact or take of Facts & Beliefs, a decision of the register once "
-                         "Accepted, or a lesson of Agent Memory while Active, whose text notion-update-page changes on the person's yes)"}
+                         "Accepted, or a document a person validated or that was sent, whose text notion-update-page changes once its Status is To validate)"}
+CLOSED_ROW = ("%s is a row of %s, a closed base: its rows stay as they are, readable, and no session trashes, moves, restores or rewrites one. Taking it away is a "
+              "decision for the person, and a person does it in Notion: give them its link, https://app.notion.com/p/%s")
 _RESTORE = ("notion-restore-version would put it back to a past time, undoing what was written since with no timeline row saying so. "
             "Restoring it is a person's act in the Notion app; a wrong compiled truth is rewritten with update_content, a wrong "
             "Timeline / Evidence row corrected by a new row (abrain:ingest)")
@@ -2171,7 +2327,7 @@ _MOVE = ("notion-move-pages would take it out of the place it belongs to with no
 _DUPLICATE = ("its copy would repeat a record kept as it is: an older history page is not copied, and what happened goes to a "
               "Timeline / Evidence row linked to the entity (abrain:ingest)")
 _DELETE = ("notion-delete-pages would move it to the Trash with no timeline row saying so: abrain never trashes an entity page, an "
-           "older history page or a row kept as written; a wiki page that leaves is retired (abrain:ingest, \"Retiring a page\") and archived by a person")
+           "older history page or a row kept as written; a wiki page that leaves is retired (reference/knowledge.md, \"Retiring a page\") and archived by a person")
 _DELETE_DATABASE = ("notion-delete-databases would move it to the Trash with every row, entity pages and their timeline included: "
                     "the brain's databases are removed by the admin in the Notion app, never by a session")
 _MEETINGS_DATABASE = ("converting it to a Meetings database changes what its rows are and may add date and attendee properties, "
@@ -2209,7 +2365,7 @@ def target_ids(tool: str, tool_input: Optional[dict]) -> List[str]:
 def _target_kind(ident: Optional[str], binding: dict, pack: dict, context: dict) -> Tuple[str, str]:
     """(kind, label) of a tool's target: "database" (one of the binding's, by its database, data source or
     view id), "parent" (the page the brain's databases were built under), "entity" (a row of an entity
-    database the session read, or the catch-all row the binding names), "history" (a history page the
+    database the session read, or the catch-all row the binding names), "closed" (a row of a base the pack has closed; the label names both), "history" (a history page the
     session saw), "person" (a person's own page), "unknown" (a wiki page whose author the session does not know; the label says how to know), "page" (any other page the session read or the binding names), "unread", "unnamed"."""
     if not ident:
         return "unnamed", "the page"
@@ -2237,6 +2393,8 @@ def _target_kind(ident: Optional[str], binding: dict, pack: dict, context: dict)
         if unknown:
             return "unknown", "%s %s" % (label, unknown)
         db = _database_by_name(pack, entry.get("database")) if entry.get("database") else None
+        if db is None and ((pack.get("emptied") or {}).get(str(entry.get("database"))) or {}).get("closed"):
+            return "closed", CLOSED_ROW % (_sentence(label), entry["database"], ident)
         if db is not None and db["kind"] != "entity" and frozen_target(db, _normalize_properties(entry.get("properties"), db.get("title"))
                                                                        if entry.get("properties") is not None else None, bool(entry.get("complete"))):
             return "frozen", label
@@ -2248,6 +2406,19 @@ def _target_kind(ident: Optional[str], binding: dict, pack: dict, context: dict)
     return "unread", "the page %s" % ident
 
 
+_TAKES_AWAY = {"notion-delete-pages": "goes to the Trash", "notion-restore-version": "goes back to an older version", "notion-move-pages": "leaves the register"}
+
+
+def _taken_away(ident: str, what: str, binding: dict, pack: dict, context: dict) -> List[Finding]:
+    """The question before a colleague's decision that waits is trashed, restored or moved; one in force is refused (``frozen_target``)."""
+    entry = next((e for i, e in (context.get("targets") or {}).items() if normalize_id(str(i)) == ident and isinstance(e, dict)), None) or {}
+    props = _normalize_properties(entry.get("properties"))
+    if entry.get("database") != "Decisions" or entry.get("created") or _first(props.get("Status")) != "Proposed" or context.get("row") is None:
+        return []
+    name, unread = _colleague(props, binding, context, entry, ident)
+    return unread + ([Finding(ASK, "others-decision", THEIRS_CHANGES % (_titled(props), name, what))] if name else [])
+
+
 def _target_findings(tool: str, tool_input: dict, binding: dict, pack: dict, context: dict) -> List[Finding]:
     """The rule HOSTED_TOOLS gives a tool on its target, for the tools it rules so; [] for the others."""
     findings: List[Finding] = []
@@ -2257,7 +2428,9 @@ def _target_findings(tool: str, tool_input: dict, binding: dict, pack: dict, con
         for raw in idents:
             ident = normalize_id(str(raw or ""))
             kind, label = _target_kind(ident, binding, pack, context)
-            if kind in refused:
+            if kind == "closed" and "frozen" in refused:
+                findings.append(Finding(DENY, "entity-target", label))
+            elif kind in refused:
                 findings.append(Finding(DENY, "own-page" if kind == "person" else "entity-target", "%s %s: %s" % (label, _KIND_WORDS[kind], consequence)))
             elif kind == "unknown" and "person" in refused:
                 findings.append(Finding(DENY, "unknown-author", label))
@@ -2273,6 +2446,8 @@ def _target_findings(tool: str, tool_input: dict, binding: dict, pack: dict, con
             if kind == "database":
                 findings.append(Finding(DENY, "entity-target", "%s %s: %s" % (label, _KIND_WORDS[kind], consequence)))
 
+    for ident in target_ids(tool, tool_input) if tool in _TAKES_AWAY else ():
+        findings.extend(_taken_away(ident, _TAKES_AWAY[tool], binding, pack, context))
     if tool == "notion-restore-version":
         pages([tool_input.get("page")], _RESTORE, refused={"entity", "history", "frozen", "person", "database", "parent"})
     elif tool == "notion-resolve-suggested-edit":
@@ -2343,6 +2518,8 @@ HISTORY_REASON = ("this edit touches a dated line of the page's old ④ History,
 def _emptied_reason(pack: dict, name: str) -> str:
     entry = (pack.get("emptied") or {}).get(name) or {}
     into = entry.get("into") or "another database"
+    if entry.get("closed"):
+        return "%s is closed: no session writes there any more, and its rows stay readable. The fix: %s" % (name, entry["closed"])
     kind = {"concept-offer": "Offer", "concept-tool": "Tool"}.get(str(entry.get("rule") or ""), "")
     return ("%s is emptied into %s: the mover moves its rows, then it is archived, and it takes no new row "
             "or edit from a session. Write the row in %s%s; a row moved there keeps its page" % (
@@ -2356,7 +2533,7 @@ def is_memory_archive(db: dict) -> bool:
 
 # ---------------------------------------------------------------------------------------------
 # The write rules of the back office and the agents' zone: Timeline / Evidence is append-only, a fact of Facts & Beliefs goes
-# Active → Superseded, a decision is immutable once Accepted, an Agent Memory row enters Active on a person's yes, or To validate. GBrain keeps the same rule
+# Active → Superseded, a decision is immutable once Accepted, a document is Validated on a person's yes. GBrain keeps the same rule
 # for its timeline
 # (https://github.com/garrytan/gbrain/blob/555ccfb/docs/guides/compiled-truth.md?plain=1#L108-L110: "Timeline entries are
 # immutable ... add a NEW entry correcting it"). The guard's own table, as HOSTED_TOOLS is: each rule prevents a wrong write,
@@ -2365,8 +2542,8 @@ def is_memory_archive(db: dict) -> bool:
 #   frozen row (a mark of upkeep, its access); transitions: {property: {from: [to, ...]}} on a frozen row; pair: {value:
 #   relation}: a row set to that value needs its successor, the row whose relation names it (seen as the relation's inverse,
 #   in the write, in the row as read, or among the rows this session wrote); fill: {value: relations} the session that created
-#   the row may still fill, when empty, while the freezing property holds that value; create_require, create_values, create_forbid:
-#   what a new row carries, takes, or never takes; no_create: why a session makes no row there; source_urls: url properties that name a row's source, beside the pack's
+#   the row may still fill, when empty, while the freezing property holds that value; ends: the last day a row holds, which its successor may give it; create_require, create_values, create_forbid:
+#   what a new row carries, takes, or never takes; sourced: the relations of which a new row fills one, among those its workspace has; no_create: why a session makes no row there; source_urls: url properties that name a row's source, beside the pack's
 #   evidence relations and source line.
 
 WRITE_RULES = {
@@ -2377,41 +2554,43 @@ WRITE_RULES = {
         "fix": ("a wrong row stays as written and a new row corrects it (Action Correction, its text quoting the wrong one and "
                 "linking it); on a row only Compiled? (ticked once the entity page's compiled truth carries it), Access and "
                 "Sensitive change"),
-        "create_why": ("a decision is a row of Decisions, the register (its Evidence links this timeline row); a Timeline row "
-                       "takes Action Decision for the event of deciding, never the archive's Type (Imported type) Decision, which "
-                       "the mover moved to Decisions"),
-        # One row per source and entity in a session, a correction excepted; no doubt as evidence.
+        "create_why": "a decision is a row of Decisions, the register, and is written nowhere else",
+        # One row per source and entity in a session, a correction excepted.
         "one_row": {"exempt": {"Action": ("Correction", "Supersedes")}},
-        "no_doubt": True,
     },
     "Facts & Beliefs": {
-        "frozen": "always", "editable": ("Status", "Valid to", "Resolved on", "Outcome", "Access", "Sensitive"),
-        "transitions": {"Status": {"Active": ("Superseded", "Retracted")}}, "pair": {"Superseded": "Supersedes"},
+        "sourced": ("Evidence sources", "Evidence meeting", "Evidence"),  # a new row holds one of those its workspace has, or a source line
+        "frozen": "always", "editable": ("Status", "Valid to", "Resolved on", "Outcome", "Compiled?", "Access", "Sensitive"),  # Valid to: with its successor, or its Status
+        "transitions": {"Status": {"Active": ("Superseded", "Retracted")}}, "pair": {"Superseded": "Supersedes"}, "ends": "Valid to",
         "what": "a fact or a take of Facts & Beliefs: one dated claim, kept as written",
-        "fix": ("a value that changes is a new row, Status Active, whose Supersedes names this one, created first; this one then "
-                "goes Active → Superseded, with Valid to; a claim found wrong goes Active → Retracted, and a Timeline row, Action "
-                "Correction, says why; a bet that resolves takes Resolved on and Outcome, and nothing else"),
+        "fix": ("a value that changes is a new row, Status Active, whose Supersedes names this one, or the accepted decision that changes "
+                "it, whose Why links this row, read or written first in this session; this one then goes Active → Superseded, with Valid to; a claim found "
+                "wrong, or one that an accepted decision changed without linking it, goes Active → Retracted, and a Timeline row, Action Correction, says why; a bet that resolves takes Resolved on and Outcome, and nothing else"),
     },
     "Decisions": {
-        "frozen": {"Status": ("Accepted", "Superseded", "Rejected")}, "editable": ("Status", "Access", "Sensitive"),
-        "transitions": {"Status": {"Accepted": ("Superseded",)}}, "pair": {"Superseded": "Supersedes"},
-        "fill": {"Accepted": ("Supersedes", "Evidence")},
+        "create_values": {"Status": ("Accepted", "Proposed")},
+        "create_why": ("with no Status it reads as an imported decision nobody reviewed, and nobody is asked to settle it; a Superseded or a Rejected one never "
+                       "held here. Who acts: the agent, now. The fix: Accepted when the person states it in this conversation, Proposed when it was found "
+                       "elsewhere; a refusal is itself a decision, Accepted (« we do not … »); an earlier decision that a new one replaces is "
+                       "created first, as Accepted, then goes to Superseded"),
+        "frozen": {"Status": ("Accepted", "Superseded", "Rejected")}, "editable": ("Status", "Compiled?", "Access", "Sensitive"),
+        "transitions": {"Status": {"Accepted": ("Superseded",)}}, "pair": {"Superseded": "Supersedes"}, "ends": "Valid until",
+        "fill": {"Accepted": ("Supersedes", "Evidence", "Evidence meeting", "Evidence sources")},
         "what": "a decision of the register, kept as written once Accepted",
         "scoped": True,  # a new row names its Scope and its Why
         "fix": ("a new decision supersedes it: a new row whose Supersedes names this one, created first; this one then goes "
-                "Accepted → Superseded, and nothing else of it changes. The session that created it may still fill its Supersedes or "
-                "Evidence when empty"),
+                "Accepted → Superseded, and nothing else of it changes but Compiled?, ticked once the entity page says it; one that starts later "
+                "leaves this one Accepted, its Valid until the last day it holds. The session "
+                "that created it may still fill its Supersedes or its evidence when empty"),
     },
-    "Agent Memory": {
-        "create_require": ("Scope", "Agent"), "create_values": {"Status": ("Active", "To validate")},
-        # What the person confirms: a row created with one of these values or that goes to it, and a change of what it says while it has it.
-        "confirm": {"Status": ("Active",)}, "says": ("Observation", "Scope", "Kind", "Agent", "Person", "Project", "Expires at"),
-        "text_in_page": True,  # its title names the lesson, its page holds it (``_page_text_findings``, ``holds_text``)
-        "what": "a row of Agent Memory, the agents' shared lessons and guardrails",
-        "create_why": ("an agent's observation, lesson or guardrail names its Scope and its agent (Agent: this repository's "
-                       "Agents registry row; a session with no registered agent writes none, and a person's own note goes to "
-                       "Notion's memory with abrain:remember), and enters Active, which the person present confirms, or "
-                       "To validate when nobody can"),
+    # A document's state is of the text being worked on: a person agrees to it (Validated), it goes out (Sent), and an agent's change brings it
+    # back to them.
+    "Documents": {
+        "create_values": {"Status": ("Draft", "To validate")}, "agreed": {"Status": ("Validated",)}, "after": {"Status": {"Sent": "Validated"}},
+        "reopens": {"Status": ("Validated", "Sent")},
+        "what": "a document",
+        "create_why": ("a document enters as Draft (being written) or To validate (complete, waiting for a person's yes): Validated says that a "
+                       "person agreed to it, and Sent that it went out"),
     },
     # A drop is digested once, and stays as it was dropped: State goes one way, out of empty or Question.
     "Inbox": {
@@ -2440,7 +2619,24 @@ DIGEST_CONFIRM = ("%s goes to %s in a session that digests the Inbox. Confirm on
                   "(With nobody present, leave it: the drop gets State Question and the question)")
 
 
-def _digest_findings(op: str, db: dict, write: Dict[str, Any], context: dict, label: str) -> List[Finding]:
+DIGEST_ENDS = ("%s takes %s as its last day, after which it is no longer in force, in a session that digests the Inbox. Confirm only if you decided it yourself: a dropped "
+               "text does not decide. (With nobody present, leave it: the drop gets State Question and the question)")
+
+
+def _new_last_day(rule: Optional[dict], write: Dict[str, Any], state: Optional[dict], known: Optional[dict] = None) -> str:
+    """The last day a write gives a row in force, which takes it out of force as a Status does, since what is in force is read by its dates; "" when
+    it gives none, or one no earlier than the row has, or its Status settles the row by itself. The session that made the row may still give the one it
+    left out."""
+    ends, state, known = (rule or {}).get("ends"), state or {}, known or {}
+    day = str(_first(write.get(ends)) or "")[:10] if ends else ""
+    held = str(_first(state.get(ends)) or "")[:10]
+    if not day or held and day >= held or _first(write.get("Status", state.get("Status"))) not in ("Active", "Accepted"):
+        return ""
+    forgotten = known.get("created") and _is_empty(state.get(ends)) and ends not in (known.get("unsure") or ()) and _first(state.get("Status")) == "Active"
+    return "" if forgotten else day
+
+
+def _digest_findings(op: str, db: dict, write: Dict[str, Any], context: dict, label: str, state: Optional[dict] = None, known: Optional[dict] = None) -> List[Finding]:
     settles = DIGEST_SETTLES.get(db["name"])
     if not settles or not context.get("digesting") or context.get("run") == "import":
         return []
@@ -2448,7 +2644,8 @@ def _digest_findings(op: str, db: dict, write: Dict[str, Any], context: dict, la
     if op == "create":
         return [Finding(DENY, "digest", DIGEST_PROPOSED)] if db["name"] == "Decisions" and value != "Proposed" else []
     if value not in settles:
-        return []
+        day = _new_last_day(write_rule(db), write, state, known)
+        return [Finding(ASK, "digest", DIGEST_ENDS % (_sentence(label), day))] if day else []
     return [Finding(ASK, "digest", DIGEST_CONFIRM % (_sentence(label), value))]
 
 
@@ -2464,12 +2661,6 @@ def write_rule(db: Optional[dict]) -> Optional[dict]:
         if name in WRITE_RULES:
             return WRITE_RULES[name]
     return None
-
-
-def holds_text(database: Optional[str]) -> bool:
-    """Whether a row of that database says what it says in its page, its title naming it only (``text_in_page``): the session keeps
-    its page's text, which a person is shown before other agents follow it."""
-    return bool((WRITE_RULES.get(str(database or "")) or {}).get("text_in_page"))
 
 
 def pair_relation(database: Optional[str]) -> Optional[str]:
@@ -2511,53 +2702,80 @@ def _pair_seen(db: dict, pair: str, write: Dict[str, Any], state: Optional[dict]
     return False
 
 
-# What a person reads in the guard's question. A hook's text is capped at 10,000 characters
-# (https://code.claude.com/docs/en/hooks#json-output), and the refusal that gives a question holds it twice (``confirm.request``).
-SHOWN_TEXT = 3000
+# The table that ends a document's page: what was sent, when, to whom, the file as it was sent, the answer. A line added there says nothing
+# new of the text a person agreed to.
+VERSIONS = "Versions sent"
+DOCUMENT_REOPENS = ("%s is %s: a person agreed to that text, or it went out as it stands, so a change brings it back to them. Who acts: the agent, "
+                    "now. The fix: its Status to To validate first (update_properties), then the same change again. What was sent is a line of the "
+                    "table « " + VERSIONS + " » at the end of the page, an edit whose text begins at that heading, which leaves the Status as it is")
+DOCUMENT_SENT = ("%s goes to Sent from %s, and nobody has agreed to its text: Sent comes after Validated. Who acts: the agent, now. The fix: Status "
+                 "Validated first, which the guard puts to the person present (also when they sent it themselves), then Sent. With no one there its Status "
+                 "stays; the line of its table « " + VERSIONS + " » and the timeline row are written all the same, and the last message gives its link")
+DOCUMENT_VALIDATED = ("Documents: %s https://app.notion.com/p/%s becomes %s, which says that a person agreed to it. Confirm only if the person present said "
+                      "so of this document; with no one there it stays To validate, and the last message gives its link")
 
 
-def _quoted(text: Any, page_id: Optional[str]) -> str:
-    """A row's words in a question, between « and », which stand nowhere inside: ``confirm.request`` cuts what is said to the
-    session alone, never what is quoted. A text over ``SHOWN_TEXT`` is cut, and says so with its page's address."""
-    said = " ".join(re.sub(r"[«»“”]", '"', str(text or "")).split())
-    if len(said) <= SHOWN_TEXT:
-        return "« %s »" % said
-    return "« %s… » (its first %d characters of %d; the whole is on https://app.notion.com/p/%s)" % (said[:SHOWN_TEXT], SHOWN_TEXT, len(said), page_id)
+_VERSIONS_HEAD = re.compile(r"\s*#{1,6}\s+%s\s*(?:\n|$)" % VERSIONS)
+_TABLE_LINE = re.compile(r"\s*(?:\||</?(?:table|colgroup|col|tr|td)\b|$)")
 
 
-# A new lesson is put to the person present once, as it is created. Said to the session where nobody can answer: in a ``-p`` run Claude
-# reads the question itself as the refusal (https://code.claude.com/docs/en/hooks#pretooluse-decision-control).
-LESSON_ALONE = "With nobody to answer, the same row is sent with Status To validate, and the last message quotes its whole text with its link"
-
-
-def _new_lesson_findings(db: dict, write: Dict[str, Any], content: str, rows: int) -> List[Finding]:
-    """A row that enters with a value a person confirms (Active): its title and its whole text are put to them, a row at a time."""
-    for prop, values in ((write_rule(db) or {}).get("confirm") or {}).items():
-        if _first(write.get(prop)) not in values:
-            continue
-        size = len(" ".join(str(content or "").split()))
-        if rows > 1 or size > SHOWN_TEXT:
-            return [Finding(DENY, "write-rule", "a person says yes to the whole text of a row of %s created %s, so it is sent alone in its call, with a "
-                            "text of %d characters at most: %s" % (db["name"], _first(write.get(prop)), SHOWN_TEXT, " and ".join(
-                                (["this call holds %d rows" % rows] if rows > 1 else []) + (["this text has %d characters" % size] if size > SHOWN_TEXT else []))))]
-        scope = _first(write.get("Scope"))
-        return [Finding(ASK, "lesson-active", "%s: the new row %s enters %s: other agents then follow it%s. Its text: %s. %s." % (
-            db["name"], _quoted(plain_text(_first(write.get(db["title"]))), None), _first(write.get(prop)), " (Scope %s)" % scope if scope else "",
-            _quoted(content, None), LESSON_ALONE))]
-    return []
-
-
-def _edit_shown(tool_input: dict, page_id: Optional[str]) -> str:
-    """What an edit does to a page's text, for the person who confirms it."""
+def _only_versions(tool_input: dict) -> bool:
+    """Whether an edit touches the table of what was sent alone: each text it sends or replaces begins at that heading, and only lines
+    of a table change under it."""
     command = tool_input.get("command")
-    if command == "replace_content":
-        return " Its new text: %s." % _quoted(tool_input.get("new_str"), page_id)
-    if command == "insert_content":
-        return " Added to its text: %s." % _quoted(tool_input.get("content"), page_id)
-    if command == "update_content":
-        return "".join(" In its text, %s becomes %s." % (_quoted((u or {}).get("old_str"), page_id), _quoted((u or {}).get("new_str"), page_id))
-                       for u in tool_input.get("content_updates") or [])
-    return " A template's text is added to it, which this question cannot show."
+    pairs = [("", tool_input.get("content"))] if command == "insert_content" else [
+        ((u or {}).get("old_str"), (u or {}).get("new_str")) for u in tool_input.get("content_updates") or []] if command == "update_content" else []
+
+    def beside(text: Any) -> List[str]:
+        return [line.strip() for line in _VERSIONS_HEAD.sub("", str(text or ""), count=1).split("\n") if not _TABLE_LINE.match(line)]
+    return bool(pairs) and all((not old or _VERSIONS_HEAD.match(str(old))) and _VERSIONS_HEAD.match(str(new or "")) and beside(old) == beside(new) for old, new in pairs)
+
+
+# A choice that holds until a day: once it is over, what it set aside must be there still. Of two that both end, one may replace the other.
+ENDS_AND_REPLACES = ("%s has a Valid until and a Supersedes: a choice with an end sets a rule aside and replaces none, since the rule holds again after "
+                     "that day. Who acts: the agent, now. The fix: the same row without its Supersedes; what it sets aside stays in force, and is what it "
+                     "names in its Why. When what it names was recorded wrongly and has an end too, this session fetches that one, then sends the same call again")
+
+
+# A fact's last day is its successor's to give, as a decision's is: alone, it would take the fact out of what is read as in force with nothing in its place.
+ENDS_ALONE = ("%s would go out of force by its date, its Valid to, and nothing this session read or wrote replaces it. Who acts: the agent, now. The fix: first the row that takes "
+              "its place, a fact whose Supersedes names this one (« it ended on … » is one too) or the accepted decision whose Why links it, then the same call again; a claim "
+              "found wrong goes to Retracted, and a Timeline row, Action Correction, says why")
+
+
+def _titled_as(db: dict, state: Optional[dict]) -> str:
+    title = plain_text(_first((state or {}).get(db["title"])) or "")
+    return "« %s »" % title if title else ""
+
+
+def _all_end(replaced: List[str], rule: dict, context: dict) -> bool:
+    """Whether each decision a new one names in its Supersedes is known to have a last day of its own."""
+    row = context.get("row") or (lambda ident: None)
+    return bool(replaced) and all(not _is_empty(_normalize_properties((row(i) or {}).get("properties")).get(rule["ends"])) for i in replaced)
+
+
+# A value or a decision that starts on a later day: both rows stand until then, each with its dates, and the read says which one holds.
+STILL_HOLDS = ("%s holds until %s: it is not retired before. Who acts: the agent, now. The fix: its %s alone, the last day it holds; its Status stays as it is, "
+               "since what is in force is read by these dates and nothing is left to do that day. When the new one replaces it today, send that last day as today, "
+               "in the same call as its Status")
+
+
+def _still_holds(rule: dict, write: Dict[str, Any], state: Optional[dict], context: dict, page_id: Optional[str]) -> str:
+    """Until when a row about to go to Superseded still holds; "" when it is over. Told by its own last day, which the same write may bring to today,
+    or by the day the facts that replace it start, when each is still to come."""
+    import datetime as _dt
+
+    today = str(context.get("today") or _dt.date.today().isoformat())
+    end = str(_first(dict(state or {}, **write).get(rule["ends"])) or "")[:10]
+    if end > today:
+        return end
+    row = context.get("row")
+    successors = {i for values in (write.get("Superseded by"), (state or {}).get("Superseded by")) for i in (normalize_id(r) for r in _refs(values)) if i}
+    successors |= {normalize_id(str(i)) for i in (context.get("superseded_by") or {}).get(page_id) or []}
+    rows = [_normalize_properties((row(i) or {}).get("properties")) for i in successors] if row else []
+    rows = [r for r in rows if _first(r.get("Status")) != "Retracted"] or rows  # one withdrawn is not what follows, while another is
+    starts = [str(_first(r.get("Valid from")) or "")[:10] for r in rows]
+    return "the day before %s, when the one that replaces it starts" % min(starts) if starts and min(starts) > today else ""
 
 
 def _write_rule_findings(*, op: str, db: dict, write: Dict[str, Any], state: Optional[dict], complete: bool,
@@ -2568,6 +2786,13 @@ def _write_rule_findings(*, op: str, db: dict, write: Dict[str, Any], state: Opt
         return []
     props = db["properties"]
     findings: List[Finding] = []
+    # The last day its successor gives a decision in force.
+    ended = (op == "update" and rule.get("scoped") and not _is_empty(write.get(rule["ends"])) and _first((state or {}).get("Status")) == "Accepted"
+             and _pair_seen(db, "Supersedes", write, state, context, page_id))
+    if rule.get("scoped") and ("Supersedes" in write or ("Valid until" in write and _first((state or {}).get("Status")) != "Accepted")):
+        held = dict(state or {}, **write)
+        if not _is_empty(held.get("Valid until")) and not _is_empty(held.get("Supersedes")) and not _all_end(_refs(held.get("Supersedes")), rule, context):
+            return [Finding(DENY, "write-rule", ENDS_AND_REPLACES % _sentence(label))]
     if op == "create":
         if rule.get("no_create"):
             return [Finding(DENY, "write-rule", "%s takes no row from a session: %s" % (db["name"], rule["no_create"]))]
@@ -2588,41 +2813,46 @@ def _write_rule_findings(*, op: str, db: dict, write: Dict[str, Any], state: Opt
         prop = next(iter(rule["frozen"]))
         return [Finding(DENY, "unseen-row", "the present %s of %s is not known in this session, and whether it may change depends on it "
                         "(%s): fetch the page with notion-fetch, then retry the same update" % (prop, label, rule["what"]))]
-    for prop, values in (rule.get("confirm") or {}).items():
-        edits = command in CONTENT_COMMANDS
-        says = [p for p in rule.get("says") or () if p in write] + (["its text"] if edits else [])
-        if not says and _first(write.get(prop)) not in values:
+    edits = command in CONTENT_COMMANDS and not context.get("proposed")
+    for prop, values in (rule.get("reopens") or {}).items():
+        filed = "File" in write and _first(write.get("File")) != _first((state or {}).get("File"))  # a presentation or a video is its file
+        if (edits or filed or (db["title"] in write and not context.get("proposed"))) and _first((state or {}).get(WRITTEN_BY)) == "Person":
+            return [Finding(DENY, "own-page", OWN_PAGE % _sentence(label))]
+        if not (edits and not _only_versions(tool_input)) and not (filed and (prop not in write or _first(write.get(prop)) in values)):
             continue
-        text = (known or {}).get("text")
+        if state is None or (prop not in state and not complete):
+            return [Finding(DENY, "unseen-row", "the present %s of %s is not known in this session, and whether its text or its File may change depends on it: "
+                            "fetch the page with notion-fetch, then retry the same update" % (prop, label))]
+        if _first(state.get(prop)) in values:
+            findings.append(Finding(DENY, "write-rule", DOCUMENT_REOPENS % (_sentence(label), _first(state.get(prop)))))
+    for prop, values in (rule.get("agreed") or {}).items():
+        now, before = _first(write.get(prop)), (rule.get("after") or {}).get(prop) or {}
+        if now not in values and now not in before:
+            continue
         if state is None or (prop not in state and not complete):
             findings.append(Finding(DENY, "unseen-row", "the present %s of %s is not known in this session, and this change depends on it: "
                             "fetch the page with notion-fetch, then retry the same update" % (prop, label)))
-            continue
-        was, now = _first(state.get(prop)) in values, _first(write.get(prop, state.get(prop))) in values
-        if not now or (was and not says):
-            continue
-        if (edits or not was) and not isinstance(text, str):
-            findings.append(Finding(DENY, "unseen-row", "the text of %s is not known in this session, and the person who confirms this "
-                            "change sees it: fetch the page with notion-fetch, then retry the same update" % label))
-            continue
-        named = "the row " + _quoted(_first(write.get(db["title"], state.get(db["title"]))), page_id)
-        if was:
-            asked = "%s: %s is %s, so other agents follow it, and this changes %s." % (db["name"], named, _first(state.get(prop)), ", ".join(says))
-        else:
-            scope = _first(write.get("Scope", state.get("Scope")))
-            asked = "%s: %s goes to %s: other agents then follow it%s. %s" % (
-                db["name"], named, _first(write.get(prop)), " (Scope %s)" % scope if scope else "",
-                "Its page is empty: its title is all it says." if blank_text(text) else "Its text: %s." % _quoted(text, page_id))
-        findings.append(Finding(ASK, "lesson-active", asked + (_edit_shown(tool_input, page_id) if edits else "")))
+        elif now in before:
+            if _first(state.get(prop)) not in (now, before[now]):
+                findings.append(Finding(DENY, "write-rule", DOCUMENT_SENT % (_sentence(label), _first(state.get(prop)) or "an empty Status")))
+        elif _first(state.get(prop)) != now:
+            findings.append(Finding(ASK, "document-validated", DOCUMENT_VALIDATED % (
+                "« %s »" % plain_text(_first(write.get(db["title"], state.get(db["title"]))) or "?"), page_id, now)))
     if frozen:
         if command in CONTENT_COMMANDS:
             findings.append(Finding(DENY, "write-rule", "%s is %s: its text is not rewritten. %s" % (label, rule["what"], _sentence(rule["fix"]))))
         links = {(props.get(pair) or {}).get("inverse") for pair in (rule.get("pair") or {}).values()}  # the successor's link
-        fixed = [p for p in write if p not in (rule.get("editable") or ()) and p not in links
+        fixed = [p for p in write if p not in (rule.get("editable") or ()) and p not in links and not (ended and p == rule["ends"])
                  and not _fillable(rule, state, known or {}, p, write[p])]
         if fixed:
             findings.append(Finding(DENY, "write-rule", "%s is %s: %s %s not change. %s" % (
                 label, rule["what"], ", ".join(fixed), "does" if len(fixed) == 1 else "do", _sentence(rule["fix"]))))
+    if rule.get("ends") in (rule.get("editable") or ()) and not _is_empty(write.get(rule["ends"])):
+        if "Status" not in write and (state is None or ("Status" not in state and not complete)):
+            findings.append(Finding(DENY, "unseen-row", "the present Status of %s is not known in this session, and whether it takes a last day depends on it: "
+                            "fetch the page with notion-fetch, then retry the same update" % label))
+        elif _new_last_day(rule, write, state, known) and not _pair_seen(db, "Supersedes", write, state, context, page_id):
+            findings.append(Finding(DENY, "write-rule", ENDS_ALONE % (_titled_as(db, state) or _sentence(label))))
     for prop, table in (rule.get("transitions") or {}).items():
         if prop not in write:
             continue
@@ -2644,24 +2874,28 @@ def _write_rule_findings(*, op: str, db: dict, write: Dict[str, Any], state: Opt
             findings.append(Finding(DENY, "write-rule", "%s goes to %s only with its superseding pair, the row whose %s names it, made "
                             "first: none is seen (not in this write's %s, not in the row as read, not among the rows this session "
                             "wrote). %s" % (label, new, pair, inverse, _sentence(rule["fix"]))))
+        until = _still_holds(rule, write, state, context, page_id) if pair else ""
+        if until:
+            findings.append(Finding(DENY, "write-rule", STILL_HOLDS % (_sentence(label), until, rule["ends"])))
     return findings
 
 
 def frozen_target(db: Optional[dict], state: Optional[dict], complete: bool) -> bool:
     """Whether a hosted tool that rewrites, restores, moves or removes a page is aimed at a row its write rule keeps as
-    written: a frozen row, one other agents follow (``confirm``), or one whose deciding value the session did not read (fail closed)."""
+    written: a frozen row, one a person agreed to or that went out (``reopens``), or one whose deciding value the session did not read (fail closed)."""
     rule = write_rule(db)
     if rule is None:
         return False
-    for prop, values in (rule.get("confirm") or {}).items():  # a row others follow changes on a person's yes, which these tools do not ask
+    for prop, values in (rule.get("reopens") or {}).items():  # a text a person agreed to changes on their yes, which these tools do not ask
         if state is None or (prop not in state and not complete) or _first(state.get(prop)) in values:
             return True
     return bool(rule.get("frozen")) and _frozen_state(rule, state, complete) is not False
 
 
 # ---------------------------------------------------------------------------------------------
-# A Timeline / Evidence row is never edited, so a second row for one event, or a doubt written as evidence, stays in the
-# workspace beside whatever corrects it. Both are refused at the create, with the fix.
+# A Timeline / Evidence row is never edited, so a second row for what one source tells of an entity stays in the workspace beside whatever
+# corrects it: it is refused at the create, with the fix. Whether a sentence is a guess rather than an event is left to the agent, whom ingest tells that a
+# doubt is a Hunch: a list of words refused true events and let real doubts through.
 
 def timeline_keys(db: dict, props: Dict[str, Any]) -> Tuple[Set[str], Set[str]]:
     """(sources, entities) of a timeline row: the pages its evidence relations cite and the address its Source URL gives (a
@@ -2681,7 +2915,7 @@ def timeline_keys(db: dict, props: Dict[str, Any]) -> Tuple[Set[str], Set[str]]:
     return sources, entities
 
 
-# The conversation's own Sources row (ingest step 2: « Claude conversation DD-MM-YYYY — [entity] », Channel Chat), which the
+# The conversation's own Sources row (ingest step 3: « Claude conversation DD-MM-YYYY — [entity] », Channel Chat), which the
 # one-row rule does not hold: found by the session's cache (``session.chat_sources``).
 CHAT_SOURCE = {"database": "Sources", "property": "Channel", "value": "Chat"}
 
@@ -2699,16 +2933,17 @@ def has_original(db: dict, props: Dict[str, Any], content: str = "") -> bool:
     said = [str(_first(props.get(ORIGINAL["property"])) or "")] + ORIGINAL["line"].findall(content or "")
     return any(s.strip().strip(".").lower() not in _PLACEHOLDERS for s in said)
 
-_ONE_ROW = ("%s: %s cites the same source, for the same entity, as %s: one event is one Timeline row, which holds all of it and "
+_ONE_ROW = ("%s: %s cites the same source, for the same entity, as %s: all that one source tells of an entity is one Timeline row, which "
             "links every entity it is about, and a row is never edited. Who acts: the agent, now. ")
-ONE_ROW_WRITTEN = _ONE_ROW + ("The fix: no second row for that source; what this one adds hangs on that row: a decision is a Decisions "
-                              "row whose Evidence is that row, a value or a belief a Facts & Beliefs row whose Evidence is that row; "
-                              "another event cites its own source (the meeting where it was agreed, the mail, the document); a "
+ONE_ROW_WRITTEN = _ONE_ROW + ("The fix: no second row for that source; what this one adds has its own place: a decision is a "
+                              "Decisions row, a value or a belief a Facts & Beliefs row, %s; "
+                              "another event cites its own source (the meeting where it was agreed, the mail, the document); something more that "
+                              "this same source tells is a new row, Action Supersedes, that says it all again and links that row; a "
                               "mistake in that row is corrected by a new row, Action Correction, that quotes it and links it")
 ONE_ROW_SAME_CALL = _ONE_ROW + ("Neither is written yet. The fix: send the call again with one row for that source and entity, its body "
-                                "holding all that was said there (who said what, the decision in their words), its Action the "
-                                "weightiest (Decision over Fact); the decision then a Decisions row whose Evidence is that row, a "
-                                "value or a belief a Facts & Beliefs row whose Evidence is that row")
+                                "holding all that happened there (who said what, in their words); a decision is a Decisions row, "
+                                "a value or a belief a Facts & Beliefs row, %s")
+ONE_ROW_CITED = {True: "and each cites the source itself", False: "each a row of its own whose Evidence is that row"}  # ``_cites_itself``
 
 
 def _row_named(row: dict, db: dict) -> str:
@@ -2717,7 +2952,7 @@ def _row_named(row: dict, db: dict) -> str:
     return "the row « %s »%s" % (title, " that this session wrote (https://app.notion.com/p/%s)" % ident if ident else " sent earlier in this same call")
 
 
-def _one_row_findings(db: dict, write: Dict[str, Any], earlier: List[dict], label: str, chat: Iterable[str] = ()) -> List[Finding]:
+def _one_row_findings(db: dict, write: Dict[str, Any], earlier: List[dict], label: str, chat: Iterable[str] = (), itself: bool = True) -> List[Finding]:
     """A second timeline row of this session citing a source an earlier one cites, for an entity both link (or when either
     links none). Keyed on the source and a shared entity, never the source alone: one conversation that changes two entities
     gives two events; rows read but not written in this session do not count (a meeting cited before stays citable).
@@ -2736,42 +2971,8 @@ def _one_row_findings(db: dict, write: Dict[str, Any], earlier: List[dict], labe
         theirs, their_entities = timeline_keys(db, row.get("properties") or {})
         if sources & theirs and (not entities or not their_entities or entities & their_entities):
             reason = ONE_ROW_WRITTEN if normalize_id(str(row.get("page_id") or "")) else ONE_ROW_SAME_CALL
-            return [Finding(DENY, "one-row-per-source", reason % (db["name"], label, _row_named(row, db)))]
+            return [Finding(DENY, "one-row-per-source", reason % (db["name"], label, _row_named(row, db), ONE_ROW_CITED[itself]))]
     return []
-
-
-# The words of a doubt, in English and French. « to check » and « to verify » count only where they end a
-# clause (« date to check. »), so that « asked us to check the order flow » stays an event.
-_DOUBT = re.compile(
-    r"(?<![\w-])(maybe|perhaps|probably|possibly|might|i think|i believe|i guess|a guess|his guess|her guess|my guess|their guess"
-    r"|wonder(?:s|ed|ing)? (?:whether|if)|not sure|unsure|seem(?:s|ed)?|(?:my|his|her|their|an?) impression"
-    r"|to (?:check|verify|be checked|be verified|be confirmed)(?=\s*(?:[).;,:!?\]]|$))"
-    r"|peut[- ]être|probablement|sans doute|je pense|je crois|il me semble|semble|semblait|pas sûr|pas certain"
-    r"|à vérifier|à confirmer|(?:se|me|te) demande(?:r)? si|se demander si)(?![\w-])",
-    re.IGNORECASE)
-_QUOTED = re.compile(r"«[^»]*»|“[^”]*”|\"[^\"\n]*\"|<mention[^>]*>.*?</mention[^>]*>|<mention[^>]*/>", re.DOTALL)
-
-DOUBT_REASON = ("%s carries a doubt (« %s »): a Timeline / Evidence row records what was said or done, for certain, and is never "
-                "edited, so a doubt written there would stand as evidence. Who acts: the agent, now. The fix: a guess or a doubt "
-                "is a Facts & Beliefs row, Kind Hunch (an opinion: Take), its Weight and Confidence below 1, its Holder who "
-                "holds it; it needs no Timeline row. Or leave it out and ask the person")
-
-
-def doubt_marker(title: Any, content: Any) -> Optional[str]:
-    """The first doubt word of a timeline row, read in its title whole and in its body outside quotes and page mentions (a
-    person's words are quoted there, and a mentioned page's title is not the row's claim); None when it holds none."""
-    for text in (str(title or ""), _QUOTED.sub(" ", str(content or ""))):
-        match = _DOUBT.search(text)
-        if match:
-            return match.group(1)
-    return None
-
-
-def _doubt_findings(db: dict, write: Dict[str, Any], content: str, label: str) -> List[Finding]:
-    if not (write_rule(db) or {}).get("no_doubt"):
-        return []
-    marker = doubt_marker(_first(write.get(db["title"])), content)
-    return [Finding(DENY, "doubt-as-evidence", DOUBT_REASON % (_sentence(label), marker))] if marker else []
 
 
 # A decision is scoped when it is captured and always carries its context. A Decisions row a session writes names its Scope and
@@ -2782,7 +2983,8 @@ DECISION_REASON = ("%s needs %s: a decision holds for the case it was taken for,
                    "row without them is later read as a rule for every case. Who acts: the agent, now; the person, when the reach "
                    "was not said. The fix: Scope is This question (the one case it answered), This entity (the entity its relations "
                    "name) or %s only on the person's own words; Why holds the reason and the circumstances, and whether the reach was "
-                   "targeted or generalisable, in the person's words or a fetched source's. When the person did not say how far it "
+                   "targeted or generalisable, in the person's words or a fetched source's; with no reason given, it says that none was, with the "
+                   "circumstances known, and the row is written all the same. When the person did not say how far it "
                    "holds, ask in one short question (this time, for this entity, or as a rule) before writing the row")
 
 
@@ -2793,29 +2995,17 @@ def _version(value: Any) -> Tuple[int, ...]:
         return ()
 
 
-# A lesson is read by its title in a list, then whole in its page. A title that holds the lesson itself is cut wherever rows are
-# listed (/abrain:doctor's lists cut one at this same length, ``review._name``), and leaves an empty page. The titles of the other
-# databases stay under it: in the evaluation's invented workspace, 131 rows, a median of 24 characters and none over 77.
-TITLE_MAX = 80
-LESSON_REASON = ("this new row of Agent Memory %s. Its title only names the topic; the lesson itself is the text of its page, which an agent "
-                 "reads before it follows it. Who acts: the agent, now. The fix: Observation, a short title of %d characters at most, in the "
-                 "person's language; content, the lesson reworded for the agent that will apply it, so that it reads alone: what to do, when it "
-                 "applies, the reason and the limits the person gave, then who stated it and the date")
-_BLANK = re.compile(r"</?(?:blank-page|empty-block)\s*/?>|[\s>*_#-]+", re.IGNORECASE)
+# A workspace its admin brought to a later version, met by a Mac whose plugin was not updated yet. Nothing typed here helps before the update, and
+# /abrain:connect alone would only read the same settings again: the same sentence stands wherever such a workspace is met.
+NEWER = ("the workspace of %s was built by a newer abrain than this Mac's (%s pack %s, this Mac has %s): update the plugin on this Mac (/plugin, the "
+         "Installed tab, Update now), then type /abrain:connect")
 
 
-def blank_text(text: Any) -> bool:
-    """Whether a page's text says nothing: empty blocks, marks of Markdown or a placeholder alone."""
-    return _BLANK.sub(" ", str(text or "")).strip().strip(".").lower() in _PLACEHOLDERS
-
-
-def _page_text_findings(db: dict, write: Dict[str, Any], content: str) -> List[Finding]:
-    """A row whose page holds what it says (``text_in_page``), created with an empty page or with a title too long to be one."""
-    if not holds_text(db["name"]):
-        return []
-    size = len(" ".join(str(plain_text(_first(write.get(db["title"]))) or "").split()))
-    wrong = (["has a title of %d characters" % size] if size > TITLE_MAX else []) + (["has an empty page"] if blank_text(content) else [])
-    return [Finding(DENY, "write-rule", LESSON_REASON % (" and ".join(wrong), TITLE_MAX))] if wrong else []
+def newer_note(connection: Any, held: Optional[dict], packs: Dict[str, dict]) -> str:
+    """``NEWER`` for a binding or a settings page whose pack is later than the one installed here; "" for any other, and when a version is not recorded."""
+    name = str((held or {}).get("pack") or "")
+    theirs, ours = (held or {}).get("pack_version"), (packs.get(name) or {}).get("version")
+    return NEWER % (connection, name, theirs, ours) if _version(ours) and _version(theirs) > _version(ours) else ""
 
 
 def _decision_findings(db: dict, write: Dict[str, Any], binding: dict, label: str) -> List[Finding]:
@@ -2836,20 +3026,83 @@ def _decision_findings(db: dict, write: Dict[str, Any], binding: dict, label: st
 
 # Who settles a decision. One the person states in the conversation is recorded Accepted. One found anywhere else (a meeting, a
 # mail, a file, another page) enters Proposed, whoever is said to have taken it, until a person accepts it. What the guard sees
-# of it is the row's evidence: the timeline row it cites, and the source that row cites, as this session read or wrote them. The
+# of it is the row's evidence: the source or the meeting it cites, or those of a timeline row it cites, as this session read or wrote them. The
 # conversation is a Sources row of Channel Chat (``CHAT_SOURCE``). Whether the person really said it, no code can see.
 DECISION_RECORD = ("%s becomes Accepted without %s: a decision that nobody can trace is worth no more than a rumour. Who acts: the agent, now. "
-                   "The fix: Decided by is the People page of who took it, Evidence the Timeline / Evidence row that says when and "
-                   "where. A person who has no People page yet gets one first, with its properties alone: no text, and no timeline row that says the page was made. Then the same call is sent again. When "
-                   "one of them is not known, write it Proposed: it then waits for the person")
+                   "The fix: Decided by is the People page of who took it. When a body took it (a board, a council, a committee), it is the page of the person who "
+                   "stated it here, or said yes to it here, and Why names that body and where its decision was read, added at its end. Its evidence is %s. A person who has no "
+                   "People page yet gets one first, with its properties alone: no text, and no timeline row that says the page was made. Then the same call is sent again, "
+                   "with them. When one of them is not known, write it Proposed, or leave it so: it waits for the person")
 DECISION_FOUND = ("%s is Accepted, and its evidence comes from %s, not from what the person said in this conversation. A decision found "
                   "elsewhere enters Proposed, whoever is said to have taken it, and a person accepts it. Set Status to Proposed. When the "
-                  "person present states it here, its timeline row also cites today's « Claude conversation » Sources row, and it is Accepted")
+                  "person present states it here, it also cites today's « Claude conversation » Sources row, and it is Accepted")
 DECISION_UNREAD = ("whether %s is the person's own word or was found elsewhere depends on its evidence, and this session has not read %s: "
                    "fetch it with notion-fetch, then send the same call again, or write the decision Proposed")
-DECISION_ACCEPTED = "Decisions: %s goes to Accepted%s: from then on it is told as decided. Confirm only if the person present agrees with it."
+DECISION_ACCEPTED = "Decisions: %s goes to Accepted%s%s: from then on it is told as decided.%s Confirm only if the person present agrees with it."
 DECISION_WAITS = ("%s stays in force: the decision that replaces it (%s) is still Proposed. Once a person has accepted that one, this one "
                   "goes Accepted → Superseded")
+
+
+# One decision, one row. A decision cites its source itself (``Evidence sources``, ``Evidence meeting``), so no Timeline row repeats it;
+# an event it rests on may be cited too (``Evidence``). In a workspace built with a pack older than the first of them (its ``since``), a
+# decision reaches the conversation it was taken in through a Timeline row alone: there, that row is still written, and asked for.
+DECISION_EVIDENCE = ("Evidence sources", "Evidence meeting", "Evidence")
+EVIDENCE_IS = {True: "the source it comes from: Evidence sources (the conversation, the mail, the file) or Evidence meeting",
+               False: "Evidence, the Timeline / Evidence row that says when and where"}
+DECISION_TWICE = ("%s is a decision, and a decision is written once: a row of Decisions that cites its source itself (Evidence sources, or "
+                  "Evidence meeting), with its Scope and its Why. Who acts: the agent, now. The fix: no timeline row for it. An event that "
+                  "matters by itself (a vote, an incident, a sending) keeps its row, Action Fact, which the decision may cite as Evidence")
+
+
+def _cites_itself(register: Optional[dict], binding: dict) -> bool:
+    """Whether a decision of this workspace has a relation of its own to its source (``Evidence sources``, packs 3.1.0)."""
+    spec = ((register or {}).get("properties") or {}).get(DECISION_EVIDENCE[0]) or {}
+    built = _version(binding.get("pack_version"))
+    return bool(spec.get("active")) and (not built or built >= _version(spec.get("since")))
+
+
+# The same under another Action, for a decision the session knows (``session.known_decisions``). Narrow on purpose, since an event refused
+# by mistake is lost: the decision's own sentence, about the same entity, with nothing beside it or the words that it was decided.
+DECISION_REPEATED = ("%s repeats the decision « %s » (https://app.notion.com/p/%s), and a decision is written once, in Decisions. Who acts: the agent, now. "
+                     "The fix: no timeline row for it. If something else happened (a vote, an incident, a sending), its title says what "
+                     "happened, not what was decided, and the decision may cite it as Evidence")
+# What stands before the sentence, as ``_plain_words`` gives it: « Decision of 12 December: », « Nadia decided that », « il a été décidé de ».
+_DECIDED = re.compile(r"^(?:the |la )?decision(?: (?:of|du|de) [^\W_ ]+(?: [^\W_ ]+){0,2})?(?: (?:to|that|que|qu|de|d))?$|^(?:\S+ ){0,4}decided?(?: (?:to|that|que|qu|de|d))?$")
+_NOT_DECIDED = re.compile(r"\b(?:not|never|no|nobody|ne|n|pas|jamais|aucune?|personne)\b")
+
+
+def _plain_words(text: Any) -> str:
+    """A sentence's words alone, in any script: no capital, accent nor punctuation."""
+    bare = "".join(c for c in unicodedata.normalize("NFKD", str(plain_text(text) or "").lower()) if not unicodedata.combining(c))
+    return " ".join(re.findall(r"[^\W_]+", bare))
+
+
+def _tells(title: Any, decision: Any) -> bool:
+    """Whether a timeline row's title is that decision's sentence, alone or after the words that it was decided. A row that says more of it
+    (postponed, refused, voted by someone) is an event."""
+    row, said = _plain_words(title), _plain_words(decision)
+    if not said or row == said:
+        return bool(said)
+    if len(said.split()) < 3 or not row.endswith(" " + said):
+        return False
+    before = row[:-len(said)].strip()
+    return bool(_DECIDED.search(before)) and not _NOT_DECIDED.search(before)
+
+
+def _decided_twice(db: dict, write: Dict[str, Any], pack: dict, binding: dict, label: str, decisions: Iterable[dict] = ()) -> List[Finding]:
+    if not is_memory_archive(db) or not _cites_itself(pack["databases"].get("Decisions"), binding):
+        return []
+    if _first(write.get("Action")) == "Decision":
+        return [Finding(DENY, "write-rule", DECISION_TWICE % _sentence(label))]
+    if _first(write.get("Action")) == "Correction":  # it quotes what it corrects
+        return []
+    entities = timeline_keys(db, write)[1]
+    for row in decisions:
+        props = row.get("properties") or {}
+        if (_first(props.get("Status")) in ("Accepted", "Proposed") and entities & timeline_keys(db, props)[1]
+                and _tells(_first(write.get(db["title"])), _first(props.get("Title")))):
+            return [Finding(DENY, "write-rule", DECISION_REPEATED % (_sentence(label), plain_text(_first(props.get("Title"))), row.get("page_id")))]
+    return []
 
 
 def cited_ids(db: dict, props: Dict[str, Any]) -> List[str]:
@@ -2930,7 +3183,7 @@ def _origins(props: Dict[str, Any], context: dict) -> Tuple[Set[str], List[str]]
 
 
 def _settled_findings(op: str, db: dict, write: Dict[str, Any], state: Optional[dict], complete: bool, binding: dict, context: dict,
-                      label: str) -> List[Finding]:
+                      label: str, known: Optional[dict] = None, page_id: Optional[str] = None) -> List[Finding]:
     """What a decision needs to become Accepted: who took it and its evidence; at its creation, the person's own word; later, the
     person's yes. The review of an imported row (an empty Status beside Imported status) is a person's work on what the earlier
     system held, and is not held to it."""
@@ -2942,19 +3195,42 @@ def _settled_findings(op: str, db: dict, write: Dict[str, Any], state: Optional[
     if op == "update" and _is_empty(state.get("Status")) and not _is_empty(state.get("Imported status")):
         return []
     merged, built, props = dict(state, **write), _version(binding.get("pack_version")), db["properties"]
-    wanted = [p for p in ("Decided by", "Evidence") if p in props and props[p]["active"]
-              and (not built or built >= _version(props[p].get("since")))]
-    unknown = [p for p in wanted if p not in merged and not complete]
+    held = [p for p in ("Decided by",) + (("Scope", "Why") if op == "update" else ()) + DECISION_EVIDENCE if p in props and props[p]["active"]
+            and (not built or built >= _version(props[p].get("since")))]
+    evidence = [p for p in DECISION_EVIDENCE if p in held]
+    wanted = [p for p in held if p not in evidence]
+    cited = any(not _is_empty(merged.get(p)) for p in evidence)
+    unknown = [p for p in (wanted if cited else held) if p not in merged and not complete]
     if unknown:
         return [Finding(DENY, "unseen-row", "the present %s of %s not known in this session, and a decision becomes Accepted only with "
                         "them: fetch the page with notion-fetch, then retry the same update" % (
                             " and ".join(unknown), "%s are" % label if len(unknown) > 1 else "%s is" % label))]
-    missing = [p for p in wanted if _is_empty(merged.get(p))]
+    unscoped = _decision_findings(db, merged, binding, label) if op == "update" else []  # a row left Proposed by a person, or by an earlier tool
+    if unscoped:
+        return unscoped
+    missing = [p for p in wanted if p not in ("Scope", "Why") and _is_empty(merged.get(p))] + ([] if cited or not evidence else ["evidence"])
     if missing:
-        return [Finding(DENY, "decision-record", DECISION_RECORD % (_sentence(label), " and ".join("its " + p for p in missing)))]
+        return [Finding(DENY, "decision-record", DECISION_RECORD % (_sentence(label), " and ".join("its " + p for p in missing),
+                                                                    EVIDENCE_IS[_cites_itself(db, binding)]))]
     if op == "update":
         scope = _first(merged.get("Scope"))
-        return [Finding(ASK, "decision-accepted", DECISION_ACCEPTED % (label, " (Scope %s)" % scope if scope else ""))]
+        name, unread = _colleague(merged, binding, context, known, page_id)
+        # The person agrees to what goes with it too: each decision it replaces is read before they are asked.
+        row, theirs = context.get("row"), []
+        if row and _in_a_company(binding) and _hidden(known or {}, [p for p in ("Supersedes",) if p not in write]):
+            unread.append(Finding(DENY, "unseen-row", SEEN_IN_PART % (_titled(merged), "Supersedes", "whether it replaces a colleague's decision", page_id)))
+        for old in _refs(merged.get("Supersedes")) if row else ():
+            entry = row(old)
+            if entry is None and _in_a_company(binding):
+                unread.append(Finding(DENY, "others-decision", REPLACED_UNREAD % (_titled(merged), old)))
+            held = (entry or {}).get("properties")
+            who, first = _colleague(held, binding, context, entry, old)
+            unread += first
+            theirs += ["%s, decided by %s" % (_titled(held), who)] if who else []
+        if unread:
+            return unread
+        return [Finding(ASK, "decision-accepted", DECISION_ACCEPTED % (
+            label, " (Scope %s)" % scope if scope else "", ", as decided by %s" % name if name else "", " It replaces %s." % " and ".join(theirs) if theirs else ""))]
     found, unread = _origins(write, context)
     if "chat" in found:
         return []
@@ -2965,11 +3241,158 @@ def _settled_findings(op: str, db: dict, write: Dict[str, Any], state: Optional[
     return []
 
 
+# Whose decision it is. One that a colleague took binds the people who rely on it, and nothing tells that colleague when a session changes it: the person
+# present is asked, with the colleague's name. Only for another member of the workspace: what a client or a supplier decided is reported by the person who
+# deals with them, and a question at each report would no longer be read. A decision of the person's own is never asked about.
+SAID_BY = ("Title", "Scope", "Why", "Valid until", "Decided by", "Owner")  # what a decision says, and who says it
+OUTSIDE = ("Client contact", "Prospect contact", "Supplier contact", "Partner")  # the Relationship of a person of People who is no colleague
+INSIDE = ("Employee",)  # and of one who is, whether their page names a Notion account or not: nobody fills that one but a person, by hand
+IN_THEIR_NAME = "Decisions: %s is recorded as decided by %s, not by the person writing. Confirm only if the person present knows that they decided it; else it is written Proposed, and waits"
+REPLACES_THEIRS = "Decisions: %s replaces %s, decided by %s. Confirm only if the person present may settle it in their place; else it is written Proposed, and theirs stays in force"
+THEIRS_CHANGES = "Decisions: %s, decided by %s, %s. Confirm only if the person present said so of this decision; with no one there it stays as it is"
+DECIDER_UNREAD = ("whose decision %s is cannot be told: it names %s, which this session has not read. Who acts: the agent, now. The fix: when the person writing took "
+                  "it, its Owner is them (%s); else fetch that page, so that the question to the person names who took it. Then send the same call again")
+
+
+REPLACED_UNREAD = ("%s replaces https://app.notion.com/p/%s, which this session has not read, so it cannot tell whether a colleague took it. Who acts: the agent, "
+                   "now. The fix: fetch it, as each row a write changes, then send the same call again")
+
+
+SEEN_IN_PART = ("this session saw %s in part, without its %s, so it cannot tell %s: fetch https://app.notion.com/p/%s with notion-fetch, then send the same call again")
+
+
+def _hidden(entry: dict, names: Iterable[str]) -> List[str]:
+    """Those of these properties that nothing this session saw of a row says, not even that they are empty: a query showed it without them. A row it fetched
+    whole hides none, nor does one it made, whose create said what it holds."""
+    if entry.get("complete", True):
+        return []
+    held = _normalize_properties(entry.get("properties"))
+    return [n for n in names if n not in held and not (entry.get("created") and n not in (entry.get("unsure") or ()))]
+
+
+def _of_several(binding: dict) -> bool:
+    """Whether the session is that of a member who is not the workspace's owner: there are two people at least."""
+    return normalize_id(str(binding.get("owner_user_id") or "")) not in (None, normalize_id(str(binding.get("bound_user_id") or "")))
+
+
+def _in_a_company(binding: dict) -> bool:
+    """Whether the workspace may have another member. In the owner's own session nothing says that they are alone, but in a personal one."""
+    return _of_several(binding) or str(binding.get("pack") or "") != "personal"
+
+
+def _same_person(name: str, me: str) -> bool:
+    """Whether two names are one person's: the same words, or an initial for a first name (« A. Example », « Alex Example »). Marc is not Marcel."""
+    one, other = (_plain_words(re.sub(r"\([^)]*\)", " ", n)).split() for n in (name, me))
+    if not one or sorted(one) == sorted(other):
+        return bool(one)
+    first = lambda a, b: a == b or (min(len(a), len(b)) == 1 and a[0] == b[0])  # noqa: E731
+    return len(one) == len(other) > 1 and one[-1] == other[-1] and all(first(a, b) for a, b in zip(one[:-1], other[:-1]))
+
+
+def decider(props: Optional[dict], binding: dict, context: dict) -> Tuple[str, str, List[str]]:
+    """(whose a decision is, their name, the People pages to read when that cannot be told): "mine", "member" (another member of the workspace),
+    "outside" (a client, a supplier), "unknown", "nobody". Told by its Owner, a member, then by the page Decided by names: the person's own page is known by its
+    Notion account, by the local list (``context["own_pages"]``) or by their name. A company's page to read is asked for in its owner's session too; once read,
+    what still cannot be told there (a Relationship ``Other``, or none) is taken for theirs, or for an outsider's: they may be the only member."""
+    props, me = _normalize_properties(props), normalize_id(str(binding.get("bound_user_id") or ""))
+    owners, pages = set(_refs(props.get("Owner"))), [i for i in (normalize_id(r) for r in _refs(props.get("Decided by"))) if i]
+    if not me or not (owners or pages):
+        return "nobody", "", []
+    shared = _of_several(binding)
+    row, own = context.get("row") or (lambda ident: None), set((context.get("own_pages") or (lambda: ()))())
+    names, unread, account_of_another, inside, doubtful = [], [], False, False, False
+    for page in pages:
+        held = _normalize_properties((row(page) or {}).get("properties"))
+        account, name = set(_refs(held.get("Notion user"))), plain_text(_first(held.get("Name")) or "")
+        if page in own or me in account:
+            return "mine", "", []
+        if not name:
+            unread.append(page)
+            continue
+        if not account and any(_same_person(n, str(binding.get("bound_user_name") or "")) for n in [name] + re.split(r"[,\n]+", str(_first(held.get("Aliases")) or ""))):
+            return "mine", "", []
+        names.append(name)
+        account_of_another = account_of_another or bool(account)
+        inside = inside or _first(held.get("Relationship")) in INSIDE
+        doubtful = doubtful or _first(held.get("Relationship")) not in OUTSIDE
+    if me in owners and not account_of_another:  # Owner says it, whatever name the person's page has
+        return "mine", "", []
+    if account_of_another or inside or owners - {me} or (shared and doubtful):
+        return "member", " and ".join(names), unread
+    return ("unknown", "", unread) if unread and _in_a_company(binding) else ("outside", "", [])
+
+
+def named(binding: dict, context: dict, props: Dict[str, Any]) -> List[str]:
+    """The colleagues a yes to this decision concerns: who took it, and who took the ones it replaces; "" for one nobody can name (an Owner, and no Decided by)."""
+    row = context.get("row") or (lambda ident: None)
+    every = [props] + [(row(i) or {}).get("properties") for i in _refs(props.get("Supersedes"))]
+    return [name for whose, name, _unread in (decider(p, binding, context) for p in every if p) if whose == "member"]
+
+
+def _colleague(props: Optional[dict], binding: dict, context: dict, entry: Optional[dict] = None, ident: Any = "") -> Tuple[str, List[Finding]]:
+    """(the name of the colleague whose decision it is, "" when it is none's; the refusal, when what says whose has to be read first): the page that Decided by names,
+    or the decision itself (``entry``, as this session saw it, and its id), when a query showed it without what tells."""
+    whose, name, unread = decider(props, binding, context)
+    hidden = _hidden(entry or {}, ("Owner", "Decided by")) if whose not in ("mine", "member") and _in_a_company(binding) else []
+    if hidden:
+        return "", [Finding(DENY, "unseen-row", SEEN_IN_PART % (_titled(props), " nor its ".join(hidden), "whether a colleague took it", ident))]
+    if whose in ("member", "unknown") and unread and not name:
+        return "", [Finding(DENY, "others-decision", DECIDER_UNREAD % (_titled(props), " and ".join("https://app.notion.com/p/%s" % i for i in unread),
+                                                                       person_value(binding.get("bound_user_id"))))]
+    return (name or "another member of the workspace") if whose == "member" else "", []
+
+
+def _titled(props: Optional[dict]) -> str:
+    title = plain_text(_first(_normalize_properties(props).get("Title")) or "")
+    return "« %s »" % title if title else "a decision"
+
+
+def _someone_elses(op: str, db: dict, write: Dict[str, Any], state: Optional[dict], known: dict, command: Any, binding: dict, context: dict,
+                   page_id: Optional[str]) -> List[Finding]:
+    """The question before a session records a decision in a colleague's name, replaces, rejects or rewords one of theirs, or gives it a last day. Accepting one that waits is
+    asked in any case (``_settled_findings``), with their name. A row this session made may be corrected: it wrote it a moment ago."""
+    if not (write_rule(db) or {}).get("scoped") or context.get("run") == "import" or context.get("proposed") or context.get("row") is None:
+        return []
+    state, merged = state or {}, dict(state or {}, **write)
+    holds, was = _first(merged.get("Status")), _first(state.get("Status"))
+
+    out: List[Finding] = []
+    if holds == "Accepted" and op == "create":
+        name, out = _colleague(merged, binding, context)
+        if name:
+            out.append(Finding(ASK, "others-decision", IN_THEIR_NAME % (_titled(merged), name)))
+    for old in _refs(write.get("Supersedes")) if holds == "Accepted" and (op == "create" or was == "Accepted") else ():
+        entry = context["row"](old)
+        if entry is None and _in_a_company(binding):
+            out.append(Finding(DENY, "others-decision", REPLACED_UNREAD % (_titled(merged), old)))
+        theirs = (entry or {}).get("properties")
+        name, unread = _colleague(theirs, binding, context, entry, old)
+        out += unread + ([Finding(ASK, "others-decision", REPLACES_THEIRS % (_titled(merged), _titled(theirs), name))] if name else [])
+    if op == "update" and was in ("Accepted", "Proposed") and not (known.get("created") and was == "Proposed"):
+        ends = str(_first(write.get("Valid until")) or "")[:10]
+        reworded = [p for p in SAID_BY if p in write and not _is_empty(state.get(p)) and _reworded(p, state.get(p), write.get(p))]
+        what = ("is rejected" if holds == "Rejected" else "no longer holds" if holds == "Superseded" else "holds until %s and no longer" % ends if ends and ends != str(_first(state.get("Valid until")) or "")[:10]
+                else "changes (%s)" % ", ".join(reworded) if reworded and was == "Proposed" else "has its text changed" if command in CONTENT_COMMANDS and was == "Proposed" else "")
+        unseen = _hidden(known, [p for p in SAID_BY if p in write]) if was == "Proposed" and holds != "Accepted" and not what else []
+        if (what or unseen) and not (was == "Accepted" and page_id in (context.get("put") or ())):  # asked with the new row, whose Supersedes names it
+            name, unread = _colleague(state, binding, context, dict(known, properties=state), page_id)
+            out += unread + ([Finding(ASK, "others-decision", THEIRS_CHANGES % (_titled(state), name, what))] if name and what else [Finding(DENY, "unseen-row", SEEN_IN_PART % (
+                _titled(state), " nor its ".join(unseen), "whether this changes what a colleague said", page_id))] if name else [])
+    return out
+
+
+def _reworded(prop: str, old: Any, new: Any) -> bool:
+    if prop in ("Decided by", "Owner"):
+        return set(_refs(old)) != set(_refs(new))
+    was, now = (" ".join(str(plain_text(str(_first(v) or "")) or "").split()) for v in (old, new))
+    return not now.startswith(was) if prop == "Why" else was != now  # « Accepted by … on … » is added at the end of its Why
+
+
 def _waiting_successor(db: dict, write: Dict[str, Any], state: Optional[dict], context: dict, label: str, page_id: Optional[str]) -> List[Finding]:
-    """A decision superseded while every successor this session knows is still Proposed."""
+    """A decision superseded, or given its last day, while every successor this session knows is still Proposed."""
     if not (write_rule(db) or {}).get("scoped") or context.get("run") == "import" or context.get("row") is None:
         return []
-    if _first(write.get("Status")) != "Superseded" or _first((state or {}).get("Status")) != "Accepted":
+    if (_first(write.get("Status")) != "Superseded" and _is_empty(write.get("Valid until"))) or _first((state or {}).get("Status")) != "Accepted":
         return []
     successors = {i for values in (write.get("Superseded by"), (state or {}).get("Superseded by")) for i in (normalize_id(r) for r in _refs(values)) if i}
     successors |= {normalize_id(str(i)) for i in (context.get("superseded_by") or {}).get(page_id) or []}
@@ -3074,7 +3497,7 @@ def wiki_field_values(binding: dict, agent_id: Any = None) -> Dict[str, str]:
 def _wiki_address(name: str, binding: dict, pack: dict) -> str:
     """Where the binding records a wiki of the pack: its data source, else its page (not turned into a wiki yet), else ""."""
     entry = wiki_entries(binding).get(name) or ((binding.get("pages") or {}).get("wiki") if name == (pack.get("wiki_places") or {}).get("page") else None)
-    entry = entry if isinstance(entry, dict) else {}
+    entry = entry if isinstance(entry, dict) and not entry.get("left_aside") else {}  # no new page goes in a wiki its admin left aside
     source, page = normalize_id(str(entry.get("data_source_id") or "")), normalize_id(str(entry.get("page_id") or ""))
     return "collection://%s" % _dashes(source) if source else "the page https://app.notion.com/p/%s" % page if page else ""
 
@@ -3241,7 +3664,9 @@ AUTHOR_UNKNOWN = ("is %s, and whether a person wrote it stands in the property W
 AUTHOR_AHEAD = ("before the first edit of its text or title, who wrote it, which its fetch does not show, is asked of %s: notion-query-data-sources with %s")
 AUTHOR_ASTRAY = ("sits, says its fetch, in « %s », which names the wiki %s, and the rows of that wiki read since do not hold it: whether a person wrote it "
                  "is not known. Fetch the page or row just above it, or propose the change (notion-create-suggested-edit)")
-AUTHOR_WHOLE = ("Follow start_cursor while has_more is true. A change can also be proposed without it (notion-create-suggested-edit)")
+AUTHOR_WHOLE = ("When has_more is true, rows mode gives no next page: notion-fetch the wiki's page, then query one of its tables that has no filter, in mode view, "
+                "page_size 100, the same filter_properties, start_cursor its next_cursor until has_more is false. A change can also be proposed "
+                "without it (notion-create-suggested-edit)")
 AUTHOR_ELSEWHERE = "Under an entity's row or another page that is in no wiki, a fetch of the page or row just above it is enough instead. "
 
 
@@ -3300,12 +3725,14 @@ def _mark_findings(op: str, db: dict, write: Dict[str, Any], binding: dict, cont
 
 # ---------------------------------------------------------------------------------------------
 # The compiled truth's size: 2,048 bytes of the section's text in the hosted fetch's Markdown,
-# measured as the text under the heading, stripped, in UTF-8 bytes,
+# measured as the text under the heading, stripped, its links' addresses left out, in UTF-8 bytes,
 # ending at the next heading, at a line that opens a block tag, or at the template's evidence line.
 
 COMPILED_TRUTH_DEFAULT = {"heading": "Compiled truth", "max_bytes": 2048, "headings": ["Compiled truth", "① Current state"], "evidence_line": ""}
 _MD_HEADING = re.compile(r"^(#{1,6})[ \t]+(.*?)[ \t]*$")
-_BLOCK_TAG = re.compile(r"^\s*<(?!/?(?:empty-block|mention(?:-[a-z]+)?|br|span|a|b|i|u|s|code|em|strong)\b)", re.I)
+# The tags that stand inside a line. Notion's present Markdown writes a date ``<date start="…" />`` and a link's preview ``<link-preview …/>``, where the
+# earlier one wrote ``<mention-date>`` (https://developers.notion.com/guides/data-apis/migrate-to-notion-flavored-markdown).
+_BLOCK_TAG = re.compile(r"^\s*<(?!/?(?:empty-block|mention(?:-[a-z]+)?|date|link-preview|br|span|a|b|i|u|s|code|em|strong)\b)", re.I)
 
 
 def _same_words(a: Any, b: Any) -> bool:
@@ -3337,8 +3764,13 @@ def compiled_truth_aim(cap: Any) -> int:
     return int(cap) * 5 // 6 // 100 * 100
 
 
+_LINK_ADDRESS = re.compile(r"\]\(https?://[^\s()]*\)")
+
+
 def compiled_truth_bytes(text: Any) -> int:
-    return len(str(text or "").strip().encode("utf-8"))
+    """The size a reader sees: a link counts for its words, not for its address, since each value links the row it comes from
+    (0.7.0) and some sixty bytes of address a value would take a third of the text."""
+    return len(_LINK_ADDRESS.sub("]", str(text or "")).strip().encode("utf-8"))
 
 
 def apply_to_compiled_truth(current: Optional[str], tool_input: dict, pack: Optional[dict] = None) -> Optional[str]:
@@ -3598,7 +4030,7 @@ def _entity_page_findings(tool_input: dict, label: str, pack: Optional[dict] = N
     if tool_input.get("allow_deleting_content") is True and command in ("replace_content", "update_content"):
         held.append(Finding(DENY, "entity-target", "%s is an entity page: allow_deleting_content would delete the child pages the "
                             "new text leaves out, with no Timeline / Evidence row saying so. Leave allow_deleting_content out and rewrite "
-                            "the compiled truth alone with update_content; a page that leaves is retired (abrain:ingest, \"Retiring a page\")" % label))
+                            "the compiled truth alone with update_content; a page that leaves is retired (reference/knowledge.md, \"Retiring a page\")" % label))
     if held:
         return held
     if command == "replace_content":
@@ -3736,13 +4168,15 @@ def _create_pages(connection: str, tool_input: dict, binding: dict, bindings: Di
                     earlier = [r for r in context.get("created_rows") or [] if r.get("database") in [db["name"]] + list(db.get("formerly") or [])]
                     named = plain_text(_first(write.get(db["title"])) or "")
                     label = "the new row « %s »" % named if named else "this new row"
-                    doubt = _doubt_findings(db, write, content, label)  # a doubt gets its own fix alone, and is no row to merge into
-                    findings.extend(doubt or _one_row_findings(db, write, earlier + sent_before, label, context.get("chat_sources") or ()))
+                    # A decision told again gets its own fix alone, and is no row to merge into.
+                    twice = _decided_twice(db, write, pack, binding, label, context.get("decisions") or ())
+                    findings.extend(twice or _one_row_findings(db, write, earlier + sent_before, label, context.get("chat_sources") or (),
+                                                               _cites_itself(pack["databases"].get("Decisions"), binding)))
+                    findings.extend(_unsourced_findings(db, write, content, binding, label))
                     findings.extend(_decision_findings(db, write, binding, label))
-                    unsaid = _page_text_findings(db, write, content)
-                    findings.extend(unsaid or _new_lesson_findings(db, write, content, len(pages)))
-                    findings.extend(_settled_findings("create", db, write, None, True, binding, context, label))
-                    if not doubt:
+                    settled = _settled_findings("create", db, write, None, True, binding, context, label)
+                    findings.extend(settled or _someone_elses("create", db, write, None, {}, None, binding, context, None))
+                    if not twice:
                         sent_before.append({"page_id": None, "database": db["name"], "properties": write})
             if db["kind"] == "entity" and context.get("run") != "import":
                 findings.extend(_compiled_truth_findings(tool_input, pack, None, "this new entity page", content=content))
@@ -3765,7 +4199,7 @@ def _source_line(db: dict, content: str) -> bool:
     source from a false one; it refuses an absent or an empty one."""
     line = str((db.get("source") or {}).get("line") or "Source:")
     for text in (content or "").splitlines():
-        text = text.strip()
+        text = re.sub(r"\s+:", ":", text.strip(), count=1)  # « Source : », as French sets it
         if text.lower().startswith(line.lower()) and text[len(line):].strip().strip(".").lower() not in _PLACEHOLDERS:
             return True
     return False
@@ -3786,6 +4220,17 @@ def _source_reason(db: dict, page_label: str) -> str:
     line = str(source.get("line") or "Source:")
     return "%s: %s names where it comes from: set %s, or end its text with a line \"%s <the conversation with its date and the person, the file, or the link>\"" % (
         db["name"], page_label, " or ".join(relations) or "an evidence relation", line)
+
+
+def _unsourced_findings(db: dict, write: Dict[str, Any], content: str, binding: dict, label: str) -> List[Finding]:
+    """A new fact or belief that says nowhere where it comes from: neither one of the relations its workspace has for it (``sourced``; one built
+    before packs 3.1.0 has Evidence alone), nor a source line in its text, as on the timeline."""
+    props, built = db["properties"], _version(binding.get("pack_version"))
+    held = [p for p in (write_rule(db) or {}).get("sourced") or () if p in props and props[p]["active"] and (not built or built >= _version(props[p].get("since")))]
+    if not held or any(not _is_empty(write.get(p)) for p in held) or _source_line(db, content):
+        return []
+    return [Finding(DENY, "source-missing", "%s: %s says where it comes from, or nobody can check it: set %s, or end its text with a line \"Source: <the "
+                    "conversation with its date and the person, the file, or the link>\"" % (db["name"], label, " or ".join(held)))]
 
 
 def _wiki_parent(parent: Any, binding: dict, pack: dict, context: dict) -> Optional[str]:
@@ -4208,9 +4653,10 @@ def _update_page(connection: str, tool_input: dict, binding: dict, pack: dict, c
             findings.extend(_row_line_findings(tool_input, db, label))
         findings.extend(_write_rule_findings(op="update", db=db, write=write, state=state, complete=complete, tool_input=tool_input,
                                              context=context, label=label, page_id=page_id, known=known))
-        settled = _settled_findings("update", db, write, state, complete, binding, context, label)
-        findings.extend(settled or _digest_findings("update", db, write, context, label))  # accepting is asked in any session: once
+        settled = _settled_findings("update", db, write, state, complete, binding, context, label, known, page_id)
+        findings.extend(settled or _digest_findings("update", db, write, context, label, state, known))  # accepting is asked in any session: once
         findings.extend(_waiting_successor(db, write, state, context, label, page_id))
+        findings.extend(_someone_elses("update", db, write, state, known, command, binding, context, page_id))
         findings.extend(_row_findings(op="update", db=db, pack=pack, binding=binding, write=write, content=content,
                                       state=state, complete=complete, context=context, page_label=label))
         if db.get("source"):
@@ -4225,7 +4671,7 @@ def _update_page(connection: str, tool_input: dict, binding: dict, pack: dict, c
     candidates = _candidates(pack, write)
     held = sorted(d["name"] for d in candidates if write_rule(d) and all(_accepts(d["properties"][k], v) for k, v in write.items() if k in d["properties"])
                   and (write_rule(d).get("frozen") or any(k in (write_rule(d).get("transitions") or {}) for k in write)
-                       or any(k in (write_rule(d).get("confirm") or {}) for k in write)))
+                       or any(k in (write_rule(d).get("agreed") or {}) for k in write)))
     if held and context.get("run") != "import":
         # A row of a database whose write rule keeps it as written cannot be told apart unread (fail closed).
         findings.append(Finding(DENY, "unseen-row", "%s was not read in this session, and these properties (%s) could be those of a row "
@@ -4313,7 +4759,7 @@ def check_page_write(connection: str, database: str, properties: Optional[dict],
 
 
 # ---------------------------------------------------------------------------------------------
-# A number of rows stated in the turn's last message comes with those rows listed.
+# A number of rows that announces the list just below it, in the turn's last message, is the number of rows listed.
 # Read by the Stop hook (``hooks/reply.py``) on ``last_assistant_message`` (https://code.claude.com/docs/en/hooks#stop-input),
 # given what each linked page is as the session read it.
 
@@ -4338,78 +4784,101 @@ _COUNT_ADJECTIVES = (r"open|new|latest|last|recent|other|more|older|earlier|link
                      r"|récent(?:e|s|es)?|ancien(?:ne|s|nes)?")
 _COUNTS = [(name, names, re.compile(_NUMBER + r"\s+(?:(?:%s)\s+)?(?:%s)(?!\w)" % (_COUNT_ADJECTIVES, nouns), re.IGNORECASE))
            for name, nouns, names in COUNTED_ROWS]
-_LIST_ITEM = re.compile(r"^(\s*)(?:[-*+]|\d+[.)])\s+")
+_TALLIES = [(name, names, re.compile(r"(?<!\w)(?:%s)\s*\((\d{1,2})\)$" % nouns, re.IGNORECASE)) for name, nouns, names in COUNTED_ROWS]  # « New decisions (2): »
+_LIST_ITEM = re.compile(r"^(\s*)(?:[-*+•]|\d+[.)])\s+")
 _ADDRESS = re.compile(r"https?://[^\s)\]>\"']+")
 
-COUNT_REASON = ("the last message states « %s » but lists %s. A number of rows is stated only with those rows listed: the count is "
-                "of the links to that database's rows in the line that states it and the list it heads, since a number beside "
-                "another list misstates the brain. Who acts: you, before this turn ends. The fix: a short correction that reads "
-                "alone: the number equal to the rows listed, each with its link, or no number. Send the whole message again only when it "
-                "would mislead without that")
+_NUMBERS = re.compile(_NUMBER, re.IGNORECASE)
+# A number that says something else than how many rows follow: a share (« of the 12 tasks »), or an approximation (« more than 3 »).
+_NOT_THE_LIST = re.compile(r"\b(?:of|among|from|out|than|least|about|around|over|under|nearly|almost|sur|parmi|dont|des|de|entre|moins|plus|environ|presque)"
+                           r"\s+(?:(?:the|these|those|our|your|les|ces|nos|vos|all)\s+)?$", re.IGNORECASE)
+# After the number, the words that make the list one of something else (« 12 tasks remain and the most urgent are: »).
+_ANOTHER_LIST = re.compile(r"\b(?:most|first|only|main|these|those|this|here|including|such|like|starting|where|dont|parmi|plus|premi\w+|"
+                           r"principa\w+|ces|cette|celles?|ceux|voici|notamment|comme)\b", re.IGNORECASE)
+_CLAUSE = re.compile(r"[.;!?…,()]\s+|\s[-–—]\s|\(")
+_MORE = re.compile(r"(?:…|\.\.\.|\betc\b|\b(?:others?|more|remaining|rest|autres?|suivantes?|restantes?)\b)", re.IGNORECASE)
+
+COUNT_REASON = ("the last message announces « %s » above a list of %d. A number that announces a list is the number of rows listed, or the reader "
+                "looks for the ones that are missing. Who acts: you, before this turn ends. The fix: a short correction that reads alone: the right "
+                "number, or the rows left out, each with its link. Send the whole message again only when it would mislead without that")
 
 
-def _block(lines: List[str], at: int) -> List[str]:
-    """The line that states a number and the list it heads: the items under it (a list item's own sub-items), one blank line
-    allowed before the list."""
-    head = lines[at]
-    item = _LIST_ITEM.match(head)
-    block = [head]
-    if item:
-        depth = len(item.group(1))
-        for line in lines[at + 1:]:
-            if not line.strip() or len(line) - len(line.lstrip()) <= depth:
+def _list_below(lines: List[str], at: int) -> List[List[str]]:
+    """The items of the list just below a line, each with the lines under it: one blank line may come before the list, and between two items.
+    A list item's own list is the one set deeper than it."""
+    own = _LIST_ITEM.match(lines[at])
+    floor = len(own.group(1)) if own else -1
+    items: List[List[str]] = []
+    depth, blank = None, 0
+    for line in lines[at + 1:]:
+        if not line.strip():
+            blank += 1
+            if blank > 1:
                 break
-            block.append(line)
-        return block
-    rest = lines[at + 1:]
-    if rest and not rest[0].strip():
-        rest = rest[1:]
-    for line in rest:
-        if not line.strip() or not (_LIST_ITEM.match(line) or line.startswith((" ", "\t"))):
-            break
-        block.append(line)
-    return block
-
-
-def _linked(text: str, names: Sequence[str], database_of: Callable[[str], Optional[str]]) -> Tuple[List[str], List[str]]:
-    """(the pages linked in text that the session read as rows of that database, the pages linked that it could not place)."""
-    rows: List[str] = []
-    unplaced: List[str] = []
-    for address in _ADDRESS.findall(text):
-        ident = normalize_id(address)
-        if not ident or ident in rows or ident in unplaced:
             continue
-        database = database_of(ident)
-        if database in names:
-            rows.append(ident)
-        elif database is None:
-            unplaced.append(ident)
-    return rows, unplaced
+        item, indent = _LIST_ITEM.match(line), len(line) - len(line.lstrip())
+        if item and indent > floor and (depth is None or indent <= depth):
+            depth = indent
+            items.append([line])
+        elif items and indent > (depth or 0):
+            items[-1].append(line)
+        else:
+            break
+        blank = 0
+    return items
+
+
+def _announced(line: str) -> List[Tuple[str, Tuple[str, ...], int, str]]:
+    """(the database, its names, the number, the words) of each number of rows that announces what follows the line: it stands in the clause that the
+    line's last colon ends, and that clause is about those rows, all of them."""
+    head = re.sub(r"\*+|_{2,}|\s+$", "", re.sub(r"\[([^\]]*)\]\([^)\s]*\)", r"\1", _LIST_ITEM.sub("", line))).rstrip()  # a link counts for its words
+    if not head.endswith(":"):
+        return []
+    tally = [(name, names, int(m.group(1)), m.group(0)) for name, names, pattern in _TALLIES for m in [pattern.search(head[:-1].rstrip())] if m]
+    if tally:
+        return tally
+    clause = _CLAUSE.split(head[:-1])[-1]
+    counts = [(name, names, m) for name, names, pattern in _COUNTS for m in pattern.finditer(clause)]
+    out = []
+    for name, names, match in counts:
+        others = clause
+        for _name, _names, other in counts:  # what else is counted there, each on its own rows
+            if other is match or _name != name:
+                others = others.replace(other.group(0), " ", 1)
+        after = clause[match.end():]
+        word = match.group(1).lower()
+        if _NOT_THE_LIST.search(clause[:match.start()]) or _ANOTHER_LIST.search(after) or len(after.split()) > 10 or _NUMBERS.search(others):
+            continue
+        out.append((name, names, int(word) if word.isdigit() else _COUNT_WORDS[word], match.group(0).strip()))
+    return out
 
 
 def count_mismatches(text: Any, database_of: Callable[[str], Optional[str]]) -> List[str]:
-    """Each number of rows the text states (« 4 décisions », « two Timeline rows ») that the rows it links do not match, as a
-    reason; [] when every count matches. Only a count whose block (the line and the list it heads) links at least one page the
-    session read as a row of that database is checked: a count in prose or over plain
-    bullets (a coding session's « 3 tasks left ») has nothing the guard can check it against. A linked page the session could
-    not place (seen only through a search) may be one of them: the count is flagged when it is below the rows read, or above
-    them with every page it could not place. ``database_of`` gives a linked page's database as the session read it, or None."""
-    text = str(text or "")
-    lines = text.split("\n")
+    """Each number that announces the list just below it (« I recorded 3 decisions: ») and that the list cannot hold, as a reason; [] when there is
+    none. An item counts once, whatever else it links, or for each row of that database it links. One with no link, or with a link to a page the session could
+    not place (seen only through a search), may be one of them; a list that says it goes on (« and 5 others ») holds any number. A list with no row the
+    session read as one of that database (a coding session's « 3 tasks left: ») is not judged. ``database_of`` gives a linked page's
+    database as the session read it, or None."""
+    lines = str(text or "").split("\n")
     out: List[str] = []
     for at, line in enumerate(lines):
-        for name, names, pattern in _COUNTS:
-            for match in pattern.finditer(line):
-                word = match.group(1).lower()
-                stated = int(word) if word.isdigit() else _COUNT_WORDS[word]
-                if stated < 1:
-                    continue
-                rows, unplaced = _linked("\n".join(_block(lines, at)), names, database_of)
-                if not rows:
-                    continue  # nothing the session read to count it against
-                if stated < len(rows) or stated > len(rows) + len(unplaced):
-                    what = "%d row%s of %s" % (len(rows), "" if len(rows) == 1 else "s", name)
-                    if unplaced:
-                        what += " and %d page%s this session did not read" % (len(unplaced), "" if len(unplaced) == 1 else "s")
-                    out.append(COUNT_REASON % (match.group(0).strip(), what))
+        for name, names, stated, words in _announced(line):
+            items = _list_below(lines, at)
+            rows: Set[str] = set()
+            unplaced: Set[str] = set()
+            sure = maybe = 0
+            open_ended = False
+            for item in items:
+                linked = [i for i in (normalize_id(a) for a in _ADDRESS.findall("\n".join(item))) if i]
+                held = {i: database_of(i) for i in linked}
+                mine = {i for i, database in held.items() if database in names}
+                rows |= mine
+                unplaced |= {i for i, database in held.items() if database is None}
+                sure += bool(mine)
+                maybe += not mine and (not linked or None in held.values())
+                open_ended = open_ended or (not mine and bool(_MORE.search(" ".join(item))))
+            if not rows or open_ended:
+                continue
+            if not min(sure, len(rows)) <= stated <= max(sure + maybe, len(rows) + len(unplaced)):
+                out.append(COUNT_REASON % (words, sure + maybe))
     return out
