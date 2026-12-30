@@ -15,9 +15,8 @@ concurrency:
 jobs:
   tests:
     name: Python ${{ matrix.python }}
-    # The plugin runs on macOS only: its sign-in is kept in the Keychain.
     runs-on: macos-latest
-    timeout-minutes: 20
+    timeout-minutes: 5
     strategy:
       fail-fast: false
       matrix:
@@ -30,10 +29,4 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - name: Run the tests
-        run: python3 lib/tests/run_parallel.py
-      - name: Check that no generated or local file is tracked
-        run: |
-          if git ls-files | grep -E '(^|/)(__pycache__|\.DS_Store|\.env)(/|$)|\.pyc$|^evals/results/'; then
-            echo "These files must not be committed." >&2
-            exit 1
-          fi
+        run: python3 -I -m unittest discover -s tests

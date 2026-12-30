@@ -2,64 +2,83 @@
 
 Bug reports, questions and pull requests are welcome. For a security problem, follow [SECURITY.md](SECURITY.md) instead of opening an issue.
 
+## Where things are
+
+| File | What it holds |
+|---|---|
+| `hooks/start.py` | What an agent is told at the start, with the one copy of the query that gives what is around a page |
+| `hooks/guard.py` | The four refusals |
+| `lib/repo_map.py` | The block of a repository, read and written, and the repository's name |
+| `lib/secret_shapes.py` | The shapes of a secret |
+| `lib/hosts.py` | All that differs between Claude Code and Codex: the hooks, the manifests, the names of the tools |
+| `skills/memory/` | How to find what is known, and how to keep what is learned |
+| `skills/init/` | How to prepare a workspace and a repository, with the calls that make the databases |
+| `skills/dreaming/` | How to go back over the day |
+| `pages/` | The guide page for agents without abrain |
+| `docs/` | What the README leaves out |
+
+**The manifests and hook files are generated.** Change the table in `lib/hosts.py`, then write them again. A test fails when a file differs from the table:
+
+```bash
+python3 -I lib/hosts.py
+```
+
 ## Run the tests
 
-You need Python 3.9 or later and nothing else: no package to install, no Notion account, no network.
+You need Python 3.9 or later and git: nothing to install, no Notion account, no network. They took 28 seconds on a recent Mac.
 
 ```bash
-python3 -m unittest discover -s lib/tests
+python3 -I -m unittest discover -s tests
 ```
 
-The same tests in parallel, in one to two minutes on a recent Mac. GitHub runs them this way:
+They start the hooks as each app does and read their answers. They stand in for Notion, and say nothing about how a model follows the skills.
+
+Then check the manifests, with Claude Code installed:
 
 ```bash
-python3 lib/tests/run_parallel.py
+claude plugin validate --strict .
 ```
 
-The tests run hundreds of hooks. Each one is a process of its own, forked from one interpreter to save its start (`lib/tests/hookrun.py`). One test starts each hook of `hooks.json` as Claude Code does; `ABRAIN_TEST_REAL_HOOKS=1` does so for all of them.
+## Try your copy
 
-The tests stand in for Notion and for the macOS Keychain: they never reach yours.
-
-## Try your copy in Claude Code
-
-Start a session with your clone in place of the installed plugin. It is loaded for that session only:
+**In Claude Code**, for one session. Your clone takes the place of the installed plugin:
 
 ```bash
 claude --plugin-dir /path/to/abrain
 ```
 
-After an edit, type `/reload-plugins`, or start a new session. Then check the manifests:
+**In every session**, a clone added as a local marketplace is [read where it is](https://code.claude.com/docs/en/plugins/loading#in-place-and-copied-plugins): an edit counts from the next session on, with no new version. It takes the place of the published version:
 
 ```bash
-claude plugin validate .
+claude plugin marketplace remove alexbouchez
+claude plugin marketplace add /path/to/abrain
+claude plugin install abrain@alexbouchez
 ```
 
-## Codex
+To undo it, the same lines with `alexbouchez/abrain` in place of the path.
 
-Codex reads `.codex-plugin/plugin.json` and `hooks/codex.json`. `hooks/codex.py` holds no rule: it puts Codex's input in Claude Code's form and calls the same hooks. When you change a matcher in `hooks/hooks.json`, the version or the description in `.claude-plugin/plugin.json`, change the Codex file too: `test_codex.py` fails until they agree. Where the `codex` command is installed, that file also runs real sessions, in a home folder of their own, with a scripted model and no account.
+**In Codex**, the same way:
 
-## Commands that write
+```bash
+codex plugin marketplace remove alexbouchez
+codex plugin marketplace add /path/to/abrain
+codex plugin add abrain@alexbouchez
+```
 
-Commands such as `/abrain:build-workspace` write to a real Notion workspace. Try them on one you can throw away, and add `--dry-run` first.
+Codex runs a copy of it. After each edit, type the last line again, start a new session and trust the hooks again in `/hooks`.
 
-## Where things are
-
-| Folder | What it holds |
-|---|---|
-| `packs/` | The shape of a workspace: databases, properties, views, wikis. The comments at the top of each file explain its keys |
-| `skills/`, `reference/` | What Claude reads: the commands and skills, and the detail they point to |
-| `hooks/` | The entry points Claude Code runs: the start text, the pointer line, the guard, the checks on a reply. `codex.json` and `codex.py` are Codex's |
-| `lib/` | The code behind the hooks and the commands |
-| `servers/` | The search server |
-| `evals/` | The evaluation and its invented workspace |
+`init`, `memory` and `dreaming` write to a real Notion workspace. Try them on a page you can throw away, with invented content.
 
 ## What a pull request needs
 
 - **One change**, with the reason for it in the description.
-- **A test** that fails without the change. The whole suite passes.
+- **A test** that fails without the change, for code. The whole suite passes.
+- **A trial**, for a change in a skill: what you asked a new session, which app and model, what it did before and after.
+- **No exception for the look of a value** in the first list of `lib/secret_shapes.py`: each one let a password through. The two there hold for what stands beside it.
 - **Python's standard library only**, and code that runs on Python 3.9.
-- **No private data.** Every name, id, address and figure in a test, a fixture or an example is made up. Never paste a real Notion export, a real row or a real transcript, even shortened. `test_agnostic.py` catches ids, home paths, e-mail addresses and tokens; it cannot recognise a client's name, so read your diff for those.
-- **Care with the packs.** Workspaces already hold the names in them. Renaming or removing a database, a property or an option breaks a live workspace: say in the description what its admin has to do. A changed pack gets a new `version`.
-- **A line in [CHANGELOG.md](CHANGELOG.md)** when a user would notice the change.
+- **Invented data.** Every name, id, address and figure is made up; an id is one digit repeated. `tests/test_tree.py` finds ids, home paths, e-mail addresses and tokens. It cannot recognise a client's name, so read your diff for those. If you have [gitleaks](https://github.com/gitleaks/gitleaks), run `gitleaks dir .` too.
+- **The official page** for each claim about Claude Code, Codex or Notion, linked beside it.
+- **Care with the names of databases and fields.** Workspaces already hold them, and the query, the refusals and the skills look for them. For a change there, say what an existing workspace has to do.
+- **A line in [CHANGELOG.md](CHANGELOG.md)** when a user would notice.
 
-What Claude reads at the start of every session has a size limit, and tests hold it. If your change adds a sentence there, look for one to remove.
+**Less is more.** Each line of the start text and of a skill's description is paid in every session. Before you add one, look for one to take out. A fifth refusal needs a real case that instructions did not prevent.

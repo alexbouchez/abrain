@@ -1,4 +1,4 @@
-# gitleaks' own rules, minus the invented samples the tests need: strings shaped like secrets that the guard must refuse.
+# gitleaks' own rules, minus the invented samples the tests need: strings shaped like secrets that must be found.
 # Run it with: gitleaks dir .
 [extend]
 useDefault = true
@@ -8,8 +8,8 @@ description = "Compiled Python, never committed: it repeats the samples below"
 paths = ['''(^|/)__pycache__/''']
 
 [[allowlists]]
-description = "Samples the guard must refuse (TestSecretShapes), and the key of a fixture page"
+description = "Samples that must be found (TestTheShapes)"
 condition = "AND"
-paths = ['''(^|/)lib/tests/test_checks\.py$''', '''(^|/)evals/fixture\.json$''']
+paths = ['''(^|/)tests/test_secret_shapes\.py$''']
 regexTarget = "line"
-regexes = ['''"(JWT|key assignment)": "''', '''"key": "src-partners-2025-12"''']
+regexes = ['''"(JWT|key assignment)": "''']

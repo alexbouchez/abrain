@@ -1,72 +1,57 @@
 {
-  "description": "abrain on Codex: the same hooks as hooks.json, through one script that reads Codex's names and answers in its form",
   "hooks": {
     "SessionStart": [
       {
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -I -B \"${PLUGIN_ROOT}/hooks/codex.py\" start",
-            "timeout": 10,
-            "additionalContextLimit": 0
+            "command": "python3 -I -B \"${PLUGIN_ROOT}/hooks/start.py\" codex",
+            "timeout": 10
           }
         ]
       }
     ],
-    "UserPromptSubmit": [
+    "SubagentStart": [
       {
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -I -B \"${PLUGIN_ROOT}/hooks/codex.py\" prompt",
-            "timeout": 20,
-            "additionalContextLimit": 0
+            "command": "python3 -I -B \"${PLUGIN_ROOT}/hooks/start.py\" codex",
+            "timeout": 10
           }
         ]
       }
     ],
     "PreToolUse": [
       {
-        "matcher": "^mcp__.+__notion_(create_pages|update_page|move_pages|duplicate_page|create_database|update_data_source|create_view|update_view|delete_pages|delete_databases|restore_version|create_suggested_edit|resolve_suggested_edit|convert_page_to_skill|convert_to_meetings_database|upload_skill|create_meeting_note|spawn_session|send_message_to_session|(create|update|delete)_comment|set_discussion_resolved|(create|update)_folder|restore_pages|link_meeting_note_to_calendar_event|calendar_(create|update|cancel)_events)(_[0-9a-f]{12})?$",
+        "matcher": "^mcp__.+__(notion_(?:calendar_)?(?:cancel|complete|convert|create|delete|duplicate|link|move|resolve|restore|send|set|spawn|stop|trash|update|upload)_.+)(_[0-9a-f]{12})?$",
         "hooks": [
           {
             "type": "command",
-            "command": "/bin/sh -c 'python3 -I -B \"$0\" guard; code=$?; case $code in 0|2) exit $code;; esac; echo \"abrain guard refused this write: the guard did not run (it needs python3 3.9 or later)\" >&2; exit 2' \"${PLUGIN_ROOT}/hooks/codex.py\"",
-            "timeout": 30
+            "command": "python3 -I -B \"${PLUGIN_ROOT}/hooks/guard.py\" codex write || exit 2",
+            "timeout": 20
+          }
+        ]
+      },
+      {
+        "matcher": "^mcp__.+__(notion_.+)(_[0-9a-f]{12})?$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -I -B \"${PLUGIN_ROOT}/hooks/guard.py\" codex other",
+            "timeout": 20
           }
         ]
       }
     ],
     "PostToolUse": [
       {
-        "matcher": "^mcp__.+__notion_(create_database|create_pages|create_view|fetch|get_groups|get_self|query_data_sources|search|update_data_source|update_page|update_view)(_[0-9a-f]{12})?$",
+        "matcher": "^mcp__.+__(notion_fetch|notion_query_data_sources|notion_create_pages)(_[0-9a-f]{12})?$",
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -I -B \"${PLUGIN_ROOT}/hooks/codex.py\" after",
-            "timeout": 20,
-            "additionalContextLimit": 0
-          }
-        ]
-      },
-      {
-        "matcher": "^Bash$",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "python3 -I -B -S \"${PLUGIN_ROOT}/hooks/codex.py\" shell",
+            "command": "python3 -I -B \"${PLUGIN_ROOT}/hooks/guard.py\" codex read",
             "timeout": 10
-          }
-        ]
-      }
-    ],
-    "Stop": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "python3 -I -B \"${PLUGIN_ROOT}/hooks/codex.py\" reply",
-            "timeout": 20
           }
         ]
       }
