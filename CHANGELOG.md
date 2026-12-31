@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.2
+
+- **Google Drive files show inside a page.** The skill `memory` now tells the agent how to put a private Drive file or folder in a Notion page so that it shows on screen, and when a plain link is enough. Before, most agents wrote an address that Notion shows as an empty block.
+- **A person's own preferences stay theirs.** Told « never a fade to black in my videos, that's my taste », an agent used to write it in the repository's shared instructions, or in the shared memory. It now goes to that person's own instructions. What a person wants their colleagues to know of how they work is kept with that person in Notion, when they say so.
+
+[How to update](README.md#update).
+
 ## 1.0.1
 
 - **A session opened above several repositories**, as [a cloud session or a scheduled task with more than one](https://code.claude.com/docs/en/settings#settings-in-cloud-sessions) is, gets the map of each prepared repository in its folder, and is held to the same four refusals. In 1.0.0 it got no map, and only secrets were refused.

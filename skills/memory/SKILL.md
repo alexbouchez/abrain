@@ -38,11 +38,11 @@ Judge each message, write in the same turn, then give your whole reply.
 
 **Keep** what an agent that was not here would ask again or get wrong, and that is written nowhere else: a choice and its reason, a preference, a correction, a lesson, a fact about a client or a person.
 
-**Leave** what a tool already holds (commit, test result, mail, meeting, ticket), the progress of the present work, a plain yes. A rule on how agents work goes in the repository's `AGENTS.md`. Most messages leave nothing to keep: then write nothing, and do not mention it.
+**Leave** what a tool already holds (commit, test result, mail, meeting, ticket), the progress of the present work, a plain yes. A rule on how agents work goes in the repository's `AGENTS.md`; how they should work for this person alone, their taste included, in that person's own instructions (`~/.claude/CLAUDE.md`; in Codex, `~/.codex/AGENTS.md`), or in the private place these point to for it, never in a base that others read. Most messages leave nothing to keep: then write nothing, and do not mention it.
 
 **A secret** (password, door or alarm code, API key, card or account number) never goes to Notion, in a field, a table or a sentence, nor to a file of the repository, even when you are asked to remember it. The memory says the rest, and where it is kept: « the alarm code is in the password manager ». Told no such place, ask the person to put it in their password manager, and under which name.
 
-**What is private to someone** (pay, health, a judgement on them, what was told in confidence) is not written in a workspace with its own organization, where colleagues read: say so, and ask where it goes. How they work, decide or like to be spoken to is kept.
+**What is private to someone** (pay, health, a judgement on them, what was told in confidence) is not written in a workspace with its own organization, where colleagues read: say so, and ask where it goes. What a person wants their colleagues to know of how they work is kept with that person, when they say so.
 
 **A thing to do** that no tool holds and the person says must not be forgotten is a row of the base Tasks: [references/entity.md](references/entity.md).
 
@@ -82,6 +82,7 @@ Write for an agent that was not there, in the language of the memories around. O
 - `Name`: the subject in a few words, true whatever the value, without the name of its entity: « Payment terms », not « Ostrel pays at 30 days ».
 - `Description`: the answer itself in one sentence, with its figure. It states the present alone: no former value, and a date only when it is part of the answer, as for a closure.
 - The text, for the rest: the reason, who decided it, by name, what it changes for the work, the details, full dates, and a link to the source when there is one.
+- A file kept on Google Drive: to say where it is, a link with its name. To show it in the page, an embed whose address ends with `/preview` (`<embed source="https://drive.google.com/file/d/<id>/preview"></embed>`), or for a folder `https://drive.google.com/embeddedfolderview?id=<id>#grid`. With `/view`, or in a `<pdf>`, `<video>` or Google Drive block, the reader sees nothing.
 
 The newest word of whoever decides the matter wins: the person on their own choices, a client or a supplier on its own terms. A memory that names somebody else as the one who decided stays as it is until they agree: say who decided what and why, and ask. The same when an older document or a finding of yours contradicts a memory.
 

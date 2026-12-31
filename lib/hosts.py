@@ -15,7 +15,7 @@ from typing import Any, Dict, Iterable, NamedTuple, Optional, Tuple
 ROOT = Path(__file__).resolve().parent.parent
 PLUGIN = {
     "name": "abrain",
-    "version": "1.0.1",
+    "version": "1.0.2",
     "description": "What you and your agents know, kept in Notion as a graph of short pages: entities, their memories, and the links between them.",
     "homepage": "https://github.com/alexbouchez/abrain",
     "repository": "https://github.com/alexbouchez/abrain",
