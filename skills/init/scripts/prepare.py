@@ -147,9 +147,10 @@ def guide(asked):
     def calls(entities, memory):
         return [call.replace(start.PAGE, "PAGE_ID") for sql in (True, False) for call in query(entities, memory, sql)]
     page, own = (ROOT / "pages" / "index.md").read_text(encoding="utf-8"), OWN % tuple(asked.own) if asked.own else ""
+    types = asked.types if re.search(r"\brepository\b", asked.types) else asked.types + ", repository"  # every workspace has it, one that was prepared before it once « init » has run
     mark = hashlib.sha256("".join([page, OWN] + calls("0" * 32, "0" * 32)).encode("utf-8")).hexdigest()[:6]
     values = dict(zip(("QUERY", "ROWS_ENTITIES", "ROWS_MEMORY"), calls(asked.entities, asked.memory)), VERSION="%s-%s" % (hosts.PLUGIN["version"], mark), US_BLOCK=own,
-                  LOCAL_SENTENCE=asked.sentence, TYPES=asked.types, TEMPLATE_ID=asked.template, ENTITIES_DS=asked.entities, MEMORY_DS=asked.memory, TASKS_DS=asked.tasks)
+                  LOCAL_SENTENCE=asked.sentence, TYPES=types, TEMPLATE_ID=asked.template, ENTITIES_DS=asked.entities, MEMORY_DS=asked.memory, TASKS_DS=asked.tasks)
     return re.sub(r"\{\{(\w+)\}\}", lambda found: values[found.group(1)], page)
 
 

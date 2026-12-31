@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.0.1
+
+- **A session opened above several repositories**, as [a cloud session or a scheduled task with more than one](https://code.claude.com/docs/en/settings#settings-in-cloud-sessions) is, gets the map of each prepared repository in its folder, and is held to the same four refusals. In 1.0.0 it got no map, and only secrets were refused.
+- **Codex without its hooks**: the block that `init` writes in the `AGENTS.md` of a private repository now tells the agent to write nothing when abrain's start text did not come. A block already written keeps its words, even after `init` again. To add the sentence, paste it above the block's first workspace:
+
+  ```
+  In Codex with abrain installed, no start text from it means that its hooks did not run and nothing checks a write: write nothing there, and have the person trust them in `/hooks`.
+  ```
+
+  And when the block is there without the start text, in Claude Code too, the skill `memory` writes nothing and sends you to `/hooks`. It used to propose `init`.
+
+- **The guide page for agents without abrain keeps what you wrote on it** when `init` updates it: below its last line, above its first one, or in a section of your own. In 1.0.0 an update replaced the whole page. The guide now always lists the type `repository`.
+- **abrain shows in Notion**: when `init` prepares a workspace, abrain's page, the guide, each `MEMORY` page and the views get one of Notion's icons, in purple (on screen, a view's tab stayed grey). It asks you to set those of the three databases. For a workspace already prepared, `/abrain:init Prepare our Notion.` adds the missing ones and leaves those you chose: [tried on one](docs/limits.md#what-we-tried).
+- **What a colleague with fewer rights sees**: [one trial with a second account](docs/limits.md#an-account-with-fewer-rights), and what to fill for [someone who should see some entities only](docs/guide.md#give-someone-less).
+- **What was seen in Codex** is written down: [one short trial](docs/limits.md#what-we-tried), and [how its hooks can stop running](docs/limits.md#in-codex).
+
+[How to update](README.md#update).
+
 ## 1.0.0
 
 abrain starts again, much smaller. Three databases replace the fifteen or so of 0.7.0, and four refusals its long list.

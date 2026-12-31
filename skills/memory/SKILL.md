@@ -7,7 +7,9 @@ description: Find and keep what is known about clients, projects, people and our
 
 What was learned or chosen about an entity (client, project, person, deal, repository, our own organization) is in its memories: short pages, edited in place, tied by links. The start text gives the bases, the entities to start from and the **ready query**. A memory is a page of its Memory base, never Notion's own Memory (`parent: "memory"`) nor the memory of this tool.
 
-- No bases in the start text: the repository is not prepared. Say so once, propose `abrain:init`, write no memory.
+- No bases in the start text: write no memory, and say why once. Look for the line `<!-- abrain:begin -->` in `AGENTS.md`, then in `CLAUDE.local.md`:
+  - it is there: abrain's hooks did not run, so nothing checks a write. The person looks at them in `/hooks`, in Codex trusts them there, and starts a new session. `abrain:init` would change nothing.
+  - it is in neither: the repository is not prepared, propose `abrain:init`.
 - Several workspaces: a memory goes in the one that holds its `Entity`; ask each before « written nowhere ».
 
 ## Find

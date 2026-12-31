@@ -71,7 +71,7 @@ codex plugin add abrain@alexbouchez
 
 The first line starts the sign-in to Notion in your browser. Then start `codex`, type `/hooks`, read abrain's hooks and trust them. **Until you do, [Codex skips them](https://learn.chatgpt.com/docs/hooks#review-and-trust-hooks)**: the agent gets no map and nothing is refused.
 
-**Codex is less proven than Claude Code**: no trial has used it with a real Notion workspace yet.
+**Codex is less proven than Claude Code**: [one short trial on a real Notion workspace](docs/limits.md#what-we-tried). Its hooks can [stop running](docs/limits.md#in-codex), and `codex exec` hardly says so.
 
 ### First use
 

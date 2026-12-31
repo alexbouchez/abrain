@@ -4,7 +4,7 @@
 
 ### In Notion
 
-Everything sits on one page, which you choose or the setup makes. The setup touches no other page. At the end it names two settings to make by hand in the app.
+Everything sits on one page, which you choose or the setup makes. The setup touches no other page. At the end it names the few settings to make by hand in the app.
 
 | Database | One row is | Who decides |
 |---|---|---|
@@ -31,6 +31,7 @@ One block in `AGENTS.md`, and a line `@AGENTS.md` at the top of `CLAUDE.md`, so 
 ## Notion
 
 What is known about this work is there. The ids are those of the data sources.
+In Codex with abrain installed, no start text from it means that its hooks did not run and nothing checks a write: write nothing there, and have the person trust them in `/hooks`.
 
 - **notion**
   - Entities: `11111111-1111-1111-1111-111111111111`
@@ -47,8 +48,9 @@ At the start of a session, after a compaction and in each subagent, abrain turns
 
 - **In a public repository** the block goes in `CLAUDE.local.md`, left out of git, so that your links and the names in them are not published. A worktree uses the one of the main folder.
 - **A branch from before the block** has no map, and only secrets are refused. Without git, the block counts for that very folder, not for the ones inside it.
+- **A session opened above several repositories**, as [a cloud session given more than one](https://code.claude.com/docs/en/settings#settings-in-cloud-sessions) is, gets the maps of those that stand directly in its folder, each workspace once, and is held to the same refusals. The folder itself is outside git and has no block. [Tried on a Mac only](limits.md#what-we-tried).
 - **`Query`** says which of two ways your Notion plan allows, [`sql` or `rows`](limits.md#what-it-costs). When your plan changes, run `/abrain:init` again.
-- **Several workspaces**, for example the company's and your own, can stand in one block, four at most: more do not fit in the text an agent can receive at the start.
+- **Several workspaces**, for example the company's and your own, can stand in one block, or come from several repositories, four at most: more do not fit in the text an agent can receive at the start.
 
 ## In a team
 
@@ -58,17 +60,17 @@ In Claude Code, a repository can [switch the plugin on for all of them](https://
 
 ### Give someone less
 
-You do this in Notion, which applies [the broadest access a person has](https://www.notion.com/help/sharing-and-permissions). **We have not tried abrain 1.0 with an account that has fewer rights**: look with one before you rely on it.
+You do this in Notion, which applies [the broadest access a person has](https://www.notion.com/help/sharing-and-permissions). We tried [one entity given to a second account](limits.md#an-account-with-fewer-rights): look with such an account before you rely on the other cases.
 
 - **Only some people have the memory**: share the page that holds the databases with them alone, or put it in a [closed teamspace](https://www.notion.com/help/intro-to-teamspaces).
 - **Someone reads and does not write**: give them **Can view** on that page. Their agent has the same rights.
-- **Someone sees some entities only**, on a Business or Enterprise plan: each entity has a field `Access`, a list of people, empty until somebody fills it. By itself it opens and closes nothing. Fill it, put a [page-level access](https://www.notion.com/help/sharing-and-permissions#database-page-level-access) rule on it in Entities, then take away that person's access to the three databases. Memory has no such field: that person then reads no memory, unless you add one there with its rule.
+- **Someone sees some entities only**, on a Business or Enterprise plan: each entity has a field `Access`, a list of people, empty until somebody fills it. By itself it opens and closes nothing. Fill it, put a [page-level access](https://www.notion.com/help/sharing-and-permissions#database-page-level-access) rule on it in Entities, then take away that person's access to the three databases. Memory has no such field: add one with its rule, and fill it **on each memory** the person may read. Naming the entity does not open a memory. The entity does not show in their sidebar: send them its link.
 - **A few matters for a few people**: a second Notion workspace, with its own databases and connection.
 
 ### Colleagues without abrain
 
 - **In the Notion app**, they open an entity, read its text, and find its memories on the page `MEMORY` below it. When something is wrong, they correct the page, description included.
-- **With another agent connected to Notion**, a page named "AGENTS WITHOUT ABRAIN: READ THIS FIRST" tells it how to read and where to write. [We tried it with Claude alone](limits.md#what-we-tried). Nothing refuses what such an agent writes.
+- **With another agent connected to Notion**, a page named "AGENTS WITHOUT ABRAIN: READ THIS FIRST" tells it how to read and where to write. Write what is particular to your workspace below its last line, or in a section of your own: an update of the guide leaves both. [We tried it with Claude alone](limits.md#what-we-tried). Nothing refuses what such an agent writes.
 
 ## Every day
 

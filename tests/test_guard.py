@@ -1023,6 +1023,33 @@ class TestWithoutABlock(Case):
         self.assertEqual(list(Path(self.data).rglob("*")), [])
 
 
+class TestAboveSeveralRepositories(Case):
+    """A session above prepared repositories gets their maps: what it writes is held to the same four refusals."""
+
+    def setUp(self):
+        super().setUp()
+        self.folder = repository(git=False)
+        self.addCleanup(shutil.rmtree, self.folder)
+        for name, text in (("films", block(STUDIO)), ("house", block(HOME)), ("other", "# Agents\n")):
+            (self.folder / name / ".git").mkdir(parents=True)
+            (self.folder / name / "AGENTS.md").write_text(text, encoding="utf-8")
+
+    def test_the_four_hold_for_each_workspace(self):
+        self.refused("notion-create-pages", {"pages": [{"properties": {"title": "Notes"}, "content": "Password: " + SECRET}]}, "secret")
+        for base in (ENTITIES, MEMORY, ident(7), ident(8)):
+            self.refused("notion-create-pages", create({"properties": {"Name": "x"}}, base=base), "Description")
+        self.refused("notion-update-page", fields(Links=[PROJECT]), "« Links »")
+        self.reads(CLIENT)
+        self.passes("notion-update-page", fields(Links=[PROJECT]))
+        for host, what in (("claude", "asks"), ("codex", "refused")):
+            self.assertEqual(self.before(host, *TestADeletion.CALLS[0])[0], what)
+
+    def test_not_when_none_of_them_is_prepared(self):
+        for name in ("films", "house"):
+            (self.folder / name / "AGENTS.md").unlink()
+        self.passes("notion-create-pages", create({"properties": {"Name": "x"}}))
+
+
 class TestABlockThatIsNotWhole(Case):
     text = block("Nothing yet.\n")
 

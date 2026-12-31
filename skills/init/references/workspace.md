@@ -29,7 +29,7 @@ Go on only with the person's yes.
 
 | What | It is there when | Otherwise |
 |---|---|---|
-| Container | the person named it, or a page holds one of the three bases: ask whether it is that one | `create-pages`, title « abrain », `"parent": {"teamspace_id": "<id>"}`, or no parent for a private page |
+| Container | the person named it, or a page holds one of the three bases: ask whether it is that one | `create-pages`, title « abrain », `"icon": "icons/brain_purple"`, `"parent": {"teamspace_id": "<id>"}`, or no parent for a private page |
 | Entities | on the container | 1.1, then 1.2 |
 | Memory | on the container | 1.3, then 1.4 |
 | Tasks | on the container | 1.5 |
@@ -37,8 +37,10 @@ Go on only with the person's yes.
 | Template « Entity » | among the templates of the database Entities | 2.1 |
 | Its MEMORY | in the `fetch` of the template; the `fetch` of MEMORY shows a database | 2.2 if the page is absent, then 2.3 |
 | Their organization | the filter of step 2 of SKILL.md gives it | [as the skill memory says](../../memory/references/entity.md) |
-| The page for agents without abrain | on the container, under the title of [pages/README.md](../../../pages/README.md); its « Guide version », mark included, is that of the text `prepare.py guide` prints, and it names the organization | that file, « Making them » or « Bringing them up to date » |
+| The page for agents without abrain | on the container, under the title of [pages/README.md](../../../pages/README.md); its « Guide version », mark included, is that of the text `prepare.py guide` prints, and it names the organization and every type | that file, « Making them » or « Bringing them up to date » |
 | The line that leads to it | in the descriptions of Entities and Memory, and at the top of the template's MEMORY | the same file |
+
+**Icons** are Notion's own, in purple, so that what is abrain's shows among the other pages. The calls give them to what they make. A page or a view of this table that is there with none gets the one of its call (`update-page` with `icon`, `update-view` with `ICON`), the `MEMORY` page of each entity included; one that a person chose stays, and you say so. The connection sets no icon on a database (seen in a workspace): step 3 asks for them.
 
 **After 1.2 and after 1.4, look for a second column** (`Links 1`, `Parent 1`, `Sub-memories 1`) in the answer. If there is one, make nothing more: say which, and leave it to the person.
 
@@ -56,7 +58,8 @@ Done when each of the three lines of step 1 is answered without a refusal, and e
 
 - What was made, each with its link, and what was left because it differs.
 - Whether the plan answers SQL (`Query`, step 4 of SKILL.md).
-- Two settings to make by hand in the Notion app, once:
+- Settings to make by hand in the Notion app, once:
+  - on each base that the `fetch` of the container shows without `icon` (the `fetch` of a data source does not tell), open it → Add icon → Icons, in purple: Entities `network`, Memory `bookmark`, Tasks `checkmark square`;
   - in Memory, `Entity` and `Parent` limited to one page: name of the field → Edit property → Limit → 1 page;
   - in Entities, arrow beside New → ••• of « Entity » → Use as default, for all views, so that an entity made by hand gets its MEMORY.
 - Propose the block of the repository, when the request did not speak of one.

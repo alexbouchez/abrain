@@ -23,11 +23,13 @@ folder. Standard library only."""
 import re
 import subprocess
 from pathlib import Path
-from typing import Dict, List, NamedTuple, Optional
+from typing import Dict, List, NamedTuple, Optional, Tuple
 
 FILES = ("AGENTS.md", "CLAUDE.local.md")
 BASES = ("Entities", "Memory", "Tasks")
-HEAD = "## Notion\n\nWhat is known about this work is there. The ids are those of the data sources.\n\n"
+HEAD = ("## Notion\n\nWhat is known about this work is there. The ids are those of the data sources.\n"
+        "In Codex with abrain installed, no start text from it means that its hooks did not run and nothing checks a write: "
+        "write nothing there, and have the person trust them in `/hooks`.\n\n")
 BEGIN, END = (r"^ {0,3}<!--[ \t]*abrain:%s[ \t]*-->[ \t]*$" % word for word in ("begin", "end"))  # a line of its own, as an editor may have left it
 _WORKSPACE = re.compile(r"[-*] \*\*(.+?)\*\*")
 _FIELD = re.compile(r"\s+[-*] (Entities|Memory|Tasks|Query|Own organization|Start from)\s*:(.*)", re.IGNORECASE)
@@ -102,6 +104,24 @@ def read(folder: str) -> Optional[Map]:
         if not left and re.search(END, text, re.MULTILINE):
             left = Map(file, [], ["the block has no begin line"])
     return left
+
+
+def maps(folder: str) -> List[Map]:
+    """The maps of a session that starts in this folder: its repository's. Outside git and without a block, those of the repositories directly in it: a cloud
+    session with several repositories starts above them (https://code.claude.com/docs/en/settings#settings-in-cloud-sessions)."""
+    own, start = read(folder), Path(folder).absolute()
+    if own or any((place / ".git").exists() for place in [start] + list(start.parents)):
+        return [own] if own else []
+    return [found for git in sorted(start.glob("*/.git")) for found in [read(str(git.parent))] if found]
+
+
+def workspaces(found: List[Map]) -> List[Workspace]:
+    """The workspaces of these maps, each once, with the pages that all of them name. Under another connection it is another one: its tools have other names."""
+    once: Dict[Tuple[str, str, str], Workspace] = {}
+    for w in (w for one in found for w in one.workspaces):
+        known = once.setdefault((w.connection, w.entities, w.memory), w)
+        once[w.connection, w.entities, w.memory] = known._replace(own=known.own or w.own, start=list({page.id: page for page in known.start + w.start}.values()))
+    return list(once.values())
 
 
 def block(workspaces: List[Workspace], head: str = HEAD) -> str:

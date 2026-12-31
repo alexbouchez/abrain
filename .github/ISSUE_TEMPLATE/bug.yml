@@ -28,7 +28,7 @@ body:
     attributes:
       label: Versions
       description: abrain (claude plugin list, or codex plugin list), Claude Code or Codex, the system, and python3 --version.
-      placeholder: abrain 1.0.0, Claude Code 2.1.358, macOS 27.3, Python 3.9.6
+      placeholder: abrain 1.0.1, Claude Code 2.1.358, macOS 27.3, Python 3.9.6
     validations:
       required: true
   - type: input

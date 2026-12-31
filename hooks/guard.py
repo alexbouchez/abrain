@@ -236,7 +236,7 @@ def remember(host, tool, given, payload, found):
     elif tool == "notion-query-data-sources":
         known = [(page, name.lower()) for row in shown for name, value in row.items() if relation(name, value) for page in page_ids(row.get("url"))]
         asked = given.get("data") if isinstance(given.get("data"), dict) else {}
-        ready = [start.query(workspace)[0]["query"] for workspace in found.workspaces if workspace.sql]
+        ready = [start.query(workspace)[0]["query"] for workspace in repo_map.workspaces(found) if workspace.sql]
         if " ".join(str(asked.get("query")).split()) in ready and any(row.get("around") for row in shown):  # its lines are all that the page is tied to
             known += [(page, name) for page in page_ids(asked.get("params"))[:1] for name in RELATIONS]
     else:  # pages made; those of a background task are read first, since its answer may be asked for long after
@@ -287,7 +287,7 @@ def said(value):
 
 
 def undescribed(tool, given, payload, found):
-    bases = {base for workspace in found.workspaces for base in (workspace.entities, workspace.memory)}
+    bases = {base for workspace in repo_map.workspaces(found) for base in (workspace.entities, workspace.memory)}
     if tool == "notion-create-pages":
         parent = page_ids(given.get("parent"))
         if isinstance(given.get("parent"), dict) and given["parent"].get("database_id"):  # the block has the ids of the data sources alone
@@ -397,7 +397,7 @@ def main():
         tool = hosts.notion_tool(payload["tool_name"])
         if not tool or part == "other" and re.fullmatch(hosts.WRITES + "|" + hosts.READS, tool):
             return
-        found = repo_map.read(hosts.session_folder(host, payload))
+        found = repo_map.maps(hosts.session_folder(host, payload))
         if not found and part == "read":
             return
         given = payload.get("tool_input")

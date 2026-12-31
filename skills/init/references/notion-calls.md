@@ -82,31 +82,34 @@ In this order: it is that of the tabs. First `update-view`, on the view that Not
 
 ```json
 {"view_id": "<DEFAULT_VIEW>", "name": "All",
- "configure": "GROUP BY \"Type\" HIDE EMPTY; SORT BY \"Name\" ASC; SHOW \"Name\", \"Description\", \"Links\", \"Modified\"; WIDTH \"Name\" 260, \"Description\" 460, \"Links\" 320; WRAP CELLS true"}
+ "configure": "GROUP BY \"Type\" HIDE EMPTY; SORT BY \"Name\" ASC; SHOW \"Name\", \"Description\", \"Links\", \"Modified\"; WIDTH \"Name\" 260, \"Description\" 460, \"Links\" 320; WRAP CELLS true; ICON \"icons/grid_purple\""}
 ```
 
 Then `create-view`, once for each type of the workspace, `<FIELDS>` as in the table:
 
 ```json
 {"database_id": "<ENTITIES_DB>", "data_source_id": "<ENTITIES>", "name": "<VIEW>", "type": "table",
- "configure": "FILTER \"Type\" = \"<TYPE>\"; SORT BY \"Name\" ASC; SHOW \"Name\", \"Description\", <FIELDS> \"Links\"; WIDTH \"Name\" 260, \"Description\" 460, \"Links\" 320; WRAP CELLS true"}
+ "configure": "FILTER \"Type\" = \"<TYPE>\"; SORT BY \"Name\" ASC; SHOW \"Name\", \"Description\", <FIELDS> \"Links\"; WIDTH \"Name\" 260, \"Description\" 460, \"Links\" 320; WRAP CELLS true; ICON \"icons/<ICON>_purple\""}
 ```
 
-| `<VIEW>` | `<TYPE>` | `<FIELDS>`, each followed by a comma |
-|---|---|---|
-| Projects | `project` | `"project.kind", "project.status", "project.drive",` and before `SORT BY`: `GROUP BY "project.status" HIDE EMPTY ORDER "active", "planned", "on hold", "done", "dropped", EMPTY;` |
-| Organizations | `organization` | `"organization.relation", "organization.sector", "organization.domain",` |
-| People | `person` | `"person.relation", "person.role", "person.email",` |
-| Deals | `deal` | the board below |
-| Missions | `mission` | `"mission.active",` |
-| Finance, Property, Admin, Health | `finance`, `real_estate`, `admin`, `health` | none |
-| Repositories | `repository` | `"repository.github", "Access",` |
+| `<VIEW>` | `<TYPE>` | `<ICON>` | `<FIELDS>`, each followed by a comma |
+|---|---|---|---|
+| Projects | `project` | `rocket` | `"project.kind", "project.status", "project.drive",` and before `SORT BY`: `GROUP BY "project.status" HIDE EMPTY ORDER "active", "planned", "on hold", "done", "dropped", EMPTY;` |
+| Organizations | `organization` | `city` | `"organization.relation", "organization.sector", "organization.domain",` |
+| People | `person` | `user` | `"person.relation", "person.role", "person.email",` |
+| Deals | `deal` | `target` | the board below |
+| Missions | `mission` | `flag` | `"mission.active",` |
+| Finance | `finance` | `credit-card` | none |
+| Property | `real_estate` | `home` | none |
+| Admin | `admin` | `archive` | none |
+| Health | `health` | `first-aid-kit` | none |
+| Repositories | `repository` | `code` | `"repository.github", "Access",` |
 
 A field of their trade goes with those of its type. Deals follow their stage, in an order that Notion does not keep unless it is written:
 
 ```json
 {"database_id": "<ENTITIES_DB>", "data_source_id": "<ENTITIES>", "name": "Deals", "type": "board",
- "configure": "FILTER \"Type\" = \"deal\"; GROUP BY \"deal.stage\" SHOW EMPTY ORDER \"lead\", \"proposal\", \"won\", \"lost\", EMPTY; SORT BY \"deal.last_contact\" ASC; SHOW \"Name\", \"deal.amount\", \"deal.last_contact\""}
+ "configure": "FILTER \"Type\" = \"deal\"; GROUP BY \"deal.stage\" SHOW EMPTY ORDER \"lead\", \"proposal\", \"won\", \"lost\", EMPTY; SORT BY \"deal.last_contact\" ASC; SHOW \"Name\", \"deal.amount\", \"deal.last_contact\"; ICON \"icons/target_purple\""}
 ```
 
 ## 2. The template that gives each entity its MEMORY
@@ -123,8 +126,10 @@ The `fetch` of the database gives its name; the answer of an `update-data-source
 ### 2.2 `create-pages`
 
 ```json
-{"parent": {"type": "page_id", "page_id": "<TEMPLATE>"}, "allow_async": false, "pages": [{"properties": {"title": "MEMORY"}}]}
+{"parent": {"type": "page_id", "page_id": "<TEMPLATE>"}, "allow_async": false, "pages": [{"icon": "icons/bookmark_purple", "properties": {"title": "MEMORY"}}]}
 ```
+
+The template "Entity" itself gets no icon: Notion copies it to every new entity (seen in a workspace), whose icon is the person's choice.
 
 ### 2.3 `create-view`
 

@@ -33,7 +33,7 @@ After the bases and the template "Entity". `<CONTAINER>` is the page that holds 
 
 ```json
 {"parent": {"type": "page_id", "page_id": "<CONTAINER>"}, "position": {"type": "start"}, "allow_async": false,
- "pages": [{"properties": {"title": "AGENTS WITHOUT ABRAIN: READ THIS FIRST"}, "content": "<the text of the page>"}]}
+ "pages": [{"icon": "icons/directional-sign_purple", "properties": {"title": "AGENTS WITHOUT ABRAIN: READ THIS FIRST"}, "content": "<the text of the page>"}]}
 ```
 
 Tool: `create-pages`.
@@ -56,12 +56,17 @@ A template whose `MEMORY` has the line means that 3 is done: entities are not op
 
 ## Bringing them up to date
 
-`fetch` the container, take its child page of that title, `fetch` it and compare its "Guide version" with that of the text `prepare.py guide` prints: the number of the plugin, then a mark of the text. When either differs, or the page does not name their own organization, `update-page` with the whole text printed, never a patch: the mark vouches for all of it. A page with a higher number stays, and it is this plugin that needs its update.
+`fetch` the container, take its child page of that title, `fetch` it and compare its "Guide version" with that of the text `prepare.py guide` prints: the number of the plugin, then a mark of the text. When either differs, or the page does not name their own organization or one of the types, write it again with the whole text printed, never a patch: the mark vouches for all of it. A page with a higher number stays, and it is this plugin that needs its update.
+
+**What people added stays.** `update-page` replaces the whole page, so send theirs with it, word for word, as the `fetch` shows it (its `<mention>` and `<page>` tags as they are, `<code>` as backquotes):
+
+- what stands above the guide's first line, or below its last one: « End of abrain's guide… », and in a page of 1.0.0, which lacks that line, « Delete nothing and move nothing to the trash… »;
+- each section, from its title to the next, whose title is not in the text printed: somebody wrote it between ours. It goes below the last line.
 
 ```json
-{"page_id": "<INDEX>", "command": "replace_content", "new_str": "<the text of the page, printed again>", "allow_async": false}
+{"page_id": "<INDEX>", "command": "replace_content", "new_str": "<theirs that stood above, the text printed, then the rest of theirs>", "allow_async": false}
 ```
 
-The page keeps its address, so the lines that lead to it stay right. A person's own edits to it are replaced and stay in Notion's page history.
+Done when a new `fetch` shows the version printed, once, and every sentence of theirs. The page keeps its address, so the lines that lead to it stay right. Only what a person changed inside our own sections is replaced: say so when you see one, Notion's page history keeps it.
 
 `fetch` returns bold and code as HTML tags: compare the version, not the text.

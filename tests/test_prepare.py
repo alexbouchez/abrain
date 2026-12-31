@@ -69,6 +69,10 @@ class TestTheBlock(Repository):
         self.assertEqual(self.text("CLAUDE.md"), "@AGENTS.md\n")
         self.assertEqual(set(self.files()), {"AGENTS.md", "CLAUDE.md"})
 
+    def test_a_new_block_says_what_a_codex_without_its_hooks_does(self):
+        self.written()
+        self.assertIn("its hooks did not run", self.text("AGENTS.md"))
+
     def test_the_rules_of_the_repository_do_not_move(self):
         for ends in ("\n", "\r\n"):
             with self.subTest(ends):
@@ -310,6 +314,22 @@ class TestTheReadyQuery(unittest.TestCase):
         self.assertIn("**Our own organization** is Moulin Bleu Studio, id %s." % ident(4), page)
         self.assertNotIn("Our own organization", prepare("guide", *ids).stdout)
         self.assertIn("not a Notion id", prepare("guide", *(["--entities", "none"] + ids[2:])).stderr)
+
+    def test_the_guide_page_lists_the_repositories_whatever_the_types_given(self):
+        """A workspace prepared before that type had it added later: the page went on without it."""
+        ids = ["--entities", ident(1), "--memory", ident(2), "--tasks", ident(3), "--template", ident(4), "--sentence", "Read this first."]
+        for given, listed in (("organization, person, mission", "(organization, person, mission, repository)"), ("organization, repository, deal", "(organization, repository, deal)")):
+            self.assertIn(listed, prepare("guide", *ids, "--types", given).stdout)
+
+    def test_the_guide_page_says_where_it_begins_and_ends(self):
+        """An update writes again what is between the two lines, and leaves what people wrote around them."""
+        lines = prepare("guide", "--entities", ident(1), "--memory", ident(2), "--tasks", ident(3), "--template", ident(4), "--types", "organization", "--sentence", "Read this first.").stdout.strip().split("\n")
+        self.assertRegex(lines[0], r"^\*Read this first\. .*Guide version \d+\.\d+\.\d+-[0-9a-f]{6}.*\*$")
+        self.assertRegex(lines[-1], r"^\*End of abrain's guide.*\*$")
+        self.assertEqual(sum("Guide version" in line for line in lines), 1)
+        told = (ROOT / "pages/README.md").read_text(encoding="utf-8")
+        self.assertIn(lines[-1].strip("*").split(":")[0], told)
+        self.assertNotIn("A person's own edits to it are replaced", told)
 
     def test_the_guide_page_says_when_its_text_has_changed(self):
         """The same words filled otherwise are the same guide; other words are another, though the plugin keeps its number."""

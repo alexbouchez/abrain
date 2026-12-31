@@ -43,25 +43,27 @@ def query(workspace):
     return [pointing(entities, ["Name", "Type", "Description"], "Links"), pointing(memory, ["Name", "Description", "Entity", "Parent"], "Entity", "Links")]
 
 
-def start_text(found, host, payload, names=True):
+def start_text(maps, host, payload, names=True):
+    repositories = list(dict.fromkeys(repo_map.repository_name(str(found.file.parent)) for found in maps))
     page = lambda p: "%s (%s)" % (p.name, p.id.replace("-", ""))  # noqa: E731
     lines = ["What is known about this repository's work is in Notion: entities, the memories kept with each, and the links between them.",
              "The skill abrain:memory is to be loaded before anything is answered or prepared about a client, a project, a person, a deal, our own organization, a mission, money or health, to find which repository a work belongs to, and to memorise.",
              "A task starts with the ready query below, in place of notion-get-context, which does not know these bases.",
-             "For what is written there: %sLast repo is %s." % ("Origin and Last session are %s, " % payload["session_id"] if payload.get("session_id") else "", repo_map.repository_name(hosts.session_folder(host, payload)))]
-    for w in found.workspaces:
+             "For what is written there: %sLast repo is %s%s." % ("Origin and Last session are %s, " % payload["session_id"] if payload.get("session_id") else "", " or ".join(repositories),
+                                                                            ", whichever the work is for" if repositories[1:] else "")]
+    for w in repo_map.workspaces(maps):
         lines += ["", "## %s" % w.connection]
         if w.own:
             lines.append("Its own organization: %s" % page(w.own))
         if w.start:
-            lines.append("Entities to start from: %s" % ("; ".join(map(page, w.start)) if names else "listed in %s" % found.file))
+            lines.append("Entities to start from: %s" % ("; ".join(map(page, w.start)) if names else "listed in %s" % " and ".join(str(found.file) for found in maps)))
         lines.append("Bases: " + ", ".join("%s collection://%s" % base for base in zip(repo_map.BASES, (w.entities, w.memory, w.tasks)) if base[1]))
         lines.append("Ready query, for the neighbours of %s: %s with this input%s, its id in place of %s. %s" % (
             "a page" if w.sql else "an entity", hosts.tool_name(host, w.connection, "notion-query-data-sources"), "" if w.sql else ", then with the second", PAGE,
             "One line each: type | name | description | id." if w.sql else "The id without dashes. The first gives its entities, the second its memories. "
             "An answer with a `next_cursor` is cut: the same call with it as `start_cursor`, inside `data`, gives the rest."))
         lines += [json.dumps({"data": call}, ensure_ascii=False) for call in query(w)]
-    if found.problems:
+    for found in (found for found in maps if found.problems):
         lines += ["", "The abrain block of %s is not whole (%s). The skill abrain:init puts it right." % (found.file, "; ".join(found.problems))]
     lines += ["", "What this subagent learns itself, written nowhere else, it memorises, unless its brief says otherwise; what the brief told it is for its caller to memorise."
               if payload["hook_event_name"] == "SubagentStart" else "What is learned or chosen in this work and written nowhere else is memorised as it comes, without being asked."]
@@ -70,11 +72,11 @@ def start_text(found, host, payload, names=True):
 
 def main(host):
     payload = json.load(sys.stdin.buffer)
-    found = repo_map.read(hosts.session_folder(host, payload))
-    if found:
-        text = start_text(found, host, payload)
+    maps = repo_map.maps(hosts.session_folder(host, payload))
+    if maps:
+        text = start_text(maps, host, payload)
         if len(text.encode("utf-8")) >= LIMIT:
-            text = start_text(found, host, payload, names=False)
+            text = start_text(maps, host, payload, names=False)
         json.dump({"hookSpecificOutput": {"hookEventName": payload["hook_event_name"], "additionalContext": text}}, sys.stdout)
 
 

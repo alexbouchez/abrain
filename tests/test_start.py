@@ -308,6 +308,87 @@ class TestWhereTheBlockIs(Case):
         self.assertIn("Moulin Bleu", self.told("codex", folder, CLAUDE_PROJECT_DIR=str(other)))
 
 
+class TestAboveSeveralRepositories(Case):
+    """A cloud session with several repositories starts in the folder that holds them (https://code.claude.com/docs/en/settings#settings-in-cloud-sessions)."""
+
+    def above(self, **repositories):
+        """A folder outside git with a repository for each name, None being one without a block."""
+        folder = self.folder(git=False)
+        for name, text in repositories.items():
+            (folder / name / ".git").mkdir(parents=True)
+            (folder / name / "AGENTS.md").write_text(text or "# Agents\n", encoding="utf-8")
+        return folder
+
+    def test_the_maps_of_the_repositories_in_it(self):
+        folder = self.above(films=block(STUDIO), house=block(HOME), other=None)
+        for host in HOSTS:
+            for event in ("SessionStart", "SubagentStart"):
+                with self.subTest(host, event=event):
+                    text = self.told(host, folder, event)
+                    alone = [self.told(host, folder / name, event).split("\n## ")[1].split("\n\n")[0] for name in ("films", "house")]
+                    self.assertEqual([part.split("\n\n")[0].strip() for part in text.split("\n## ")[1:]], alone)
+                    self.assertIn("Last repo is films or house, whichever the work is for.", text)
+
+    def test_a_workspace_that_two_of_them_name_is_given_once(self):
+        other = STUDIO.replace(link("Moulin Bleu Studio", 4), "").replace("  - Own organization: \n", "").replace(link("Ostrel spring catalogue", 6), link("Vellerange fair", "b"))
+        folder = self.above(films=block(other), studio=block(STUDIO, HOME))
+        for host in HOSTS:
+            with self.subTest(host):
+                text = self.told(host, folder)
+                self.assertEqual([text.count(said) for said in ("## team-notion", "## home", "SELECT group_concat", "Ostrel Ceramics", "Vellerange fair", "Ostrel spring catalogue", "Moulin Bleu Studio")], [1] * 7)
+
+    def test_one_alone_says_what_it_says_to_its_own_sessions(self):
+        folder = self.above(films=block(STUDIO), other=None)
+        for host in HOSTS:
+            with self.subTest(host):
+                self.assertEqual(self.told(host, folder), self.told(host, folder / "films"))
+
+    def test_what_is_not_whole_is_said_with_its_file(self):
+        folder = self.above(films=block(STUDIO), house=block(HOME).replace("<!-- abrain:end -->", ""))
+        for host in HOSTS:
+            with self.subTest(host):
+                text = self.told(host, folder)
+                self.assertIn("The abrain block of %s is not whole (the block has no end line)." % (folder / "house" / "AGENTS.md"), text)
+                self.assertNotIn("The abrain block of %s" % (folder / "films"), text)
+
+    def test_past_the_limit_the_files_are_named(self):
+        many = lambda name, ids: STUDIO.split("  - Start from:")[0].replace("team-notion", name).replace(ident(1), ident(ids[0])).replace(ident(2), ident(ids[1])) + "  - Start from:\n" + "".join(  # noqa: E731
+            "    - [An entity with a name of common length %d](https://app.notion.com/p/%032x)\n" % (n, n) for n in range(70))
+        folder = self.above(films=block(many("team-notion", "12")), house=block(many("home", "78")))
+        for host in HOSTS:
+            with self.subTest(host):
+                text = self.told(host, folder)
+                self.assertLess(len(text.encode("utf-8")), LIMIT)
+                self.assertIn("listed in %s and %s" % (folder / "films" / "AGENTS.md", folder / "house" / "AGENTS.md"), text)
+
+    def test_only_from_right_above_and_outside_a_repository(self):
+        folder = self.above(films=block(STUDIO))
+        (folder / "notes").mkdir()
+        for name, place in (("a folder higher", folder.parent), ("a folder beside", folder / "notes")):
+            if name == "a folder higher":  # one of its own: the system's holds what other tests make
+                place = self.folder(git=False)
+                shutil.copytree(folder, place / "work")
+            for host in HOSTS:
+                with self.subTest(name, host=host):
+                    self.assertIsNone(self.told(host, place))
+        (folder / ".git").mkdir()  # a repository that holds another, a submodule for one
+        for host in HOSTS:
+            with self.subTest("inside a repository", host=host):
+                self.assertIsNone(self.told(host, folder))
+        (folder / ".git").rmdir()
+        (folder / "AGENTS.md").write_text(block(HOME), encoding="utf-8")  # its own block is the one that counts
+        self.assertNotIn("team-notion", self.told("claude", folder))
+
+    @unittest.skipIf(os.geteuid() == 0, "root reads everything")
+    def test_a_folder_that_cannot_be_opened_hides_no_other(self):
+        folder = self.above(closed=block(HOME), films=block(STUDIO))
+        (folder / "closed").chmod(0)
+        self.addCleanup((folder / "closed").chmod, 0o700)
+        for host in HOSTS:
+            with self.subTest(host):
+                self.assertIn("team-notion", self.told(host, folder))
+
+
 class TestTheNameOfTheRepository(Case):
     """That of the Git repository, wherever its copy is: the same for a clone under another name and for a worktree."""
 

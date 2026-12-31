@@ -1,6 +1,6 @@
-*{{LOCAL_SENTENCE}}*
+*{{LOCAL_SENTENCE}} Guide version {{VERSION}}.*
 
-This page is the guide of this workspace's memory, for an agent that works here without the abrain plugin. Agents that have abrain already know it. Guide version {{VERSION}}.
+This page is the guide of this workspace's memory, for an agent that works here without the abrain plugin. Agents that have abrain already know it.
 
 ## The three bases
 
@@ -73,3 +73,5 @@ Search its name in Entities, then ask the person before making one. Several: one
 **A memory that names who decided changes on their word:** if somebody else says the contrary, ask.
 
 **Delete nothing and move nothing to the trash without the person saying yes to it.**
+
+*End of abrain's guide: an update writes again what stands above, and leaves what people add below this line.*

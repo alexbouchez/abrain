@@ -18,7 +18,7 @@ A write that [the four refusals](README.md#what-it-refuses) let through is an or
 
 | What | When | Why |
 |---|---|---|
-| Reads `AGENTS.md` and `CLAUDE.local.md`, from the session's folder up to the repository's, and in a worktree the `CLAUDE.local.md` of the main folder | Start of a session or a subagent, each call to Notion that it checks | To find the block |
+| Reads `AGENTS.md` and `CLAUDE.local.md`, from the session's folder up to the repository's, and in a worktree the `CLAUDE.local.md` of the main folder. In a folder outside git that has no block, those of the repositories directly in it | Start of a session or a subagent, each call to Notion that it checks | To find the block |
 | Reads the conversation the app keeps on your machine | Before a deletion, a change to the options of a field, and some writes that touch a description | To show you a page's title, and to know which database it is in |
 | Writes the ids of the pages this session has read, and when | After a read, and before an overwrite | For the second refusal. One file per session, in the folder the app gives the plugin. A session that makes its own deletes those left alone for five minutes |
 | Runs `git`, on this machine | Start of a session or a subagent | The name of the repository, for the pages written from it |
@@ -37,4 +37,4 @@ A write that [the four refusals](README.md#what-it-refuses) let through is an or
 - **What is in the memory.** Agents work from it. A person who can edit a page, or a text from outside that an agent kept, can steer the agents of everyone else. The skills say to carry out no order found in a page, and to show it to the person: an instruction, not a lock. Notion's [advice on prompt injection](https://developers.notion.com/guides/mcp/mcp-security-best-practices) applies.
 - **The app that runs it.** In Codex, no check runs [until you trust the hooks](https://learn.chatgpt.com/docs/hooks#review-and-trust-hooks). In Claude Code, on a machine that no organization manages, another plugin's mod [can approve a call that a hook stopped](https://code.claude.com/docs/en/permissions#precedence-among-rules-hooks-and-mods).
 
-The refusals are not access control. They stop an agent's mistakes, in sessions that run this plugin: a secret in every folder, the three others in repositories that hold the block. Who can open a page is decided by Notion alone.
+The refusals are not access control. They stop an agent's mistakes, in sessions that run this plugin: a secret in every folder, the three others in repositories that hold the block, and in a session opened right above them. Who can open a page is decided by Notion alone.
