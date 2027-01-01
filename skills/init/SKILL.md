@@ -42,7 +42,7 @@ The block names the entities whose memories the agents of this repository need i
 ```
 
 - The own organization, whose rules apply to all the work, is the one that the same call gives with `"filter": {"type": "group", "operator": "and", "filters": [{"type": "property", "property": "organization.relation", "propertyType": "multi_select", "operator": "enum_contains", "value": {"type": "exact", "value": "us"}}]}`. It has its own line, and is not repeated under « Start from ».
-- An entity that the repository plainly needs and the workspace does not have: propose to make it, with its type, its description in one sentence and its links, as [the skill memory says](../memory/references/entity.md): read it before you propose. The repository itself is one, of the type `repository`, when agents of other repositories read this workspace.
+- An entity that the repository plainly needs and the workspace does not have: propose it in a sentence, with its reason. Read [« Starting it » of the skill memory](../memory/references/entity.md#starting-it) before you propose: it is worked out with the person, then made, before the block that names it is written. The repository itself is one, of the type `repository`, when agents of other repositories read this workspace.
 
 ## 3. Propose
 
@@ -54,7 +54,7 @@ One short message in the person's language, and end your turn there: the answer 
 - when others read the repository: does somebody from outside, a client or a subcontractor, now or when it is handed over?
 - one question: is it right?
 
-A request that already names the entities and asks to write is the yes for the block and for the marked lines of 0.7.0: quote those in your last message instead. When others read the repository, the question of who they are is asked all the same. The other lines are the repository's own: they change only once the person has read your wording of each and said yes. When the block is whole and none of them is left, there is nothing to propose.
+A request that already names the entities and asks to write is the yes for the block and for the marked lines of 0.7.0: quote those in your last message instead. An entity still to be made is worked out with them all the same. When others read the repository, the question of who they are is asked all the same. The other lines are the repository's own: they change only once the person has read your wording of each and said yes. When the block is whole and none of them is left, there is nothing to propose.
 
 ## 4. Write
 
@@ -72,7 +72,7 @@ END
 ```
 
 - These are all the lines of the block: a workspace you leave out leaves it. The name in bold is the connection.
-- `Query` is `sql` when the workspace's plan answers the ready query, else `rows`. Send the input printed by `prepare.py query <ENTITIES> <MEMORY>`, with the id of any entity in place of `<page id>`: an answer, even empty, is `sql`; a refusal because of the plan is `rows`.
+- `Query` is `sql` when the workspace's plan answers the ready query, else `rows`. Send the input printed by `prepare.py query <ENTITIES> <MEMORY>`, `--own` added where the workspace has its own organization, with the id of any entity in place of `<page id>`: an answer, even empty, is `sql`; a refusal because of the plan is `rows`.
 - Leave out « Own organization » where the workspace has none.
 
 The script writes the block in its place, the import and the ignored line where they are missing, takes away the marked lines of 0.7.0, and prints the block, then the lines it took away: a sentence of the person's among them goes back above the lists, where it stays. When it refuses, its sentence says what to do. Then edit the other lines, those that the person agreed to change and no other.

@@ -17,7 +17,7 @@ How far the conversations were read, and each question asked, with its answer on
 
 ## The entities of the day
 
-Put to the test of `entity.md` in `abrain:memory` those made since the last run, and any that has no memory and no tie. In the one that received the most memories, look for a subject that passes it by itself. Ask at most one question a run, as « Starting it » words it. A no is kept with the other answers.
+Put to the test of `entity.md` in `abrain:memory` those made since the last run, and any that has no memory and no tie. In the one that received the most memories, look for a subject that passes it by itself. Propose at most one a run, in one or two sentences: nobody is there to be interviewed. « Starting it » begins when the person answers that they want it. A no is kept with the other answers.
 
 ## Merging two memories
 

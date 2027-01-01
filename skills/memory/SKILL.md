@@ -53,7 +53,7 @@ Judge each message, write in the same turn, then give your whole reply. In a wor
 - `Links`: every other entity it touches, in every case: the payment terms of a client, kept with the client, are linked to its projects too. Last check, on an edit too: every entity that `Name`, `Description` or the text names is in `Entity` or `Links`, but for our own organization and whoever only told it.
 - `External links`, on a memory or an entity: a page of another Notion workspace that speaks of the same thing, or that this one leans on, as `[title](address)`. `Links` stays inside the workspace.
 - What has a field on the entity (status, stage, amount, role, e-mail) is changed in that field (same reference), not told in a memory. A lost deal or a dropped project keeps its page: its field says so, a memory says why.
-- **What it is about has no entity of its own**: the call of « Find », 5, shows none, or its memories sit with a wider one. Keep this memory with the closest entity. It deserves its own when it stays itself while the facts about it change, leads a life of its own, and we deal with it: propose it then at the end of your reply, and make it only on the person's yes ([references/entity.md](references/entity.md), read before you propose). These stay memories, without a word on entities: work on a thing that exists, even with a name, a lead and a deadline; a part that only moves with the whole; a way of working; somebody met or named in passing, with whom nothing is agreed.
+- **What it is about has no entity of its own**: the call of « Find », 5, shows none, or its memories sit with a wider one. Keep this memory with the closest entity. It deserves its own when it stays itself while the facts about it change, leads a life of its own, and we deal with it: propose it then at the end of your reply, and work it out with the person before you make it ([references/entity.md](references/entity.md), read before you propose). These stay memories, without a word on entities: work on a thing that exists, even with a name, a lead and a deadline; a part that only moves with the whole; a way of working; somebody met or named in passing, with whom nothing is agreed.
 
 ### How
 
@@ -92,4 +92,4 @@ The newest word of whoever decides the matter wins: the person on their own choi
 End your reply, in the person's language, with:
 
 1. one sentence: what was memorised or changed, with its link;
-2. when what it is about deserves an entity that it does not have (« Where »), the proposal: what it is, what it would hold, what it would be for, what it is tied to, and « shall I make it? ». Even when the answer asked for is one line.
+2. when what it is about deserves an entity that it does not have (« Where »), the proposal, in one or two sentences: what it is, what would start from it, and « shall we work it out? ». Even when the answer asked for is one line.

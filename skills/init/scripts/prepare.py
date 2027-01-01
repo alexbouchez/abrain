@@ -2,7 +2,7 @@
 """What the skill « init » needs exact. Nothing here reaches Notion: the agent does, with its own connection.
 
     prepare.py write <folder> --private | --public   puts the block, whose lines are given on the standard input, in the repository's files
-    prepare.py query <Entities> <Memory>             the input of notion-query-data-sources that tries SQL
+    prepare.py query <Entities> <Memory> [--own]     the input of notion-query-data-sources that tries SQL; --own where the workspace has its own organization
     prepare.py guide --entities <id> <address> …     the text of the page for agents without abrain
     prepare.py version                               the « Guide version » that this text bears
 
@@ -162,6 +162,7 @@ def guide(asked):
             sys.exit("« %s » is not the address of a page or of a database." % given)
         return "https://app.notion.com/p/" + ident.replace("-", "")
     page, own = (ROOT / "pages" / "index.md").read_text(encoding="utf-8"), OWN % (asked.own[0], address(asked.own[1])) if asked.own else ""
+    page = re.sub(r"(?s)\{\{#OWN\}\}(.*?)\{\{/OWN\}\}", r"\1" if own else "", page)  # the marks that its query prints in such a workspace alone
     types = asked.types if re.search(r"\brepository\b", asked.types) else asked.types + ", repository"  # every workspace has it, one that was prepared before it once « init » has run
     values = dict(zip(("QUERY", "ROWS_ENTITIES", "ROWS_MEMORY"), calls(asked.entities[0], asked.memory[0], asked.own)), VERSION=version(), US_BLOCK=own,
                   LOCAL_SENTENCE=asked.sentence, TYPES=types, TEMPLATE_ID=asked.template, ENTITIES_DS=repo_map.notion_id(asked.entities[0]), MEMORY_DS=repo_map.notion_id(asked.memory[0]),
@@ -180,6 +181,7 @@ def main():
     trying = commands.add_parser("query")
     trying.add_argument("entities")
     trying.add_argument("memory")
+    trying.add_argument("--own", action="store_true")
     commands.add_parser("version")
     page = commands.add_parser("guide")
     for name in ("entities", "memory"):
@@ -190,7 +192,7 @@ def main():
     asked = parser.parse_args()
     for stream in (sys.stdin, sys.stdout):
         stream.reconfigure(encoding="utf-8")
-    print(write(asked.folder, sys.stdin.read(), asked.public) if asked.command == "write" else guide(asked) if asked.command == "guide" else version() if asked.command == "version" else query(asked.entities, asked.memory)[0])
+    print(write(asked.folder, sys.stdin.read(), asked.public) if asked.command == "write" else guide(asked) if asked.command == "guide" else version() if asked.command == "version" else query(asked.entities, asked.memory, own=asked.own)[0])
 
 
 if __name__ == "__main__":

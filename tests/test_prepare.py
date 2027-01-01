@@ -332,7 +332,10 @@ class TestTheReadyQuery(unittest.TestCase):
         self.assertEqual([name for name in listed if (ROOT / name).is_file() and "[sub-memories: " + "'||" in (ROOT / name).read_text(encoding="utf-8")], ["hooks/start.py"])
 
     def test_the_one_that_tries_sql(self):
-        self.assertEqual([json.loads(prepare("query", ident(1), "collection://" + ident(2)).stdout)["data"]], self.CALLS[0])
+        """The one that the sessions of this workspace send: a longer one where it has its own organization."""
+        for own, sent in (((), self.CALLS), (("--own",), self.SHARED)):
+            with self.subTest(own):
+                self.assertEqual([json.loads(prepare("query", ident(1), "collection://" + ident(2), *own).stdout)["data"]], sent[0])
 
     def test_the_page_for_agents_without_abrain(self):
         ids = self.IDS + ["--template", ident(6), "--types", "organization, person", "--sentence", "Read this first."]
@@ -342,6 +345,10 @@ class TestTheReadyQuery(unittest.TestCase):
         self.assertNotIn("{{", page)
         self.assertEqual((calls(page), calls(alone)), (as_told(self.SHARED), as_told(self.CALLS)))
         self.assertNotIn("Our own organization", alone)
+        for mark, said in (("' by user '", "« by user"), ("'Access' k", "« Access »"), ("(closed: ", "(closed: ")):  # what the query of each prints is explained there, and nowhere else
+            for name, text in (("with its own organization", page), ("without", alone)):
+                with self.subTest(said, workspace=name):
+                    self.assertEqual(said in re.sub(r"(?s)```.*?```", "", text), mark in calls(text)[0]["query"])
         self.assertIn("not a Notion id", prepare("guide", *(["--entities", "none", "8" * 32] + ids[3:])).stderr)
 
     def test_the_guide_page_names_what_it_speaks_of_with_links(self):

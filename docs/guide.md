@@ -8,7 +8,7 @@ Everything sits on one page, which you choose or the setup makes. The setup touc
 
 | Database | One row is | Who decides |
 |---|---|---|
-| **Entities** | A client, a project, a person, a deal, your own company, a repository: which work is done there and its link. In a personal workspace also a mission, or a matter of money, property, papers or health | The agent proposes, and makes it on your yes |
+| **Entities** | A client, a project, a person, a deal, your own company, a repository: which work is done there and its link. In a personal workspace also a mission, or a matter of money, property, papers or health | The agent proposes one in a sentence. If you want it, it asks you what it needs to know, each question with its own best answer, shows you the card, and makes it on your yes |
 | **Memory** | One subject learned or chosen: a preference, a rule, a fact and its reason. It is kept with one entity and linked to the others it concerns. A long one is split into sub-memories, and many on one theme are put under one: the agent then sees that one, with the names of those under it | The agent, on its own judgement. It tells you in its reply. [A colleague's is theirs](#whose-memory-it-is) |
 | **Tasks** | Something a person must do and that no other tool holds | You say it must not be forgotten |
 

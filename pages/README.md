@@ -24,7 +24,7 @@ prepare.py guide --entities <ENTITIES> <address of its database> --memory <MEMOR
   --own "<name>" <address> --sentence "<sentence>"
 ```
 
-The `fetch` of the container shows each database with its address and its data source. In the page, what a person or an agent opens is a link; an id stays in the calls alone. `--own` is the organization whose `organization.relation` holds `us`: leave it out where there is none. The sentence is « For any agent that does not have abrain: read this first. » in the person's language. `PAGE_ID` in the calls is for the agent that reads: it stays.
+The `fetch` of the container shows each database with its address and its data source. In the page, what a person or an agent opens is a link; an id stays in the calls alone. `--own` is the organization whose `organization.relation` holds `us`: leave it out where there is none, and the page is printed without what stands between `{{#OWN}}` and `{{/OWN}}`, which its query never shows there. The sentence is « For any agent that does not have abrain: read this first. » in the person's language. `PAGE_ID` in the calls is for the agent that reads: it stays.
 
 ## Making them
 
@@ -61,7 +61,7 @@ A template whose `MEMORY` has the line means that 3 is done: entities are not op
 
 **What people added stays.** `update-page` replaces the whole page, so send theirs with it, word for word, as the `fetch` shows it (its `<mention>` and `<page>` tags as they are, `<code>` as backquotes):
 
-- what stands above the guide's first line, or below its last one: « End of abrain's guide… », and in a page of 1.0.0, which lacks that line, « Delete nothing and move nothing to the trash… »;
+- what stands above the guide's first line, which is the sentence of `--sentence` in italics, or below its last one, « End of abrain's guide… ». In a page of 1.0.0, that sentence in italics is alone on its line, the version coming in the next paragraph: it is abrain's own all the same. Its last line is « Delete nothing and move nothing to the trash… »;
 - each section, from its title to the next, whose title is not in the text printed: somebody wrote it between ours. It goes below the last line.
 
 ```json

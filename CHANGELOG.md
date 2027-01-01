@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.1.1
+
+**A workspace that is already prepared has nothing to do.** Its guide page for agents without abrain is written again the next time `/abrain:init` prepares the workspace or a repository, and keeps what people added to it.
+
+- **An entity is worked out with you before it exists.** All the rest hangs on your clients, projects and people, and the agent used to fill their card from the conversation, then make it on one yes, or at once when you asked for it. It now proposes one in a sentence. If you want it, it looks up what is already written, asks you the rest, each question with its own best answer, shows you the card as it will be written, and makes it on your yes for that one. The daily dreaming proposes, and asks once you have answered. `init` does the same for your own organization and for what a repository lacks. The interview follows the logic of Matt Pocock's skill [grilling](https://github.com/mattpocock/skills/blob/main/skills/productivity/grilling/SKILL.md). [What we tried](docs/limits.md#what-we-tried).
+
+When `init` prepares again a workspace that exists:
+
+- **A view is known by what it shows**, no longer by its name: one called « Real estate » where abrain writes « Property » would have had a second one beside it.
+- **Your views keep their fields when one is added**, in Memory and Tasks too: the agent is now told to note them before, and where to read them.
+- **The guide page of 1.0.0 is replaced whole.** Its first sentence, which is abrain's own, could be taken for yours, kept, and stand there twice.
+- **Without an own organization, the guide page is shorter**: it explained authors and closed pages, which its query never prints there.
+- **With one, `init` tries the query that your sessions will send**, and not a shorter one.
+
+[How to update](README.md#update).
+
 ## 1.1.0
 
 **A workspace that is already prepared: after the update, one person runs `/abrain:init Prepare our Notion.` once.** It adds the fields `Created by`, `External links` and `Access` where they are missing, on your yes, and writes the guide page again. The blocks of your repositories stay as they are. Until then abrain works as in 1.0.2, with nothing said of authors. Two exceptions. In a company on Notion's Free or Plus plan, the call that lists the memories is refused for want of the field, and the agent sends it again without. And if you had filled `Access` on an entity by hand, a new memory of that entity needs the field first.

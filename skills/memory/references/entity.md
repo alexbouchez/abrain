@@ -14,11 +14,15 @@ The first memory is enough, and none is needed when others are tied to it.
 
 ## Starting it
 
-One message, filled in from the conversation, with one question at the end: what it is; what it would hold, and what stays with the entity beside it; what it would be for, that is the question or the work that will start from it; what it is tied to. Make it on the person's yes, given for this one.
+Everything else in the workspace rests on its entities, so each one is true and worked out before it exists. You propose it in one or two sentences; the person's interest, or their own request for it, opens the interview.
+
+1. **Gather** what the conversation, the memories and the sources you can open already say of it. Facts are yours to find: the person is asked only what they alone know or decide.
+2. **Interview the person**, round after round, until each of these six is settled, by what you found or by their word: what it is, and what it is not; its other names; what it would hold, and what stays with the entity beside it; the work that will start from it; what it is tied to; where it stands today. A round is every question that hangs on no other still open, numbered, each with your best answer, worded so that « yes » accepts it. End your turn on it: the answers bring the next. What nobody knows yet is left out, not guessed.
+3. **Show the card** as it will be written, in a message of its own once the last answer is in, with nothing in it silently assumed. Make it on the yes that follows, given for this one. Another entity that came up on the way is proposed next.
 
 ## A crowded entity
 
-Split it when one subject in its memories passes the test by itself, whatever the length of the list. A long list about one thing is grouped instead ([split.md](split.md)). Start the new entity as above. On the yes, link the two, then change `Entity` on that subject's memories, sub-memories included. Done when the ready query shows them all with the new one and none with the old.
+Split it when one subject in its memories passes the test by itself, whatever the length of the list. A long list about one thing is grouped instead ([split.md](split.md)). Start the new entity as above. Once it is made, link the two, then change `Entity` on that subject's memories, sub-memories included. Done when the ready query shows them all with the new one and none with the old.
 
 ## Making it
 
@@ -48,7 +52,7 @@ Split it when one subject in its memories passes the test by itself, whatever th
 {"page_id": "<entity>", "command": "insert_content", "position": {"type": "start"}, "content": "…", "allow_async": false}
 ```
 
-3. **Bring its memories**: those kept with another entity while waiting for the yes get their `Entity` changed with `update_properties`, each after a `notion-fetch`.
+3. **Bring its memories**: those kept with another entity in the meantime get their `Entity` changed with `update_properties`, each after a `notion-fetch`.
 
 ## A task
 

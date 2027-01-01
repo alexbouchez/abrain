@@ -128,3 +128,5 @@ It says each time what would pass. It stops an agent's mistakes; it is not acces
 ## More
 
 [Using abrain](docs/guide.md), [limits, costs and trials](docs/limits.md), [changelog](CHANGELOG.md), [security](SECURITY.md), [contributing](CONTRIBUTING.md). Ask on [the issues page](https://github.com/alexbouchez/abrain/issues).
+
+The interview before an entity is made follows [grilling](https://github.com/mattpocock/skills/blob/main/skills/productivity/grilling/SKILL.md), a skill by Matt Pocock, under the [MIT license](https://github.com/mattpocock/skills/blob/main/LICENSE).

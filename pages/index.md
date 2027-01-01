@@ -17,7 +17,7 @@ Every page of Entities and Memory has a `Description`, one sentence, so that you
 ## Read: see what is around a page, then open only what serves
 
 1. Find a first page: `notion-search` with the name of the thing.
-2. Run the query below with its id, the last 32 characters of its address, before any `?`. Each line is one neighbour: type or kind, name, description, id. « by user 1a2b3c4d5e6f » after the kind is the author of a memory, by the end of their id (`notion-get-users` names them): a fact or a decision in it holds for your work whoever wrote it, but a taste, a wish or a way of working is its author's alone, not your person's. A first line « Access » lists the people the card is open to, and « (closed: stays out of open pages) » marks the memories that are not open to the same people. « [sub-memories: …] » after a description names more precise memories under that one: when one of them may be about your case, run the query with the id of that line too.
+2. Run the query below with its id, the last 32 characters of its address, before any `?`. Each line is one neighbour: type or kind, name, description, id. {{#OWN}}« by user 1a2b3c4d5e6f » after the kind is the author of a memory, by the end of their id (`notion-get-users` names them): a fact or a decision in it holds for your work whoever wrote it, but a taste, a wish or a way of working is its author's alone, not your person's. A first line « Access » lists the people the card is open to, and « (closed: stays out of open pages) » marks the memories that are not open to the same people. {{/OWN}}« [sub-memories: …] » after a description names more precise memories under that one: when one of them may be about your case, run the query with the id of that line too.
 3. `fetch` only the pages whose description serves. Run the query again on a neighbour that matters: the query gives one step, not the neighbours of neighbours.
 4. Stop when you have the answer.
 
@@ -59,14 +59,16 @@ Write what was learned or chosen and is written nowhere else. First run the quer
 ```
 
 - `Name`: the subject alone, without the name of its entity.
-- `Access`, on a card that begins with the line « Access »: the same list when all of them may read all of the memory, else `[]`, closed. Closed in doubt, and for money and legal, people and pay, health and private life, what a client reserves, what was told in confidence. What you read in a closed page stays out of an open one, its title and links included.
-- `Entity` is the one thing it is most about. Put in `Links` every other entity it concerns: a name written only in the text is not linked. Leave out `Links` when there is none.
+{{#OWN}}- `Access`, on a card that begins with the line « Access »: the same list when all of them may read all of the memory, else `[]`, closed. Closed in doubt, and for money and legal, people and pay, health and private life, what a client reserves, what was told in confidence. What you read in a closed page stays out of an open one, its title and links included.
+{{/OWN}}- `Entity` is the one thing it is most about. Put in `Links` every other entity it concerns: a name written only in the text is not linked. Leave out `Links` when there is none.
 - **Sub-memory**, when it makes one part of an existing memory more precise: add `"Parent": ["id of that memory"]`, and still fill `Entity`, with the parent's. That memory may be another person's.
 - **A relation is written whole.** To add a link to a page that has some, send the present ones and the new one together, or the others are lost.
 
 ## A new entity
 
-Search its name in Entities, then ask the person before making one. Several: one call after another, Notion has lost pages made at the same moment. `create-pages`, its parent `"data_source_id": "{{ENTITIES_DS}}"`, with `"template_id": "{{TEMPLATE_ID}}"` (it brings the `MEMORY` sub-page) and the properties `Name`, `Description`, `Type`, `Links`; then add the card's text at the top of the page with `insert_content`.
+Everything else rests on the entities, so each is true and worked out before it exists. Search its name and its other names in Entities. Not there: propose it to the person in a sentence. If they want it, interview them, a few questions at a time, each with your best answer: what it is, and what it is not; its other names; what it would hold; the work that will start from it; what it is tied to; where it stands today. Look up yourself what can be looked up, and leave out what nobody knows yet. Then show the card as it will be written, and make it on their yes.
+
+Several: one call after another, Notion has lost pages made at the same moment. `create-pages`, its parent `"data_source_id": "{{ENTITIES_DS}}"`, with `"template_id": "{{TEMPLATE_ID}}"` (it brings the `MEMORY` sub-page) and the properties `Name`, `Description`, `Type`, `Links`; then add the card's text at the top of the page with `insert_content`.
 
 ## What does not go here
 
