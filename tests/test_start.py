@@ -138,6 +138,12 @@ class TestWhatIsTold(Case):
         self.assertIn(" mcp__Team_Notion__old___notion-query-data-sources\n", self.told("claude", folder))
         self.assertIn(" mcp__Team_Notion__old___notion_query_data_sources\n", self.told("codex", folder))
 
+    def test_with_several_workspaces_their_heavy_tool_is_loaded_one_at_a_time(self):
+        """Claude Code loads a tool when it is asked for; nothing says so of Codex."""
+        for host, text, said in (("claude", block(STUDIO, HOME), True), ("claude", block(STUDIO), False), ("codex", block(STUDIO, HOME), False)):
+            with self.subTest(host, said=said):
+                self.assertEqual("one workspace at a time" in self.told(host, self.folder(text)), said)
+
     def test_several_workspaces_each_with_its_own_ids(self):
         folder = self.folder(block(STUDIO, HOME))
         for host in HOSTS:
@@ -290,6 +296,16 @@ class TestWhoseMemoryItIs(Query):
         for me, first, second in ((self.NORA, "memory", "memory by user bbbbbbbbbbbb"), (self.ALIX, "memory by user aaaaaaaaaaaa", "memory")):
             self.assertEqual(self.lines(self.shown(team_notion=me)), [first, second, "memory"])
 
+    def test_a_name_with_a_bar_hides_no_author(self):
+        """The guard reads the author before the first bar of the line, which a name must not move."""
+        base = self.notion()
+        base.execute('ALTER TABLE "collection://%s" ADD COLUMN "Created by"' % ident(2))
+        base.execute('UPDATE "collection://%s" SET "Created by"=?' % ident(2), ("notion_user-" + self.ALIX,))
+        base.execute('UPDATE "collection://%s" SET "Name"=? WHERE "Type"=?' % ident(1), ("Ostrel | spring", "project"))
+        (call,) = self.inputs(self.shown(team_notion=self.NORA))
+        line = base.execute(call["data"]["query"], ["5" * 32]).fetchone()[0].splitlines()[-1]
+        self.assertEqual(line.split(" | ")[:2], ["memory of Ostrel / spring by user bbbbbbbbbbbb", "How the tableware is shot"])
+
     def test_as_long_as_nobody_said_who_the_person_is_all_are_marked_and_it_is_said(self):
         text = self.shown()
         self.assertEqual(self.lines(text), ["memory by user aaaaaaaaaaaa", "memory by user bbbbbbbbbbbb", "memory"])
@@ -319,18 +335,46 @@ class TestWhoseMemoryItIs(Query):
         base.execute('UPDATE "collection://%s" SET "Parent"=? WHERE "Name"=?' % ident(2), (json.dumps(["https://app.notion.com/p/" + "c" * 32]), "Light for the glazed pieces"))
         under = ask("c")  # the private half of a memory that was split, under the open one
         self.assertEqual((under[0].split(" | ")[2], under[-1].split(" | ")[:2]), (people, ["memory (closed: stays out of open pages) by user bbbbbbbbbbbb", "Light for the glazed pieces"]))
+        above = lambda: [line for line in ask("6") if "How the tableware" in line][0].split(" | ")[2]  # noqa: E731
+        self.assertTrue(above().endswith("[sub-memories: Light for the glazed pieces (closed)]"))  # its title too is not for them
+        base.execute('UPDATE "collection://%s" SET "Access"=? WHERE "Name"=?' % ident(2), (people, "Light for the glazed pieces"))
+        self.assertTrue(above().endswith("[sub-memories: Light for the glazed pieces]"))
 
     def test_a_workspace_without_the_field_answers_as_before(self):
         self.assertEqual(self.lines(self.shown(), field=False), ["memory", "memory", "memory"])
 
+    def test_a_workspace_prepared_for_one_answers_the_query_of_several(self):
+        """Neither base has « Access », nor Memory « Created by »: the block of a second repository may not say that the person is alone."""
+        base = self.notion()
+        base.execute('ALTER TABLE "collection://%s" DROP COLUMN "Access"' % ident(1))
+        # Notion refuses to read a name of our own that gives no column, as an empty row named in a WITH does (« Authorization denied », seen).
+        base.set_authorizer(lambda what, table, column, *_: sqlite3.SQLITE_DENY if what == sqlite3.SQLITE_READ and table and not column and "://" not in table else sqlite3.SQLITE_OK)
+        (call,) = self.inputs(self.shown())
+        lines = base.execute(call["data"]["query"], ["6" * 32]).fetchone()[0].splitlines()
+        self.assertEqual([line.split(" | ")[0] for line in lines], ["organization", "organization", "memory"])
+
     def test_a_person_alone_sees_no_difference(self):
-        """Without its own organization a workspace has no colleagues: the same text, whoever the person is, and not a word on authors."""
+        """Nothing is said of authors nor of access to who writes alone, whoever they are: one with a company keeps it, and its rules."""
         alone = re.sub("  - Own organization: .*\n", "", STUDIO)
-        for text in (alone, HOME):
+        for text in (alone, HOME, STUDIO.replace("  - Own", "  - Others write here: no\n  - Own")):
             for host in HOSTS:
                 told = self.shown(text, host)
-                self.assertNotRegex(told, "Created by|by user|get-self")
+                self.assertNotRegex(told, "Created by|Access|by user|shared|get-self")
+                self.assertEqual("Own organization: Moulin Bleu Studio" in told, "Own organization" in text)
         self.assertEqual(self.lines(self.shown(alone)), ["memory", "memory", "memory"])
+
+    def test_others_may_write_where_there_is_no_organization(self):
+        """A family, an association: what the block says counts, and a block of before 1.2, which does not say it, is taken at its organization."""
+        home = HOME.replace("Query: rows", "Query: sql").replace("  - Start", "  - Others write here: yes\n  - Start")
+        for text in (home, STUDIO, STUDIO.replace("  - Own", "  - Others write here: yes\n  - Own")):
+            for host in HOSTS:
+                with self.subTest(host, text=text):
+                    told = self.shown(text, host)
+                    self.assertRegex(told, r"\n## (home|team-notion) \(shared\)\n")
+                    self.assertIn("« by user … »", told)
+                    self.assertIn("Created by", self.inputs(told)[0]["data"]["query"])
+        both = self.shown(STUDIO + HOME)
+        self.assertEqual(re.findall("(?m)^## .*$", both), ["## team-notion (shared)", "## home"])
 
     def test_without_sql_the_author_is_a_column(self):
         text = self.shown(STUDIO.replace("Query: sql", "Query: rows"))
@@ -540,6 +584,7 @@ class TestABlockThatIsNotWhole(Case):
         for name, text, said in (("an id is missing", block(gone), "team-notion: no id for Memory"), ("an id is cut", block(STUDIO.replace(ident(3), ident(3)[:-1])), "team-notion: no id for Tasks"),
                                  ("a link has no id", block(STUDIO.replace(link("Ostrel Ceramics", 5), "[Ostrel Ceramics](https://ostrel.example)")), "team-notion: no id in the address of Ostrel Ceramics"),
                                  ("a query of another kind", block(STUDIO.replace("Query: sql", "Query: graph")), "team-notion: Query is sql or rows"),
+                                 ("another answer", block(STUDIO.replace("  - Own", "  - Others write here: sometimes\n  - Own")), "team-notion: Others write here is yes or no"),
                                  ("no workspace", block("Nothing yet.\n"), "no workspace"), ("no end", block(STUDIO).replace("<!-- abrain:end -->", ""), "no end line")):
             for host in HOSTS:
                 with self.subTest(name, host=host):

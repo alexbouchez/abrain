@@ -17,7 +17,8 @@
 
 One list per workspace, under the name of its Notion connection. The three ids are those of the bases' data sources
 (``collection://…``). « Query: rows » is for a workspace whose plan refuses SQL. « Own organization » is left out where
-there is none. In a public repository the block goes in ``CLAUDE.local.md``, left out of git: a worktree has it in the main
+there is none. « Others write here » stands only where it says more than that line does: « no » for a person alone with a company, « yes »
+for several without one. Left out, a workspace with its own organization is taken for one where others write too. In a public repository the block goes in ``CLAUDE.local.md``, left out of git: a worktree has it in the main
 folder. Standard library only."""
 
 import re
@@ -32,7 +33,7 @@ HEAD = ("## Notion\n\nWhat is known about this work is there. The ids are those 
         "write nothing there, and have the person trust them in `/hooks`.\n\n")
 BEGIN, END = (r"^ {0,3}<!--[ \t]*abrain:%s[ \t]*-->[ \t]*$" % word for word in ("begin", "end"))  # a line of its own, as an editor may have left it
 _WORKSPACE = re.compile(r"[-*] \*\*(.+?)\*\*")
-_FIELD = re.compile(r"\s+[-*] (Entities|Memory|Tasks|Query|Own organization|Start from)\s*:(.*)", re.IGNORECASE)
+_FIELD = re.compile(r"\s+[-*] (Entities|Memory|Tasks|Query|Others write here|Own organization|Start from)\s*:(.*)", re.IGNORECASE)
 _LINK = re.compile(r"\[(.+?)\]\((\S+?)\)")
 _ID = re.compile(r"(?<![0-9a-f])([0-9a-f]{8})-?([0-9a-f]{4})-?([0-9a-f]{4})-?([0-9a-f]{4})-?([0-9a-f]{12})(?![0-9a-f])", re.IGNORECASE)
 
@@ -50,6 +51,7 @@ class Workspace(NamedTuple):
     sql: bool  # whether its plan answers SQL
     own: Optional[Page]  # its own organization
     start: List[Page]
+    others: bool  # whether somebody else than this person writes there
 
 
 class Map(NamedTuple):
@@ -120,7 +122,7 @@ def workspaces(found: List[Map]) -> List[Workspace]:
     once: Dict[Tuple[str, str, str], Workspace] = {}
     for w in (w for one in found for w in one.workspaces):
         known = once.setdefault((w.connection, w.entities, w.memory), w)
-        once[w.connection, w.entities, w.memory] = known._replace(own=known.own or w.own, start=list({page.id: page for page in known.start + w.start}.values()))
+        once[w.connection, w.entities, w.memory] = known._replace(own=known.own or w.own, others=known.others or w.others, start=list({page.id: page for page in known.start + w.start}.values()))
     return list(once.values())
 
 
@@ -131,7 +133,7 @@ def block(workspaces: List[Workspace], head: str = HEAD) -> str:
     lines = []
     for w in workspaces:
         lines += ["- **%s**" % w.connection] + ["  - %s: `%s`" % pair for pair in zip(BASES, (w.entities, w.memory, w.tasks))]
-        lines += ["  - Query: %s" % ("sql" if w.sql else "rows")] + (["  - Own organization: " + link(w.own)] if w.own else [])
+        lines += ["  - Query: %s" % ("sql" if w.sql else "rows")] + ["  - Others write here: %s" % ("yes" if w.others else "no")] * (w.others != bool(w.own)) + (["  - Own organization: " + link(w.own)] if w.own else [])
         lines += (["  - Start from:"] if w.start else []) + ["    - " + link(page) for page in w.start]
     return "<!-- abrain:begin -->\n%s%s\n<!-- abrain:end -->\n" % (head, "\n".join(lines))
 
@@ -165,12 +167,15 @@ def parse(text: str, file: Path = Path()) -> Optional[Map]:
 def _workspace(fields: Dict[str, str], problems: List[str]) -> Optional[Workspace]:
     ids = [next(iter(notion_ids(fields.get(base, ""))), "") for base in BASES]  # an address may follow it
     problems += ["%s: no id for %s" % (fields["connection"], base) for base, ident in zip(BASES, ids) if not ident]
-    query = next(iter(re.findall(r"\w+", fields.get("Query", "sql").lower())), "")  # a remark may follow it
+    query, others = (next(iter(re.findall(r"\w+", fields.get(field, default).lower())), "") for field, default in (("Query", "sql"), ("Others write here", "")))  # a remark may follow it
     if query not in ("sql", "rows"):
         problems.append("%s: Query is sql or rows" % fields["connection"])
+    if others not in ("yes", "no", ""):
+        problems.append("%s: Others write here is yes or no" % fields["connection"])
     pages = {}
     for field in ("Own organization", "Start from"):
         links = [Page(name, notion_id(address) or "") for name, address in _LINK.findall(fields.get(field, ""))]
         problems += ["%s: no id in the address of %s" % (fields["connection"], page.name) for page in links if not page.id]
         pages[field] = [page for page in links if page.id]
-    return Workspace(fields["connection"], ids[0], ids[1], ids[2], query == "sql", next(iter(pages["Own organization"]), None), pages["Start from"]) if ids[0] and ids[1] and query in ("sql", "rows") else None
+    return Workspace(fields["connection"], ids[0], ids[1], ids[2], query == "sql", next(iter(pages["Own organization"]), None), pages["Start from"],
+                     others != "no" and bool(others or pages["Own organization"])) if ids[0] and ids[1] and query in ("sql", "rows") else None

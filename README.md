@@ -109,7 +109,7 @@ In Codex, `codex plugin marketplace upgrade alexbouchez`, then `/hooks` to trust
 
 ## What it refuses
 
-abrain checks each write before it reaches Notion. It refuses **a secret**, **an overwrite** of what the session has not just read, **an entity or a memory without a description**, **a change to a colleague's memory**, **a page opened to somebody** without a word on it or without having been read, and **a deletion** you did not agree to: Claude Code [asks you](https://code.claude.com/docs/en/hooks#pretooluse-decision-control), [Codex cannot](https://learn.chatgpt.com/docs/hooks#pretooluse), so you do it yourself in Notion.
+abrain checks each write before it reaches Notion. It refuses **a secret**, **an overwrite** of what the session has not just read, **an entity or a memory without a description**, a memory that no entity keeps, **a change to a colleague's memory**, **a page opened to somebody** without a word on it or without having been read, and **a deletion** you did not agree to: Claude Code [asks you](https://code.claude.com/docs/en/hooks#pretooluse-decision-control), [Codex cannot](https://learn.chatgpt.com/docs/hooks#pretooluse), so you do it yourself in Notion.
 
 It says each time what would pass. It stops an agent's mistakes; it is not access control, and [some things get past](docs/limits.md#what-the-refusals-do-not-cover).
 

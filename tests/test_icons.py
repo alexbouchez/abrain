@@ -33,7 +33,7 @@ class TestIcons(unittest.TestCase):
             ("skills/init/references/notion-calls.md", "bookmark"),
             ("pages/README.md", "directional-sign"),
         ):
-            self.assertIn(f'"icon": "icons/{icon}_purple"', read(path), path)
+            self.assertRegex(read(path), rf'(?:"icon": "|ICON \\")icons/{icon}_purple', path)
 
     def test_every_icon_is_purple(self):
         for path in ("skills/init/references/workspace.md",

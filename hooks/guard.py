@@ -3,7 +3,7 @@
 
 1. a secret, in anything a tool of Notion writes;
 2. the text of a page replaced, or a relation written whole, when this session has not read the page in the last minutes;
-3. an entity or a memory without a description;
+3. an entity or a memory without a description, a memory without its entity;
 4. a deletion without a person's yes: asked in Claude Code, in every permission mode; refused in Codex, where a hook cannot ask;
 5. a change to the memory of another person, whose author is the « Created by » that Notion fills, but for « Access » alone;
 6. a memory kept with a page that is open to some people, which does not say whether it is open to them, and a page opened to somebody that this session has not read.
@@ -15,7 +15,7 @@
 In a repository without an abrain block, it holds the first alone. When it fails or is late, it refuses: Codex lets the call of a late hook through. What it cannot
 know passes: in 2, without a folder of its own, a session or room on the disk, since a read would change nothing; in 3, a page made in a base that the conversation never showed,
 while a Description emptied on a page it never showed is refused; in 4, options it never showed; in 5, a page whose author no answer showed, that a robot
-made, or whose author Notion no longer finds, and, where nobody has said who the person is, a workspace without its own organization, since a person is alone there. It asks Notion nothing. Standard library only.
+made, or whose author Notion no longer finds, and, where nobody has said who the person is, a workspace where nobody else writes. It asks Notion nothing. Standard library only.
 https://code.claude.com/docs/en/hooks#pretooluse-decision-control, https://learn.chatgpt.com/docs/hooks#pretooluse"""
 
 import contextlib
@@ -36,6 +36,8 @@ SECONDS = 15  # then it refuses by itself, before the host's own limit (``hosts.
 # How long a page is taken to be as it was shown: a session lasts for days, others write in the same workspace, and a hook asks Notion nothing. A page is split
 # within a minute of its reading, and two are merged, ten sub-memories one by one, within three.
 SHOWN_MINUTES = 5
+# A page keeps its author, however long the session waits: as long as Claude Code keeps a conversation to resume (https://code.claude.com/docs/en/settings-reference#cleanupperioddays).
+KEPT_DAYS = 30
 RELATIONS = ("links", "entity", "parent", "sub-memories")
 CHANGES = "notion-(?:update-page|move-pages|delete-pages|restore-version|resolve-suggested-edit)"  # what changes or takes away a page that is there
 BUILT = ("pages", "parent", "properties", "content_updates", "page_ids", "database_ids", "data", "rich_text")  # small models send these as text
@@ -201,7 +203,7 @@ def reads(host, payload):
             file.parent.mkdir(parents=True, exist_ok=True)
             for old in file.parent.iterdir():
                 with contextlib.suppress(OSError):  # cleared by another session at the same moment, or it cannot be: this one can still keep its own
-                    if old.is_file() and old.stat().st_mtime < time.time() - 24 * 3600:  # a page keeps its author, however long the session waits
+                    if old.is_file() and old.stat().st_mtime < time.time() - KEPT_DAYS * 24 * 3600:
                         old.unlink()
         with open(file, "a", encoding="utf-8") as lines:
             lines.write("\n")
@@ -305,7 +307,7 @@ def theirs(host, tool, given, payload, found):
     known, gone = dict(re.findall(r"(?m)^(\S{36}) by:(\S+) ", seen)), [who for who, where in re.findall(r"(?m)^(\S{36}) gone:(\S+) ", seen) if where == here]
     pages = page_ids([given.get(name) for name in ("page_id", "page_ids", "page_or_database_ids", "page", "suggested_edit_url")])
     me, by = start.people(host).get(here, ""), [known[page] for page in pages if page in known and not any(who.endswith(known[page]) for who in gone)]
-    shared = {hosts.tool_name(host, w.connection, ""): bool(w.own) for w in repo_map.workspaces(found)}
+    shared = {hosts.tool_name(host, w.connection, ""): w.others for w in repo_map.workspaces(found)}
     if not me and by and shared.get(here, any(shared.values())):  # a connection that the block does not name, as a colleague may call theirs, is taken for a shared one
         return "colleagues write here too, and whose memory this is cannot be told yet: call notion-get-self, once on this machine, then send this again."
     other = next((user for user in by if me and not me.endswith(user)), None)
@@ -338,7 +340,7 @@ def unsaid(host, tool, given, payload, found):
     return None
 
 
-# ---------------------------------------------------------------- 3. a description
+# ---------------------------------------------------------------- 3. a description, and the entity of a memory
 
 def told(payload, *pages):
     """What the tools of Notion answered where one of these pages is named, in the conversation, a subagent's own last. The host keeps it, so that abrain
@@ -386,6 +388,9 @@ def undescribed(tool, given, payload, found):
         if bare:
             return "%s has no Description%s: add one sentence that says what it is, since an entity and a memory are found by it, then send this again." % (
                 quoted(bare[0]["Name"]) if bare[0].get("Name") else "a page", " (and %d more)" % (len(bare) - 1) if bare[1:] else "")
+        alone = [one for one in fields if not any(name.lower() == "entity" and page_ids(value) for name, value in one.items())] if {workspace.memory for workspace in repo_map.workspaces(found)}.intersection(parent) else []
+        if alone:
+            return "%s is kept with no entity, and nothing would lead to it: give in « Entity » the id of the one it is about, then send this again." % (quoted(alone[0]["Name"]) if alone[0].get("Name") else "a memory")
     if tool == "notion-update-page" and bases and given.get("command") == "update_properties" and isinstance(given.get("properties"), dict):
         if any(name.lower() == "description" and not said(value) for name, value in given["properties"].items()):
             homes = [home(payload, page) for page in page_ids(given.get("page_id"))]

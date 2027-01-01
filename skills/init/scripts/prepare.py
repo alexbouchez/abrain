@@ -2,7 +2,7 @@
 """What the skill « init » needs exact. Nothing here reaches Notion: the agent does, with its own connection.
 
     prepare.py write <folder> --private | --public   puts the block, whose lines are given on the standard input, in the repository's files
-    prepare.py query <Entities> <Memory> [--own]     the input of notion-query-data-sources that tries SQL; --own where the workspace has its own organization
+    prepare.py query <Entities> <Memory> [--others]  the input of notion-query-data-sources that tries SQL; --others where others write too
     prepare.py guide --entities <id> <address> …     the text of the page for agents without abrain
     prepare.py version                               the « Guide version » that this text bears
 
@@ -136,15 +136,15 @@ def write(folder, given, public):
     return "Written in %s:\n%s%s" % (", ".join(str(path.relative_to(root)) for path in changed), block, said) if changed else "Nothing to change."
 
 
-def query(entities, memory, sql=True, own=None):
+def query(entities, memory, sql=True, others=False):
     ids = [repo_map.notion_id(text) for text in (entities, memory)]
     if None in ids:
         sys.exit("One of the ids is not a Notion id.")
-    return [json.dumps({"data": call}, ensure_ascii=False) for call in start.query(repo_map.Workspace("", ids[0], ids[1], "", sql, own, []))]
+    return [json.dumps({"data": call}, ensure_ascii=False) for call in start.query(repo_map.Workspace("", ids[0], ids[1], "", sql, None, [], others))]
 
 
-def calls(entities, memory, own):
-    return [call.replace(start.PAGE, "PAGE_ID") for sql in (True, False) for call in query(entities, memory, sql, own)]
+def calls(entities, memory, others):
+    return [call.replace(start.PAGE, "PAGE_ID") for sql in (True, False) for call in query(entities, memory, sql, others)]
 
 
 def version():
@@ -162,10 +162,10 @@ def guide(asked):
             sys.exit("« %s » is not the address of a page or of a database." % given)
         return "https://app.notion.com/p/" + ident.replace("-", "")
     page, own = (ROOT / "pages" / "index.md").read_text(encoding="utf-8"), OWN % (asked.own[0], address(asked.own[1])) if asked.own else ""
-    page = re.sub(r"(?s)\{\{#OWN\}\}(.*?)\{\{/OWN\}\}", r"\1" if own else "", page)  # the marks that its query prints in such a workspace alone
+    page = re.sub(r"(?s)\{\{#OTHERS\}\}(.*?)\{\{/OTHERS\}\}", r"\1" if asked.others else "", page)  # the marks that its query prints in such a workspace alone
     types = asked.types if re.search(r"\brepository\b", asked.types) else asked.types + ", repository"  # every workspace has it, one that was prepared before it once « init » has run
-    values = dict(zip(("QUERY", "ROWS_ENTITIES", "ROWS_MEMORY"), calls(asked.entities[0], asked.memory[0], asked.own)), VERSION=version(), US_BLOCK=own,
-                  LOCAL_SENTENCE=asked.sentence, TYPES=types, TEMPLATE_ID=asked.template, ENTITIES_DS=repo_map.notion_id(asked.entities[0]), MEMORY_DS=repo_map.notion_id(asked.memory[0]),
+    values = dict(zip(("QUERY", "ROWS_ENTITIES", "ROWS_MEMORY"), calls(asked.entities[0], asked.memory[0], asked.others)), VERSION=version(), US_BLOCK=own,
+                  LOCAL_SENTENCE=asked.sentence, TYPES=types, OTHERS="yes" if asked.others else "no", ENTITIES_DS=repo_map.notion_id(asked.entities[0]), MEMORY_DS=repo_map.notion_id(asked.memory[0]),
                   ENTITIES=address(*reversed(asked.entities)), MEMORY=address(*reversed(asked.memory)), TASKS=address(asked.tasks))
     return re.sub(r"\{\{(\w+)\}\}", lambda found: values[found.group(1)], page)
 
@@ -181,18 +181,19 @@ def main():
     trying = commands.add_parser("query")
     trying.add_argument("entities")
     trying.add_argument("memory")
-    trying.add_argument("--own", action="store_true")
+    trying.add_argument("--others", action="store_true")
     commands.add_parser("version")
     page = commands.add_parser("guide")
     for name in ("entities", "memory"):
         page.add_argument("--" + name, required=True, nargs=2, metavar=("<data source>", "<address of the database>"))
-    for name in ("tasks", "template", "types", "sentence"):
+    for name in ("tasks", "types", "sentence"):
         page.add_argument("--" + name, required=True)
+    page.add_argument("--others", action="store_true")
     page.add_argument("--own", nargs=2, metavar=("<name>", "<id>"))
     asked = parser.parse_args()
     for stream in (sys.stdin, sys.stdout):
         stream.reconfigure(encoding="utf-8")
-    print(write(asked.folder, sys.stdin.read(), asked.public) if asked.command == "write" else guide(asked) if asked.command == "guide" else version() if asked.command == "version" else query(asked.entities, asked.memory, own=asked.own)[0])
+    print(write(asked.folder, sys.stdin.read(), asked.public) if asked.command == "write" else guide(asked) if asked.command == "guide" else version() if asked.command == "version" else query(asked.entities, asked.memory, others=asked.others)[0])
 
 
 if __name__ == "__main__":

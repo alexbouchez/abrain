@@ -1,6 +1,6 @@
 # Where colleagues read and write
 
-For a workspace with its own organization. Colleagues read what is written there, and so do their agents, which work from it.
+Others read what is written here, and so do their agents, which work from it.
 
 ## Whose memory it is
 
@@ -13,7 +13,7 @@ What is kept for colleagues of how a person works, when that person wants it kno
 
 ## Who will read what you write
 
-A card may be open to some people alone. The answer to the ready query then begins with a line « Access », which lists them, and « (closed: stays out of open pages) » marks the memories that are not open to the same people. What is closed to your own person shows in no answer: say « nothing that I can open » rather than « nothing ». A card without that line is open to nobody by name: leave `Access` out.
+A card may be open to some people alone. The answer to the ready query then begins with a line « Access », which lists them, and « (closed: stays out of open pages) » marks the memories that are not open to the same people, « (closed) » the sub-memories, their name included. What is closed to your own person shows in no answer: say « nothing that I can open » rather than « nothing ». A card without that line is open to nobody by name: leave `Access` out.
 
 On an open card, each new memory says its own `Access`:
 

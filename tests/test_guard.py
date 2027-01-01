@@ -26,7 +26,7 @@ from test_start import HOME, STUDIO, block, ident  # noqa: E402
 ENTITIES, MEMORY, TASKS, STUDIO_PAGE, CLIENT, PROJECT = (ident(n) for n in range(1, 7))
 TEMPLATE, TEMPLATE_MEMORY, MADE, CONTAINER, ELSEWHERE = (ident(c) for c in "abcde")
 SECRET = "Tr0ub4dor&3"
-DESCRIBED = {"Name": "Ostrel Ceramics", "Description": "Makes tableware, in Vellerange."}
+DESCRIBED = {"Name": "Ostrel Ceramics", "Description": "Makes tableware, in Vellerange.", "Entity": [CLIENT]}
 TOKEN = "ghp_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8"
 
 
@@ -127,29 +127,33 @@ class TestTheRecipePasses(Case):
     """Every call the bases, the entities and the memories are made with, in their order, by a session that has read nothing before."""
 
     def calls(self):
-        layout = {"main": [{"type": "title", "pinnedProperties": ["Type"]}, {"type": "properties", "sections": [{"name": "About", "properties": [{"property": "Description"}, {"property": "Links"}]}]}, {"type": "editor"}]}
+        layout = {"main": [{"type": "title"}, {"type": "properties", "sections": [{"name": "About", "properties": [{"property": "Description"}, {"property": "Links"}]}]}, {"type": "editor"}]}
+        tab = {"main": [{"type": "title", "pinnedProperties": ["Type"]}, {"type": "property", "property": "Description"}], "sidebar": [{"type": "properties"}], "tab": {"modules": [{"type": "editor"}, {"type": "discussions"}], "views": [
+            {"name": "MEMORY", "dataSourceUrl": "collection://" + MEMORY, "thisPageRelation": "Entity", "filter": {"type": "group", "operator": "and", "filters": [{"type": "property", "property": "Parent", "propertyType": "relation", "operator": "is_empty"}]}}]}}
         under = {"type": "page_id", "page_id": CONTAINER}
         trace = {"Origin": "session 3f2a, 29-12-2026", "Last session": "0b0b2c3d", "Last repo": "spring-films"}
         around = [{"data": call} for call in start.query(start.repo_map.read(str(self.folder)).workspaces[0])]
         ready = json.loads(json.dumps(around[0]).replace(start.PAGE, CLIENT))
-        yield "notion-create-database", {"parent": under, "title": "Entities", "schema": "CREATE TABLE (\"Name\" TITLE, \"Description\" RICH_TEXT COMMENT 'One sentence: what this is. Required.', \"Type\" SELECT('organization':blue, 'project':green), \"Origin\" RICH_TEXT, \"Last session\" RICH_TEXT, \"Modified\" LAST_EDITED_TIME, \"person.email\" EMAIL, \"deal.amount\" NUMBER FORMAT 'euro', \"Access\" PEOPLE COMMENT 'Who has access to it. Empty says nothing.', \"Modified by\" LAST_EDITED_BY, \"repository.github\" URL)"}, None
-        yield "notion-update-data-source", {"data_source_id": "collection://" + ENTITIES, "statements": "ADD COLUMN \"Links\" RELATION('%s', DUAL 'Links' 'Links') COMMENT 'Every entity it touches. One field, seen on both sides.'" % ENTITIES, "page_layout": layout}, None
+        yield "notion-create-database", {"parent": under, "title": "Entities", "schema": "CREATE TABLE (\"Name\" TITLE, \"Description\" RICH_TEXT COMMENT 'One sentence: what this is. Required.', \"Type\" SELECT('organization':blue, 'project':green), \"Origin\" RICH_TEXT, \"Last session\" RICH_TEXT, \"Modified\" LAST_EDITED_TIME, \"person.email\" EMAIL, \"deal.amount\" NUMBER FORMAT 'euro', \"Modified by\" LAST_EDITED_BY, \"repository.github\" URL)"}, None
+        yield "notion-update-data-source", {"data_source_id": "collection://" + ENTITIES, "statements": "ADD COLUMN \"Links\" RELATION('%s', DUAL 'Links' 'Links') COMMENT 'Every entity it touches. One field, seen on both sides.'" % ENTITIES, "page_layout": tab}, None
         yield "notion-create-database", {"parent": under, "title": "Memory", "schema": "CREATE TABLE (\"Name\" TITLE, \"Description\" RICH_TEXT COMMENT 'One sentence: what it says. Required.', \"Entity\" RELATION('%s') COMMENT 'The one entity it is kept with, on a sub-memory too.')" % ENTITIES}, None
         yield "notion-update-data-source", {"data_source_id": "collection://" + MEMORY, "statements": "ADD COLUMN \"Parent\" RELATION('%s', DUAL 'Sub-memories' 'sub_memories') COMMENT 'The memory this one makes more precise.'" % MEMORY, "page_layout": layout}, None
         yield "notion-create-database", {"parent": under, "title": "Tasks", "schema": "CREATE TABLE (\"Name\" TITLE, \"Status\" STATUS('to do':gray:to_do, 'done':green:complete), \"Due\" DATE, \"Entity\" RELATION('%s'))" % ENTITIES}, None
         yield "notion-create-view", {"database_id": ident("f"), "data_source_id": ENTITIES, "name": "Deals", "type": "board", "configure": "FILTER \"Type\" = \"deal\"; GROUP BY \"deal.stage\" SHOW EMPTY ORDER \"lead\", \"proposal\", \"won\", \"lost\", EMPTY; SORT BY \"deal.last_contact\" ASC; SHOW \"Name\", \"deal.amount\""}, None
         yield "notion-update-view", {"view_id": "view://" + ident("e"), "name": "All", "configure": "GROUP BY \"Type\" HIDE EMPTY; SORT BY \"Name\" ASC; SHOW \"Name\", \"Description\", \"Links\", \"Modified\"; WIDTH \"Name\" 260; WRAP CELLS true"}, None
-        yield "notion-create-pages", create({"as_template": True, "properties": {"Name": "Entity"}}, base=ENTITIES), made(TEMPLATE)
-        yield "notion-create-pages", {"parent": {"type": "page_id", "page_id": TEMPLATE}, "allow_async": False, "pages": [{"properties": {"title": "MEMORY"}}]}, made(TEMPLATE_MEMORY)
-        yield "notion-create-view", {"parent_page_id": TEMPLATE_MEMORY, "data_source_id": MEMORY, "name": "MEMORY", "type": "table", "show_data_source_title": False, "configure": "FILTER \"Entity\" = \"%s\" AND \"Parent\" IS EMPTY; SORT BY \"Name\" ASC; SHOW \"Name\", \"Description\"; WIDTH \"Name\" 280, \"Description\" 620; WRAP CELLS true" % TEMPLATE}, None
+        yield "notion-update-view", {"view_id": "view://" + ident("c"), "configure": "SORT BY \"Name\" ASC; SHOW \"Name\", \"Description\"; WIDTH \"Name\" 280, \"Description\" 620; WRAP CELLS true; ICON \"icons/bookmark_purple\""}, None
+        for base in (ENTITIES, MEMORY, TASKS):
+            yield "notion-update-data-source", {"data_source_id": "collection://" + base, "statements": "ADD COLUMN \"Access\" PEOPLE COMMENT 'Who may open it. It opens and closes nothing until a rule of Notion rests on it.'; ADD COLUMN \"Created by\" CREATED_BY COMMENT 'Whose memory it is: they alone change it. Notion fills it.'"}, None
         for more in ({"Type": "project", "Links": [STUDIO_PAGE, CLIENT], "project.kind": "client project", "project.status": "active", "project.drive": "https://drive.example.com/drive/folders/1AbCdEfGhIjKlMnOpQrStUvWxYz012345"},
                      {"Type": "organization", "organization.relation": ["client"], "organization.sector": "tableware", "organization.domain": "https://ostrel.example"},
                      {"Type": "person", "person.relation": ["client"], "person.role": "Buyer", "person.email": "nila@ostrel.example"},
                      {"Type": "deal", "deal.stage": "proposal", "deal.amount": 12500, "date:deal.last_contact:start": "2026-12-18"},
                      {"Type": "mission", "mission.active": "__YES__"},
                      {"Type": "repository", "repository.github": "https://github.com/example/spring-films", "Access": [ident(7)]}, {"Type": "project", "film.rushes": "https://films.example/p/9f8a7b6c"}):
-            yield "notion-create-pages", create({"template_id": TEMPLATE, "icon": "📷", "properties": dict(DESCRIBED, **more, **trace)}, base=ENTITIES), made(MADE)
-        yield "notion-update-page", {"page_id": MADE, "command": "insert_content", "position": {"type": "start"}, "content": "Ostrel makes tableware for hotels.", "allow_async": False}, {"page_id": MADE}
+            yield "notion-create-pages", create({"icon": "📷", "properties": dict(DESCRIBED, **more, **trace), "content": "Ostrel makes tableware for hotels."}, base=ENTITIES), made(MADE)
+        yield "notion-move-pages", {"page_or_database_ids": [TEMPLATE, TEMPLATE_MEMORY], "new_parent": {"type": "page_id", "page_id": CONTAINER}}, None  # the old MEMORY pages, gathered
+        yield "notion-create-file-upload", {"filename": "plan.pdf"}, {"file_upload_id": ident(0)}
+        yield "notion-update-page", {"page_id": MADE, "command": "insert_content", "content": "<pdf source=\"file-upload://%s\"></pdf>\n\n<embed source=\"https://drive.google.com/file/d/1AbCdEfGhIjKlMnOpQrStUvWxYz012345/preview\"></embed>" % ident(0), "allow_async": False}, {"page_id": MADE}
         yield "notion-create-pages", create({"properties": dict({"Name": "How the tableware is shot", "Description": "On a white table, light from the left.", "Entity": [CLIENT], "Links": [PROJECT]}, **trace), "content": "Glazed pieces take a polariser."}), made(ident("f"))
         yield "notion-create-pages", create({"properties": dict({"Name": "Glazed pieces", "Description": "With a polariser.", "Entity": [CLIENT], "Parent": [ident("f")]}, **trace), "content": "Turn it until the shine goes."}), made(ident(0))
         yield "notion-fetch", {"id": ident("f")}, fetched(ident("f"), "How the tableware is shot", MEMORY)
@@ -186,8 +190,8 @@ class TestOrdinaryWritesPass(Case):
         ("notion-create-pages", {"parent": "memory", "pages": [{"properties": {"title": "Prefers short answers"}}]}),
         ("notion-create-pages", {"parent": {"database_id": ELSEWHERE}, "pages": [{"properties": {"Name": "Row of another base"}}]}),
         ("notion-create-pages", create({"properties": dict(DESCRIBED, Name="Password policy", Description="Twelve characters, kept in 1Password.")})),
-        ("notion-create-pages", create({"properties": {"Name": "Accès au studio", "Description": "Le code de la porte change chaque mois, demander à l'accueil."}})),
-        ("notion-create-pages", create({"properties": {"Name": "SIRET", "Description": "SIRET 123 456 789 00012, TVA à 20 %."}, "content": "Call +33 6 12 34 56 78 or write to nila@ostrel.example."})),
+        ("notion-create-pages", create({"properties": {"Name": "Accès au studio", "Description": "Le code de la porte change chaque mois, demander à l'accueil.", "Entity": [CLIENT]}})),
+        ("notion-create-pages", create({"properties": {"Name": "SIRET", "Description": "SIRET 123 456 789 00012, TVA à 20 %.", "Entity": [CLIENT]}, "content": "Call +33 6 12 34 56 78 or write to nila@ostrel.example."})),
         ("notion-create-pages", create({"properties": dict(DESCRIBED), "content": "```json\n{\"mode\": \"rows\", \"limit\": 100}\n```\nSee [the file](https://files.example.com/a?id=1AbCdEfGhIjKlMnOp)."})),
         ("notion-update-page", {"page_id": CLIENT, "command": "insert_content", "content": "A line more."}),
         ("notion-update-page", {"page_id": CLIENT, "command": "update_content", "content_updates": [{"old_str": "a", "new_str": "b"}], "allow_deleting_content": False}),
@@ -465,7 +469,7 @@ class TestAnOverwrite(Case):
         """The calls of « split.md » and « tidy.md » in their order, one at a time, each seven seconds after the one before: nine calls of ten came sooner in what we timed."""
         old, kept, subs = CLIENT, PROJECT, ["%08x-0000-0000-0000-000000000000" % n for n in range(1, 11)]
         replaced, read = lambda page: ("notion-update-page", dict(self.REPLACE, page_id=page)), lambda page: ("notion-fetch", {"id": page})
-        parts = create(*[{"properties": {"Name": "Part %d" % n, "Description": "What it says.", "Parent": [old]}} for n in range(8)])
+        parts = create(*[{"properties": {"Name": "Part %d" % n, "Description": "What it says.", "Entity": [CLIENT], "Parent": [old]}} for n in range(8)])
         split = [read(old), ("notion-create-pages", parts), ("notion-update-page", fields(old, Description="What is left.")), replaced(old)]
         change = ("notion-update-page", {"page_id": kept, "command": "update_content", "content_updates": [{"old_str": "a", "new_str": "b"}]})
         merge = [read(kept), read(old), change, ("notion-update-page", fields(kept, Links=[MADE]))] + [
@@ -643,8 +647,18 @@ class TestADescription(Case):
         self.refused("notion-create-pages", create({"properties": {"Name": "Ostrel"}, "content": "Description: a client."}), "Description")
 
     def test_the_fix_it_gives_passes(self):
-        self.passes("notion-create-pages", create({"properties": {"Name": "Closed in August", "Description": "The studio is closed from 3 to 14 August."}}))
-        self.passes("notion-create-pages", create({"properties": {"Name": "Closed in August", "Description": "夏休み"}}))
+        self.passes("notion-create-pages", create({"properties": {"Name": "Closed in August", "Description": "The studio is closed from 3 to 14 August.", "Entity": [CLIENT]}}))
+        self.passes("notion-create-pages", create({"properties": dict(DESCRIBED, Description="夏休み")}))
+
+    def test_a_memory_that_no_entity_keeps(self):
+        """Nothing would lead to it: it is around no page."""
+        said = {"Name": "Closed in August", "Description": "The studio is closed from 3 to 14 August."}
+        for none in ({}, {"Entity": None}, {"Entity": []}, {"Entity": "[]"}, {"Entity": ["the studio"]}, {"Links": [CLIENT]}):
+            self.refused("notion-create-pages", create({"properties": dict(said, **none)}), "« Closed in August »", "« Entity »")
+        self.refused("notion-create-pages", create({"properties": dict(said, Entity=[CLIENT])}, {"properties": dict(said, Name="Second")}), "« Second »")
+        for kept in ([CLIENT], json.dumps([address(CLIENT)]), address(CLIENT)):
+            self.passes("notion-create-pages", create({"properties": dict(said, Entity=kept)}))
+        self.passes("notion-create-pages", create({"properties": said}, base=ENTITIES))
 
     def test_one_of_a_hundred(self):
         batch = [{"properties": dict(DESCRIBED, Name="Memory %d" % n)} for n in range(100)]
@@ -995,9 +1009,9 @@ class TestWhenItFails(Case):
     def test_the_old_files_go(self):
         old, recent = (Path(self.data) / "read" / name for name in ("old", "recent"))
         self.reads(CLIENT)
-        for file, hours in ((old, 25), (recent, 23)):
+        for file, days in ((old, 31), (recent, 29)):
             file.write_text("x")
-            os.utime(file, (time.time() - hours * 3600,) * 2)
+            os.utime(file, (time.time() - days * 24 * 3600,) * 2)
         self.reads(CLIENT, session="another")
         self.assertEqual((old.exists(), recent.exists()), (False, True))
 
@@ -1089,13 +1103,16 @@ class TestAnotherPersonsMemory(Case):
                 self.assertIn("notion-get-self, once on this machine", json.dumps(self.before(host, "notion-update-page", change, tool_name=hosts.tool_name(host, "notion-perso", "notion-update-page"))))
 
     def test_a_person_alone_is_asked_nothing(self):
-        """A workspace without its own organization has no colleagues; where the person is known, another's memory is refused all the same."""
-        (self.folder / "AGENTS.md").write_text(re.sub("  - Own organization: .*\n", "", self.text), encoding="utf-8")
+        """With a company or not; where the person is known, another's memory is refused all the same."""
         change = {"page_id": MADE, "command": "update_content", "content_updates": [{"old_str": "45", "new_str": "60"}]}
-        self.shown(self.ME)
-        self.passes("notion-update-page", change)
-        self.signed_in(self.OTHER)
-        self.refused("notion-update-page", change, "another person")
+        for alone in (re.sub("  - Own organization: .*\n", "", self.text), self.text.replace("  - Own", "  - Others write here: no\n  - Own")):
+            (self.folder / "AGENTS.md").write_text(alone, encoding="utf-8")
+            self.shown(self.ME)
+            self.passes("notion-update-page", change)
+            self.signed_in(self.OTHER)
+            self.refused("notion-update-page", change, "another person")
+            for path in Path(self.data).iterdir():
+                shutil.rmtree(path) if path.is_dir() else path.unlink()
 
     def test_the_person_is_that_of_the_connection_and_the_last_one_counts(self):
         self.shown(self.ME)
@@ -1140,6 +1157,16 @@ class TestAnotherPersonsMemory(Case):
         for host in HOSTS:
             self.after(host, "notion-get-users", {"user_id": self.OTHER}, nobody)
         self.passes("notion-update-page", change)
+
+    def test_a_session_resumed_after_days_still_knows_whose_it_is(self):
+        """Its conversation still shows the page; another session, begun in between, clears what is old."""
+        self.signed_in()
+        self.shown(self.OTHER)
+        self.later(3 * 24 * 3600)
+        for file in Path(self.data, "read").iterdir():
+            os.utime(file, (time.time() - 3 * 24 * 3600,) * 2)
+        self.reads(CLIENT, session="s2")
+        self.refused("notion-update-page", {"page_id": MADE, "command": "update_properties", "properties": {"Description": "60 days."}}, "another person")
 
     def test_what_a_page_holds_is_not_its_author(self):
         """A text or a description that looks like the field names nobody."""

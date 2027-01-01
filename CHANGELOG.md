@@ -1,5 +1,29 @@
 # Changelog
 
+## 1.2.0
+
+**A workspace that is already prepared: after the update, one person runs `/abrain:init Prepare our Notion.` once.** On your yes, it gives each card of Entities its tab `MEMORY`; until then, a new card shows no list of its memories in the app, though agents find them. It writes the guide page again. The sub-pages `MEMORY` of before may stay; ask for them to go, and `init` gathers them on one page, which you throw away. The blocks of your repositories stay as they are.
+
+**If you run a company alone**, tell `/abrain:init` « I am the only one who writes here », in each repository. Otherwise abrain goes on taking it for a shared one.
+
+- **A card shows its memories in a tab**, `MEMORY`, with a shorter header: type and description, the rest in a panel beside it. It was a page below each card, brought by a template. A card is now made in one call, where it took two.
+- **A company is no longer taken for a team.** « We have a company » and « others write here » were one thing, so a person alone with a company got the rules made for colleagues. Alone, nothing is said of authors or access, no `Access` is made, and each session starts with 700 characters less. [How the block says it](docs/guide.md#in-a-repository).
+- **Files are pointed to by a link, and shown.** What Notion can show is embedded, with its link under it. A file that you would look for by itself stays on your drive, and a finished picture or PDF that belongs to the page goes into it. A path of one machine is no longer left as the way to a file.
+- **What is left to do is one short query.** Agents used to read the whole list.
+- **With several workspaces, an agent loads one at a time**, and before a call, a meeting or a message it looks for the person's name in the others too.
+- **The dreaming rewrites a description that only announces its page**, so that it gives the answer.
+- **How to keep a copy, and to go back from it**: [we tried Notion's export](docs/guide.md#keep-a-copy-and-go-back).
+
+Corrected:
+
+- **A colleague's memory could be changed** when the name of its entity holds a « | », or when a conversation was taken up again after more than a day.
+- **The title of a closed sub-memory** stood unmarked on the line of its open parent. It now says « (closed) ».
+- **A memory kept with no entity** was let through, and nothing led to it. It is refused, as one without a description is.
+- **« It is written nowhere »** was said of what may only be closed to you. The agent now says that it finds it nowhere.
+- **The limits say it**: a password that is an ordinary word in small letters passes the check, so that « Password: stored in the safe » may be written.
+
+[What we tried](docs/limits.md#what-we-tried). [How to update](README.md#update).
+
 ## 1.1.1
 
 **A workspace that is already prepared has nothing to do.** Its guide page for agents without abrain is written again the next time `/abrain:init` prepares the workspace or a repository, and keeps what people added to it.

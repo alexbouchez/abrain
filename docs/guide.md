@@ -16,6 +16,7 @@ Everything sits on one page, which you choose or the setup makes. The setup touc
 - **Every entity and memory has a description**, one sentence. The agent reads those before it opens anything.
 - **A memory is edited in place**, and says what is true now. When it names who decided and a colleague says the contrary, the agent is told to ask.
 - **`External links`**, on an entity and a memory, leads to pages of another Notion workspace on the same thing, or that the page leans on: the company's page of a client from your personal workspace. Whoever cannot open that workspace sees the link and not the page.
+- **A file** is shown in the page that speaks of it, with its link, when Notion can show it (Google Drive, YouTube, Figma). It stays on your drive when you would look for it there; a finished picture or PDF that only makes sense with the page is put into the page itself. The agent points to nothing by a path of your machine, which nobody else can open.
 - **Each page keeps where it came from**: the id of the conversation and the name of the repository. Your colleagues see both.
 - **Left out**, by instruction: what a tool already holds (mail, tickets, commits), the progress of the work, a plain "yes", secrets, and in a company's workspace what is private to someone.
 
@@ -50,6 +51,7 @@ At the start of a session, after a compaction and in each subagent, abrain turns
 - **In a public repository** the block goes in `CLAUDE.local.md`, left out of git, so that your links and the names in them are not published. A worktree uses the one of the main folder.
 - **A branch from before the block** has no map, and only secrets are refused. Without git, the block counts for that very folder, not for the ones inside it.
 - **A session opened above several repositories**, as [a cloud session given more than one](https://code.claude.com/docs/en/settings#settings-in-cloud-sessions) is, gets the maps of those that stand directly in its folder, each workspace once, and is held to the same refusals. The folder itself is outside git and has no block. [Tried on a Mac only](limits.md#what-we-tried).
+- **`Others write here`** stands in the block only where your own organization does not say it: `no` when you run a company alone, `yes` when several of you write without one. With `no`, nothing is said of authors or access, and the field `Access` is not made. Tell `/abrain:init` « I am the only one who writes here », or that somebody joins you, in each repository.
 - **`Query`** says which of two ways your Notion plan allows, [`sql` or `rows`](limits.md#what-it-costs). When your plan changes, run `/abrain:init` again.
 - **Several workspaces**, for example the company's and your own, can stand in one block, or come from several repositories, four at most: more do not fit in the text an agent can receive at the start.
 
@@ -69,7 +71,7 @@ In Claude Code, a repository can [switch the plugin on for all of them](https://
 - **A memory that a robot made**, with an integration's key or by an import, is nobody's: every agent may edit it, and no name is shown. In a Notion closed by default, whoever has full access edits it, and the others comment.
 - **When someone leaves**, their memories become the team's to correct, with their name kept on what they said. [How a departure goes](#somebody-leaves).
 
-The first time your agent is about to change a memory on a new machine, it asks Notion once who you are. This holds in a workspace with its own organization; in one without, where you are alone, nothing is asked. [What gets past](limits.md#what-the-refusals-do-not-cover), [what we tried](limits.md#what-we-tried).
+The first time your agent is about to change a memory on a new machine, it asks Notion once who you are. This holds where others write: in a workspace with its own organization, unless [you said that you write there alone](#in-a-repository). Where you are alone, nothing is asked. [What gets past](limits.md#what-the-refusals-do-not-cover), [what we tried](limits.md#what-we-tried).
 
 ### Who sees what
 
@@ -77,7 +79,7 @@ Everybody reads everything, until you decide otherwise. Notion applies [the broa
 
 - **Only some people have the memory**: share the page that holds the databases with them alone, or put it in a [closed teamspace](https://www.notion.com/help/intro-to-teamspaces).
 - **Someone reads and does not write**: give them **Can view** on that page. Their agent has the same rights.
-- **Closed by default, and opened card by card**, on a Business or Enterprise plan. Each entity, memory and task has a field `Access`, the list of people it is open to. Once you have put [a page-level rule](https://www.notion.com/help/sharing-and-permissions#database-page-level-access) on it, Notion shows each person what names them, what they wrote, and nothing else. Those clicks are yours, once: ask `/abrain:access Close our Notion by default.` and the agent goes through them with you. We did them [with a second account](limits.md#an-account-with-fewer-rights).
+- **Closed by default, and opened card by card**, on a Business or Enterprise plan. Where others write, each entity, memory and task has a field `Access`, the list of people it is open to. Once you have put [a page-level rule](https://www.notion.com/help/sharing-and-permissions#database-page-level-access) on it, Notion shows each person what names them, what they wrote, and nothing else. Those clicks are yours, once: ask `/abrain:access Close our Notion by default.` and the agent goes through them with you. We did them [with a second account](limits.md#an-account-with-fewer-rights).
 - **A few matters for a few people**: a second Notion workspace, with its own databases and connection.
 
 **Open a client to somebody**: « Open Ostrel to Nora, she takes over the retouching until March. » The agent reads the card and every one of its memories, and shows you one table: what opens, what stays closed, and the sentences that leave a page so that the rest of it can open. It acts on your yes, checks what now names them, and tells you what it cannot see. The card does not show in their sidebar: send them its link. « Close Ostrel to Nora » does the reverse.
@@ -94,7 +96,7 @@ Once they have gone, ask your own agent: « Theo has left. » It makes the same 
 
 ### Colleagues without abrain
 
-- **In the Notion app**, they open an entity, read its text, and find its memories on the page `MEMORY` below it. When something is wrong in their own, they correct the page, description included; in a colleague's, they leave a comment.
+- **In the Notion app**, they open an entity, read its text, and find its memories in the tab `MEMORY` of its page. When something is wrong in their own, they correct the page, description included; in a colleague's, they leave a comment.
 - **With another agent connected to Notion**, a page named "AGENTS WITHOUT ABRAIN: READ THIS FIRST" tells it how to read, whose a memory is and where to write. `/abrain:init` makes it with the databases, and brings it up to date whenever it prepares the workspace or a repository. Write what is particular to your workspace below its last line, or in a section of your own: an update of the guide leaves both. [We tried it with Claude alone](limits.md#what-we-tried). Nothing refuses what such an agent writes.
 
 ## Every day
@@ -117,6 +119,16 @@ The skill `dreaming` goes back over the conversations you had with your agents a
 - **A conversation feeds only the workspaces named by its own repository.** One held in a folder without a block feeds none. This is an instruction, not a lock.
 - **In a team, each person has their own.** It looks at that person's conversations, and at the pages they were the last to change.
 - **What one run leaves to the next**, how far it read and what it asked you, is in `~/.local/state/abrain/dreaming.md`.
+
+## Keep a copy, and go back
+
+**A mistake** is undone in Notion: [the page's history and the Trash](https://www.notion.com/help/duplicate-delete-and-restore-content) keep the past for 7 to 90 days, by your plan.
+
+**A copy of your own** is Notion's [export](https://www.notion.com/help/export-your-content): on the page that holds the databases, ••• → Export → Markdown & CSV, with « Include subpages », which starts off. We did it once, on a few invented pages:
+
+- **What it gives**: each card and each memory as a file, texts, descriptions and attached files whole; each database as a table, `…_all.csv`, where the other table holds the view you were on alone. A link is the name of a file, and the ids are in the names of the files.
+- **What it leaves out**: the page's history, the views, and who may open what. Comments we did not try; Notion offers them in its HTML export. It holds all that you can open, closed pages included: mind where you keep it.
+- **How to go back**: not by Notion's own import, which gave us each database twice, its links as plain text and its pages apart. Have `/abrain:init` prepare an empty page, then tell your agent: « Here is the export of our old Notion, in this folder. Put back every entity and every memory as they were, with their links. » Three entities and four memories came back so, with new addresses, and with the agent's account as their author.
 
 ## What stays when you remove it
 

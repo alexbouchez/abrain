@@ -26,17 +26,18 @@ Split it when one subject in its memories passes the test by itself, whatever th
 
 ## Making it
 
-1. **Make it** with `notion-create-pages`. The template brings the MEMORY page and its list, already pointed at the new entity: `<Template>` is the « Entity » of `page_templates` in the `notion-fetch` of the Entities data source, which also shows its fields and the options they accept.
-   Several: **one call after another**, from one agent alone. Notion has put pages of calls sent together in the Trash, while answering that they were made. Count the rows at the end: a missing one comes back with `notion-restore-pages`, then `apply_template`.
+1. **Make it** with `notion-create-pages`, fields and card in one call. Its memories show by themselves, in the tab MEMORY of its page.
+   Several: **one call after another**, from one agent alone. Notion has put pages of calls sent together in the Trash, while answering that they were made. Count the rows at the end: a missing one comes back with `notion-restore-pages`.
 
 ```json
-{"parent": {"type": "data_source_id", "data_source_id": "<Entities>"}, "allow_async": false, "pages": [{"template_id": "<Template>", "properties": {"Name": "…", "Description": "…", "Type": "organization", "Links": ["<id>"], "organization.relation": ["prospect"], "Origin": "…", "Last session": "…", "Last repo": "…"}}]}
+{"parent": {"type": "data_source_id", "data_source_id": "<Entities>"}, "allow_async": false, "pages": [{"properties": {"Name": "…", "Description": "…", "Type": "organization", "Links": ["<id>"], "organization.relation": ["prospect"], "Origin": "…", "Last session": "…", "Last repo": "…"}, "content": "…"}]}
 ```
 
+- `content`: its card, that is what it is, its context and its other names.
 - `Description`: one sentence, what it is, to us too.
 - `Links`: written here only, Notion shows them on the other side. A project or a deal links to its client, a person to their organization, a repository to what it works for. Our own organization, which the start text names anyway, is linked to its team and to what is about itself, not to each project.
 - `External links`: its page in another Notion workspace, `[title](address)`.
-- `Access`, in a workspace with its own organization alone: as for a memory ([colleagues.md](colleagues.md)), from the card it is linked to.
+- `Access`, in a workspace marked « (shared) » alone: as for a memory ([colleagues.md](colleagues.md)), from the card it is linked to.
 - The fields of its type, when known:
   - organization: `"organization.relation": ["client"]` (us, client, prospect, partner, supplier, competitor, other), `"organization.sector"`, `"organization.domain": "https://…"`
   - person: `"person.relation": ["client"]` (team, client, prospect, partner, supplier, other), `"person.role"`, `"person.email"`
@@ -44,20 +45,16 @@ Split it when one subject in its memories passes the test by itself, whatever th
   - deal: `"deal.stage"` (lead, proposal, won, lost), `"deal.amount": 12500`, `"date:deal.last_contact:start": "2027-01-18"`
   - mission: `"mission.active": "__YES__"`
   - repository: `"repository.github": "https://…"`. Its `Description` says which work is done there, so that an agent finds the right one; how that work is done stays in the repository.
-  - those of the workspace's own trade, `<type or kind>.<field>`: the same `notion-fetch` shows them.
+  - those of the workspace's own trade, `<type or kind>.<field>`, and its kinds of project: the `notion-fetch` of the Entities data source shows them.
 
-2. **Write its card**, what it is, its context and its other names, above MEMORY. `content` together with `template_id` is refused, hence a second call to `notion-update-page`:
-
-```json
-{"page_id": "<entity>", "command": "insert_content", "position": {"type": "start"}, "content": "…", "allow_async": false}
-```
-
-3. **Bring its memories**: those kept with another entity in the meantime get their `Entity` changed with `update_properties`, each after a `notion-fetch`.
+2. **Bring its memories**: those kept with another entity in the meantime get their `Entity` changed with `update_properties`, each after a `notion-fetch`.
 
 ## A task
 
 A row of the base Tasks, `notion-create-pages` in its data source: `Name`, `Entity` and, when there is a day, `"date:Due:start": "2027-01-18"`. On an open card, the same `Access`.
 
-## A Google Drive file shown inside a page
+## A file in a page
 
-An embed whose address ends with `/preview`: `<embed source="https://drive.google.com/file/d/<id>/preview"></embed>`, or for a folder `https://drive.google.com/embeddedfolderview?id=<id>#grid`. With `/view`, or in a `<pdf>`, `<video>` or Google Drive block, the reader sees nothing.
+- **Google Drive**: `<embed source="https://drive.google.com/file/d/<id>/preview"></embed>`, for a folder `https://drive.google.com/embeddedfolderview?id=<id>#grid`, and on the next line its link, `[name](address)`. With `/view`, or in a `<pdf>`, `<video>` or Google Drive block, the reader sees nothing; whoever the file is not shared with sees a sign-in.
+- **YouTube**: `<video source="address"></video>`. **Figma**: `<embed source="address"></embed>`.
+- **Into the page itself**: `notion-create-file-upload` says where to send the file; then `<pdf source="file-upload://<id>"></pdf>` or `<image source="file-upload://<id>"></image>` in the text. To replace it, a new upload, then `update_content` on its tag. `notion-get-file-content` reads it, by the address in the tag.

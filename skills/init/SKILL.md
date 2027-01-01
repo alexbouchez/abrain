@@ -18,7 +18,7 @@ On an entity you make, `Origin` and `Last session` are this conversation: `${CLA
 This step writes nothing.
 
 1. **The repository**, unless the request is about a workspace alone. In `AGENTS.md`, `CLAUDE.md`, `.claude/CLAUDE.md` and `CLAUDE.local.md`, those that exist: the block (`<!-- abrain:begin -->` to `<!-- abrain:end -->`), the marked lines of 0.7.0 (`<!-- abrain setup v1 -->` to `<!-- abrain setup end -->`), and every other line that names abrain. In `.claude/settings.json`, an abrain of another marketplace: with both on, the hooks of one alone run. Then who reads the repository besides this person: anyone (`gh repo view --json visibility`), or some (`gh api repos/{owner}/{repo}/collaborators --jq '.[].login'`). Without a remote, or with no account but theirs (`gh api user --jq .login`), nobody does. Otherwise step 3 asks whether one of them is from outside, a client or a subcontractor: the block names clients and projects. What step 3 and 4 say of a public repository holds for one that somebody outside reads.
-2. **The connection**: each Notion connection of the session is one workspace. Take the one that the person or the block names; when several fit, ask in step 3. A repository may work in several: each is looked at, and gets its own list in the block. Call `get-self` on it: abrain keeps who the person is there, to tell their memories from their colleagues'. Codex changes the dashes in the names of tools: there, `codex mcp list` gives the connection's name.
+2. **The connection**: each Notion connection of the session is one workspace. Take the one that the person or the block names; when several fit, ask in step 3. A repository may work in several: each is looked at, and gets its own list in the block. **Others write too** in one that has its own organization, unless the person, the block or the guide page says that they write there alone. There, call `get-self`: abrain keeps who the person is, to tell their memories from their colleagues'. Codex changes the dashes in the names of tools: there, `codex mcp list` gives the connection's name.
    No Notion tool in the session: say how to sign in (`/mcp` in Claude Code; `codex mcp add <name> --url https://mcp.notion.com/mcp`, then `codex mcp login <name>`), and go on only with ids and names that the person gives.
 3. **The bases**, by the first of these that applies:
    - the ids of the block;
@@ -26,7 +26,7 @@ This step writes nothing.
    - otherwise `search` for « Entities » and « Memory »: two databases of exactly these names on one same page. Databases of other names, such as those of 0.7.0, are another model: leave them.
 
    The `fetch` of their page, or of a database, gives each data source: `collection://…`, the id that the block and the calls use. Then try the plan, as step 4 says for `Query`: it may have changed.
-4. **The version that prepared the workspace**: `fetch` Memory, then the guide page « AGENTS WITHOUT ABRAIN… » that its description leads to. Its « Guide version » is what `prepare.py version` prints, or the workspace is not up to date, even when the block is whole.
+4. **The version that prepared the workspace**: `fetch` Memory, then the guide page « AGENTS WITHOUT ABRAIN… » that its description leads to. Its « Guide version » is what `prepare.py version` prints, or the workspace is not up to date, even when the block is whole. Its « Others write here » holds for the block too.
 
 A base that is absent, a guide page that is absent or of another version, or a request about the workspace: follow [references/workspace.md](references/workspace.md), then come back for the repository.
 
@@ -50,11 +50,11 @@ One short message in the person's language, and end your turn there: the answer 
 
 - the entities, each with its reason in a few words, and the organization;
 - the files that change, and that the repository's own rules stay word for word: the block goes in `AGENTS.md`, which `CLAUDE.md` imports with one line at its top; in a public repository it goes in `CLAUDE.local.md`, left out of git;
-- the marked lines of 0.7.0, quoted: `write` takes them away. Among the other lines that name abrain, quote those that send to the old model (a hub, a workspace's old bases, `~/.config/abrain`, a command such as `/abrain:ingest`) and say what you would put in their place: a pointer to the block, or nothing. A sentence that sends to an old command is taken away, without a new rule in its place. The other abrain gets `false` in `enabledPlugins`;
+- the marked lines of 0.7.0, quoted: `write` takes them away. Among the other lines that name abrain, quote those that send to the old model (a hub, a workspace's old bases, `~/.config/abrain`, a command such as `/abrain:ingest`), with what you would put in their place: a pointer to the block, or nothing for an old command. The other abrain gets `false` in `enabledPlugins`;
 - when others read the repository: does somebody from outside, a client or a subcontractor, now or when it is handed over?
 - one question: is it right?
 
-A request that already names the entities and asks to write is the yes for the block and for the marked lines of 0.7.0: quote those in your last message instead. An entity still to be made is worked out with them all the same. When others read the repository, the question of who they are is asked all the same. The other lines are the repository's own: they change only once the person has read your wording of each and said yes. When the block is whole and none of them is left, there is nothing to propose.
+A request that already names the entities and asks to write is the yes for the block and for the marked lines of 0.7.0: quote those in your last message instead. An entity still to be made is worked out with them all the same, and who reads the repository is asked. The other lines are the repository's own: they change only once the person has read your wording of each and said yes. When the block is whole and none of them is left, there is nothing to propose.
 
 ## 4. Write
 
@@ -65,6 +65,7 @@ prepare.py write <root of the repository> <--private or --public> <<'END'
   - Memory: <MEMORY>
   - Tasks: <TASKS>
   - Query: sql
+  - Others write here: yes
   - Own organization: [Name](address)
   - Start from:
     - [Name](address)
@@ -72,8 +73,9 @@ END
 ```
 
 - These are all the lines of the block: a workspace you leave out leaves it. The name in bold is the connection.
-- `Query` is `sql` when the workspace's plan answers the ready query, else `rows`. Send the input printed by `prepare.py query <ENTITIES> <MEMORY>`, `--own` added where the workspace has its own organization, with the id of any entity in place of `<page id>`: an answer, even empty, is `sql`; a refusal because of the plan is `rows`.
+- `Query` is `sql` when the workspace's plan answers the ready query, else `rows`. Send the input printed by `prepare.py query <ENTITIES> <MEMORY>`, `--others` added where others write too, with the id of any entity in place of `<page id>`: an answer, even empty, is `sql`; a refusal because of the plan is `rows`.
 - Leave out « Own organization » where the workspace has none.
+- `Others write here` is `no` for a person alone (step 1). The script leaves the line out where the organization says as much. When it changes, say which other repositories to prepare again.
 
 The script writes the block in its place, the import and the ignored line where they are missing, takes away the marked lines of 0.7.0, and prints the block, then the lines it took away: a sentence of the person's among them goes back above the lists, where it stays. When it refuses, its sentence says what to do. Then edit the other lines, those that the person agreed to change and no other.
 
