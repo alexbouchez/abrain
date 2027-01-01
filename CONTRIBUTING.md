@@ -7,12 +7,13 @@ Bug reports, questions and pull requests are welcome. For a security problem, fo
 | File | What it holds |
 |---|---|
 | `hooks/start.py` | What an agent is told at the start, with the one copy of the query that gives what is around a page |
-| `hooks/guard.py` | The four refusals |
+| `hooks/guard.py` | The six refusals |
 | `lib/repo_map.py` | The block of a repository, read and written, and the repository's name |
 | `lib/secret_shapes.py` | The shapes of a secret |
 | `lib/hosts.py` | All that differs between Claude Code and Codex: the hooks, the manifests, the names of the tools |
 | `skills/memory/` | How to find what is known, and how to keep what is learned |
 | `skills/init/` | How to prepare a workspace and a repository, with the calls that make the databases |
+| `skills/access/` | How to open a card to somebody, close it, and settle a departure |
 | `skills/dreaming/` | How to go back over the day |
 | `pages/` | The guide page for agents without abrain |
 | `docs/` | What the README leaves out |
@@ -25,7 +26,7 @@ python3 -I lib/hosts.py
 
 ## Run the tests
 
-You need Python 3.9 or later and git: nothing to install, no Notion account, no network. They took 28 seconds on a recent Mac.
+You need Python 3.9 or later and git: nothing to install, no Notion account, no network. They took 45 seconds on a recent Mac. GitHub runs them on macOS and Linux, with Python 3.9 and 3.14.
 
 ```bash
 python3 -I -m unittest discover -s tests
@@ -81,4 +82,4 @@ Codex runs a copy of it. After each edit, type the last line again, start a new 
 - **Care with the names of databases and fields.** Workspaces already hold them, and the query, the refusals and the skills look for them. For a change there, say what an existing workspace has to do.
 - **A line in [CHANGELOG.md](CHANGELOG.md)** when a user would notice.
 
-**Less is more.** Each line of the start text and of a skill's description is paid in every session. Before you add one, look for one to take out. A fifth refusal needs a real case that instructions did not prevent.
+**Less is more.** Each line of the start text and of a skill's description is paid in every session. Before you add one, look for one to take out. A seventh refusal needs a real case that instructions did not prevent.

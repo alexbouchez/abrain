@@ -18,7 +18,7 @@ One after the other: each needs an id of the one before.
 
 ```json
 {"parent": {"type": "page_id", "page_id": "<CONTAINER>"}, "title": "Entities",
- "schema": "CREATE TABLE (\"Name\" TITLE, \"Description\" RICH_TEXT COMMENT 'One sentence: what this is. Required.', \"Type\" SELECT('organization':blue, 'project':green, 'person':yellow, 'deal':orange, 'repository':pink), \"Access\" PEOPLE COMMENT 'Who has access to it. Empty says nothing. It opens and closes nothing by itself: a rule of Notion can rest on it.', \"Origin\" RICH_TEXT, \"Last session\" RICH_TEXT, \"Last repo\" RICH_TEXT, \"Modified\" LAST_EDITED_TIME, \"Modified by\" LAST_EDITED_BY, \"organization.relation\" MULTI_SELECT('us':blue, 'client':green, 'prospect':yellow, 'partner':purple, 'supplier':orange, 'competitor':red, 'other':gray), \"organization.sector\" RICH_TEXT, \"organization.domain\" URL, \"person.relation\" MULTI_SELECT('team':blue, 'client':green, 'prospect':yellow, 'partner':purple, 'supplier':orange, 'other':gray), \"person.role\" RICH_TEXT, \"person.email\" EMAIL, \"project.kind\" SELECT('client project':blue), \"project.status\" SELECT('planned':gray, 'active':blue, 'on hold':yellow, 'done':green, 'dropped':red), \"project.drive\" URL, \"deal.stage\" SELECT('lead':gray, 'proposal':yellow, 'won':green, 'lost':red), \"deal.amount\" NUMBER FORMAT '<CURRENCY>', \"deal.last_contact\" DATE, \"mission.active\" CHECKBOX, \"repository.github\" URL)"}
+ "schema": "CREATE TABLE (\"Name\" TITLE, \"Description\" RICH_TEXT COMMENT 'One sentence: what this is. Required.', \"Type\" SELECT('organization':blue, 'project':green, 'person':yellow, 'deal':orange, 'repository':pink), \"Access\" PEOPLE COMMENT 'Who may open it. It opens and closes nothing until a rule of Notion rests on it.', \"External links\" RICH_TEXT COMMENT 'Pages of other Notion workspaces that speak of the same thing, or that this one leans on.', \"Origin\" RICH_TEXT, \"Last session\" RICH_TEXT, \"Last repo\" RICH_TEXT, \"Modified\" LAST_EDITED_TIME, \"Modified by\" LAST_EDITED_BY, \"organization.relation\" MULTI_SELECT('us':blue, 'client':green, 'prospect':yellow, 'partner':purple, 'supplier':orange, 'competitor':red, 'other':gray), \"organization.sector\" RICH_TEXT, \"organization.domain\" URL, \"person.relation\" MULTI_SELECT('team':blue, 'client':green, 'prospect':yellow, 'partner':purple, 'supplier':orange, 'other':gray), \"person.role\" RICH_TEXT, \"person.email\" EMAIL, \"project.kind\" SELECT('client project':blue), \"project.status\" SELECT('planned':gray, 'active':blue, 'on hold':yellow, 'done':green, 'dropped':red), \"project.drive\" URL, \"deal.stage\" SELECT('lead':gray, 'proposal':yellow, 'won':green, 'lost':red), \"deal.amount\" NUMBER FORMAT '<CURRENCY>', \"deal.last_contact\" DATE, \"mission.active\" CHECKBOX, \"repository.github\" URL)"}
 ```
 
 These are the types of a company. In a personal workspace, replace the `Type` column alone: `"Type" SELECT('organization':blue, 'person':yellow, 'mission':purple, 'project':green, 'finance':orange, 'real_estate':brown, 'admin':gray, 'health':red, 'repository':pink)`.
@@ -33,7 +33,7 @@ Their trade: their kinds in place of `client project`, and each field as a last 
  "page_layout": {"main": [
    {"type": "title", "pinnedProperties": ["Type"]},
    {"type": "properties", "sections": [
-     {"name": "About", "properties": [{"property": "Description"}, {"property": "Links"}, {"property": "Access", "visibility": "hide_if_empty"}]},
+     {"name": "About", "properties": [{"property": "Description"}, {"property": "Links"}, {"property": "External links", "visibility": "hide_if_empty"}, {"property": "Access", "visibility": "hide_if_empty"}]},
      {"name": "By type", "properties": [
        {"property": "organization.relation", "visibility": "hide_if_empty"}, {"property": "organization.sector", "visibility": "hide_if_empty"}, {"property": "organization.domain", "visibility": "hide_if_empty"},
        {"property": "person.relation", "visibility": "hide_if_empty"}, {"property": "person.role", "visibility": "hide_if_empty"}, {"property": "person.email", "visibility": "hide_if_empty"},
@@ -51,7 +51,7 @@ Their trade: their kinds in place of `client project`, and each field as a last 
 
 ```json
 {"parent": {"type": "page_id", "page_id": "<CONTAINER>"}, "title": "Memory",
- "schema": "CREATE TABLE (\"Name\" TITLE, \"Description\" RICH_TEXT COMMENT 'One sentence: what it says. Required.', \"Entity\" RELATION('<ENTITIES>') COMMENT 'The one entity it is kept with, on a sub-memory too.', \"Links\" RELATION('<ENTITIES>') COMMENT 'Every other entity it touches.', \"Origin\" RICH_TEXT, \"Last session\" RICH_TEXT, \"Last repo\" RICH_TEXT, \"Modified\" LAST_EDITED_TIME, \"Modified by\" LAST_EDITED_BY)"}
+ "schema": "CREATE TABLE (\"Name\" TITLE, \"Description\" RICH_TEXT COMMENT 'One sentence: what it says. Required.', \"Entity\" RELATION('<ENTITIES>') COMMENT 'The one entity it is kept with, on a sub-memory too.', \"Links\" RELATION('<ENTITIES>') COMMENT 'Every other entity it touches.', \"Access\" PEOPLE COMMENT 'Who may open it. It opens and closes nothing until a rule of Notion rests on it.', \"External links\" RICH_TEXT COMMENT 'Pages of other Notion workspaces that speak of the same thing, or that this one leans on.', \"Origin\" RICH_TEXT, \"Last session\" RICH_TEXT, \"Last repo\" RICH_TEXT, \"Created by\" CREATED_BY COMMENT 'Whose memory it is: they alone change it. Notion fills it.', \"Modified\" LAST_EDITED_TIME, \"Modified by\" LAST_EDITED_BY)"}
 ```
 
 ### 1.4 `update-data-source`, the tree of memories and the page layout
@@ -62,8 +62,8 @@ Their trade: their kinds in place of `client project`, and each field as a last 
  "page_layout": {"main": [
    {"type": "title"},
    {"type": "properties", "sections": [
-     {"name": "About", "properties": [{"property": "Description"}, {"property": "Entity"}, {"property": "Links", "visibility": "hide_if_empty"}, {"property": "Parent", "visibility": "hide_if_empty"}, {"property": "Sub-memories", "visibility": "hide_if_empty"}]},
-     {"name": "Trace", "properties": [{"property": "Origin", "visibility": "hide_if_empty"}, {"property": "Last session", "visibility": "hide_if_empty"}, {"property": "Last repo", "visibility": "hide_if_empty"}, {"property": "Modified"}, {"property": "Modified by"}]}]},
+     {"name": "About", "properties": [{"property": "Description"}, {"property": "Entity"}, {"property": "Links", "visibility": "hide_if_empty"}, {"property": "Access", "visibility": "hide_if_empty"}, {"property": "External links", "visibility": "hide_if_empty"}, {"property": "Parent", "visibility": "hide_if_empty"}, {"property": "Sub-memories", "visibility": "hide_if_empty"}]},
+     {"name": "Trace", "properties": [{"property": "Origin", "visibility": "hide_if_empty"}, {"property": "Last session", "visibility": "hide_if_empty"}, {"property": "Last repo", "visibility": "hide_if_empty"}, {"property": "Created by"}, {"property": "Modified"}, {"property": "Modified by"}]}]},
    {"type": "editor"}, {"type": "discussions"}]}}
 ```
 
@@ -73,7 +73,7 @@ Their trade: their kinds in place of `client project`, and each field as a last 
 
 ```json
 {"parent": {"type": "page_id", "page_id": "<CONTAINER>"}, "title": "Tasks",
- "schema": "CREATE TABLE (\"Name\" TITLE, \"Status\" STATUS('to do':gray:to_do, 'doing':blue:in_progress, 'done':green:complete), \"Due\" DATE, \"Entity\" RELATION('<ENTITIES>'))"}
+ "schema": "CREATE TABLE (\"Name\" TITLE, \"Status\" STATUS('to do':gray:to_do, 'doing':blue:in_progress, 'done':green:complete), \"Due\" DATE, \"Entity\" RELATION('<ENTITIES>'), \"Access\" PEOPLE COMMENT 'Who may open it. It opens and closes nothing until a rule of Notion rests on it.')"}
 ```
 
 ### 1.6 The views of Entities

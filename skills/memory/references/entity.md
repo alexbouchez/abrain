@@ -1,10 +1,28 @@
 # Making an entity
 
-An entity is a thing with a name that will gather memories of its own: an organization, a person, a project, a deal, a repository, in a personal workspace a mission or a matter of finance, real estate, admin or health. A name met once is a word in a memory, not an entity.
+An entity is a thing that stays itself while the facts about it change: an organization, a person, a product or a place (`Type` project, where the workspace has no closer one), a repository; a deal, which is one offer with its answer; in a personal workspace, a mission or a matter looked after for years, such as a home or taxes. Everything else is told in the memories of one.
 
-1. **Look for it first**: `notion-search` with its name, `data_source_url` set to Entities. A near name may be the same one: ask.
-2. **Propose it in one sentence**: name, type, description, links. Make it on the person's yes, given for this one.
-3. **Make it** with `notion-create-pages`. The template brings the MEMORY page and its list, already pointed at the new entity: `<Template>` is the « Entity » of `page_templates` in the `notion-fetch` of the Entities data source, which also shows its fields and the options they accept.
+## Is it one?
+
+Look for it first, under its other names too, an acronym or a former name, with the call of « Find », 5, in [the skill](../SKILL.md). A near name may be the same one: ask. When it is not there, it is one if the three hold:
+
+1. **It stays itself.** A company's website does: its pages, host and design change, and it is still the site. The redesign of its home page does not: once done, only the site is left, so the site's memories tell it. All work on a thing that exists is told that way, even with a name, a lead and a deadline, and so are a launch, a migration, an incident, a phase, a theme, a way of working. Work that makes a new thing, such as a film, an app or a training sold to a client, is an entity, for what it makes.
+2. **It leads a life of its own**: people, a place, a state or decisions that are not those of the entity it would sit in. A part that only moves with the whole stays in the whole.
+3. **We deal with it**: it buys, sells, decides, works with us, is ours to look after, or others have to be tied to it, as a deal to its client. A person or an organization always passes the first two, so this one settles it: somebody met once, with whom nothing is agreed, is a word in a memory.
+
+The first memory is enough, and none is needed when others are tied to it.
+
+## Starting it
+
+One message, filled in from the conversation, with one question at the end: what it is; what it would hold, and what stays with the entity beside it; what it would be for, that is the question or the work that will start from it; what it is tied to. Make it on the person's yes, given for this one.
+
+## A crowded entity
+
+Split it when one subject in its memories passes the test by itself, whatever the length of the list. A long list about one thing is grouped instead ([split.md](split.md)). Start the new entity as above. On the yes, link the two, then change `Entity` on that subject's memories, sub-memories included. Done when the ready query shows them all with the new one and none with the old.
+
+## Making it
+
+1. **Make it** with `notion-create-pages`. The template brings the MEMORY page and its list, already pointed at the new entity: `<Template>` is the « Entity » of `page_templates` in the `notion-fetch` of the Entities data source, which also shows its fields and the options they accept.
    Several: **one call after another**, from one agent alone. Notion has put pages of calls sent together in the Trash, while answering that they were made. Count the rows at the end: a missing one comes back with `notion-restore-pages`, then `apply_template`.
 
 ```json
@@ -13,7 +31,8 @@ An entity is a thing with a name that will gather memories of its own: an organi
 
 - `Description`: one sentence, what it is, to us too.
 - `Links`: written here only, Notion shows them on the other side. A project or a deal links to its client, a person to their organization, a repository to what it works for. Our own organization, which the start text names anyway, is linked to its team and to what is about itself, not to each project.
-- `Access`, when the person says who has access: `["<user id>"]`, from `notion-get-users`. Empty says nothing.
+- `External links`: its page in another Notion workspace, `[title](address)`.
+- `Access`, in a workspace with its own organization alone: as for a memory ([colleagues.md](colleagues.md)), from the card it is linked to.
 - The fields of its type, when known:
   - organization: `"organization.relation": ["client"]` (us, client, prospect, partner, supplier, competitor, other), `"organization.sector"`, `"organization.domain": "https://…"`
   - person: `"person.relation": ["client"]` (team, client, prospect, partner, supplier, other), `"person.role"`, `"person.email"`
@@ -23,14 +42,18 @@ An entity is a thing with a name that will gather memories of its own: an organi
   - repository: `"repository.github": "https://…"`. Its `Description` says which work is done there, so that an agent finds the right one; how that work is done stays in the repository.
   - those of the workspace's own trade, `<type or kind>.<field>`: the same `notion-fetch` shows them.
 
-4. **Write its card**, what it is, its context and its other names, above MEMORY. `content` together with `template_id` is refused, hence a second call to `notion-update-page`:
+2. **Write its card**, what it is, its context and its other names, above MEMORY. `content` together with `template_id` is refused, hence a second call to `notion-update-page`:
 
 ```json
 {"page_id": "<entity>", "command": "insert_content", "position": {"type": "start"}, "content": "…", "allow_async": false}
 ```
 
-5. **Bring its memories**: those kept with another entity while waiting for the yes get their `Entity` changed with `update_properties`, each after a `notion-fetch`.
+3. **Bring its memories**: those kept with another entity while waiting for the yes get their `Entity` changed with `update_properties`, each after a `notion-fetch`.
 
 ## A task
 
-A row of the base Tasks, `notion-create-pages` in its data source: `Name`, `Entity` and, when there is a day, `"date:Due:start": "2027-01-18"`.
+A row of the base Tasks, `notion-create-pages` in its data source: `Name`, `Entity` and, when there is a day, `"date:Due:start": "2027-01-18"`. On an open card, the same `Access`.
+
+## A Google Drive file shown inside a page
+
+An embed whose address ends with `/preview`: `<embed source="https://drive.google.com/file/d/<id>/preview"></embed>`, or for a folder `https://drive.google.com/embeddedfolderview?id=<id>#grid`. With `/view`, or in a `<pdf>`, `<video>` or Google Drive block, the reader sees nothing.

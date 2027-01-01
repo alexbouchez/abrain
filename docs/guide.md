@@ -9,12 +9,13 @@ Everything sits on one page, which you choose or the setup makes. The setup touc
 | Database | One row is | Who decides |
 |---|---|---|
 | **Entities** | A client, a project, a person, a deal, your own company, a repository: which work is done there and its link. In a personal workspace also a mission, or a matter of money, property, papers or health | The agent proposes, and makes it on your yes |
-| **Memory** | One subject learned or chosen: a preference, a rule, a fact and its reason. It is kept with one entity and linked to the others it concerns. A long one is split into sub-memories | The agent, on its own judgement. It tells you in its reply |
+| **Memory** | One subject learned or chosen: a preference, a rule, a fact and its reason. It is kept with one entity and linked to the others it concerns. A long one is split into sub-memories, and many on one theme are put under one: the agent then sees that one, with the names of those under it | The agent, on its own judgement. It tells you in its reply. [A colleague's is theirs](#whose-memory-it-is) |
 | **Tasks** | Something a person must do and that no other tool holds | You say it must not be forgotten |
 
 - **Entities opens on the view « All »**, with one more for each type beside it: projects by status, deals by stage, people, repositories.
 - **Every entity and memory has a description**, one sentence. The agent reads those before it opens anything.
 - **A memory is edited in place**, and says what is true now. When it names who decided and a colleague says the contrary, the agent is told to ask.
+- **`External links`**, on an entity and a memory, leads to pages of another Notion workspace on the same thing, or that the page leans on: the company's page of a client from your personal workspace. Whoever cannot open that workspace sees the link and not the page.
 - **Each page keeps where it came from**: the id of the conversation and the name of the repository. Your colleagues see both.
 - **Left out**, by instruction: what a tool already holds (mail, tickets, commits), the progress of the work, a plain "yes", secrets, and in a company's workspace what is private to someone.
 
@@ -58,19 +59,43 @@ At the start of a session, after a compaction and in each subagent, abrain turns
 
 In Claude Code, a repository can [switch the plugin on for all of them](https://code.claude.com/docs/en/plugins/install#choose-an-install-scope), and an administrator can [require it](https://code.claude.com/docs/en/plugins/org#pre-install-and-require-plugins).
 
-### Give someone less
+### Whose memory it is
 
-You do this in Notion, which applies [the broadest access a person has](https://www.notion.com/help/sharing-and-permissions). We tried [one entity given to a second account](limits.md#an-account-with-fewer-rights): look with such an account before you rely on the other cases.
+**A memory belongs to the person whose agent made it**, as Notion records it in the field `Created by`, which nobody fills.
+
+- **Your agent reads your colleagues' memories** and sees which are not yours. What they say of a client or a project holds for your work too, and the agent tells you whose word it is. Their tastes and ways of working stay theirs.
+- **It changes yours, and leaves theirs.** When one of theirs should change, it leaves a comment there that names them. When you ask for the edit all the same, [abrain refuses it](../README.md#what-it-refuses).
+- **Your agent reads what others left on yours** when it opens the page, and settles it with you.
+- **A memory that a robot made**, with an integration's key or by an import, is nobody's: every agent may edit it, and no name is shown. In a Notion closed by default, whoever has full access edits it, and the others comment.
+- **When someone leaves**, their memories become the team's to correct, with their name kept on what they said. [How a departure goes](#somebody-leaves).
+
+The first time your agent is about to change a memory on a new machine, it asks Notion once who you are. This holds in a workspace with its own organization; in one without, where you are alone, nothing is asked. [What gets past](limits.md#what-the-refusals-do-not-cover), [what we tried](limits.md#what-we-tried).
+
+### Who sees what
+
+Everybody reads everything, until you decide otherwise. Notion applies [the broadest access a person has](https://www.notion.com/help/sharing-and-permissions), and abrain works inside it.
 
 - **Only some people have the memory**: share the page that holds the databases with them alone, or put it in a [closed teamspace](https://www.notion.com/help/intro-to-teamspaces).
 - **Someone reads and does not write**: give them **Can view** on that page. Their agent has the same rights.
-- **Someone sees some entities only**, on a Business or Enterprise plan: each entity has a field `Access`, a list of people, empty until somebody fills it. By itself it opens and closes nothing. Fill it, put a [page-level access](https://www.notion.com/help/sharing-and-permissions#database-page-level-access) rule on it in Entities, then take away that person's access to the three databases. Memory has no such field: add one with its rule, and fill it **on each memory** the person may read. Naming the entity does not open a memory. The entity does not show in their sidebar: send them its link.
+- **Closed by default, and opened card by card**, on a Business or Enterprise plan. Each entity, memory and task has a field `Access`, the list of people it is open to. Once you have put [a page-level rule](https://www.notion.com/help/sharing-and-permissions#database-page-level-access) on it, Notion shows each person what names them, what they wrote, and nothing else. Those clicks are yours, once: ask `/abrain:access Close our Notion by default.` and the agent goes through them with you. We did them [with a second account](limits.md#an-account-with-fewer-rights).
 - **A few matters for a few people**: a second Notion workspace, with its own databases and connection.
+
+**Open a client to somebody**: « Open Ostrel to Nora, she takes over the retouching until March. » The agent reads the card and every one of its memories, and shows you one table: what opens, what stays closed, and the sentences that leave a page so that the rest of it can open. It acts on your yes, checks what now names them, and tells you what it cannot see. The card does not show in their sidebar: send them its link. « Close Ostrel to Nora » does the reverse.
+
+**What stays closed without your saying so**: money and legal, people and pay, health and private life, what a client reserves for itself, what somebody told in confidence. On an open card, a new memory says whether it is open too: abrain refuses one that does not. In doubt it is closed, and you open it.
+
+These are instructions to an agent, not a lock: read the table before you say yes. [What we tried, and where a smaller model slipped](limits.md#what-we-tried).
+
+### Somebody leaves
+
+Before they go, they say so to their own agent. It goes through what they wrote and lists what is personal to them and what was told to them in confidence, which they take out as they like. A fact on a client stays. One that worries them, they flag to you, and you decide.
+
+Once they have gone, ask your own agent: « Theo has left. » It makes the same list from what they wrote, you decide, and it takes their name out of what was open to them. From then on every colleague's agent may correct their memories, as far as Notion lets it: if you closed it by default, that is yours to do, and the others comment. abrain knows that they have left because Notion no longer finds them among the members. It answers the same for a guest, so the agent asks you.
 
 ### Colleagues without abrain
 
-- **In the Notion app**, they open an entity, read its text, and find its memories on the page `MEMORY` below it. When something is wrong, they correct the page, description included.
-- **With another agent connected to Notion**, a page named "AGENTS WITHOUT ABRAIN: READ THIS FIRST" tells it how to read and where to write. Write what is particular to your workspace below its last line, or in a section of your own: an update of the guide leaves both. [We tried it with Claude alone](limits.md#what-we-tried). Nothing refuses what such an agent writes.
+- **In the Notion app**, they open an entity, read its text, and find its memories on the page `MEMORY` below it. When something is wrong in their own, they correct the page, description included; in a colleague's, they leave a comment.
+- **With another agent connected to Notion**, a page named "AGENTS WITHOUT ABRAIN: READ THIS FIRST" tells it how to read, whose a memory is and where to write. `/abrain:init` makes it with the databases, and brings it up to date whenever it prepares the workspace or a repository. Write what is particular to your workspace below its last line, or in a section of your own: an update of the guide leaves both. [We tried it with Claude alone](limits.md#what-we-tried). Nothing refuses what such an agent writes.
 
 ## Every day
 
@@ -97,7 +122,7 @@ The skill `dreaming` goes back over the conversations you had with your agents a
 
 - in Notion, the page with the three databases and the guide;
 - in each repository, the block, the line `@AGENTS.md`, in a public one the line `CLAUDE.local.md` of `.gitignore`, and what you put in `.claude/settings.json`;
-- on your machine, the job of the daily dreaming, to be stopped first as said above, its file `~/.local/state/abrain/dreaming.md`, the marketplace and the Notion connection (`claude plugin marketplace remove alexbouchez`, `claude mcp remove notion`, the same with `codex`), and for Codex the folder `~/.codex/plugins/data/abrain-alexbouchez`, which holds page ids.
+- on your machine, the job of the daily dreaming, to be stopped first as said above, its file `~/.local/state/abrain/dreaming.md`, the marketplace and the Notion connection (`claude plugin marketplace remove alexbouchez`, `claude mcp remove notion`, the same with `codex`), and for Codex the folder `~/.codex/plugins/data/abrain-alexbouchez`, which holds page ids and your Notion user id.
 
 ### What 0.7.0 leaves
 

@@ -7,21 +7,22 @@ Each thing is looked for, then made only where it is missing: a run that stopped
 `fetch` what the table of step 2 names, as far as it exists: the container, the three databases, the template and its MEMORY, the page for agents without abrain. Then send, for each base that exists, its line of these with `query-data-sources`: a base that lacks fields refuses, and the refusal names every one (« Cannot return Due, … »). Do not judge it by eye.
 
 ```json
-{"data": {"mode": "rows", "limit": 1, "data_source_url": "collection://<ENTITIES>", "filter_properties": ["Name", "Description", "Type", "Links", "Access", "Origin", "Last session", "Last repo", "Modified", "Modified by", "organization.relation", "organization.sector", "organization.domain", "person.relation", "person.role", "person.email", "project.kind", "project.status", "project.drive", "deal.stage", "deal.amount", "deal.last_contact", "mission.active", "repository.github"]}}
-{"data": {"mode": "rows", "limit": 1, "data_source_url": "collection://<MEMORY>", "filter_properties": ["Name", "Description", "Entity", "Links", "Parent", "Sub-memories", "Origin", "Last session", "Last repo", "Modified", "Modified by"]}}
-{"data": {"mode": "rows", "limit": 1, "data_source_url": "collection://<TASKS>", "filter_properties": ["Name", "Status", "Due", "Entity"]}}
+{"data": {"mode": "rows", "limit": 1, "data_source_url": "collection://<ENTITIES>", "filter_properties": ["Name", "Description", "Type", "Links", "External links", "Access", "Origin", "Last session", "Last repo", "Modified", "Modified by", "organization.relation", "organization.sector", "organization.domain", "person.relation", "person.role", "person.email", "project.kind", "project.status", "project.drive", "deal.stage", "deal.amount", "deal.last_contact", "mission.active", "repository.github"]}}
+{"data": {"mode": "rows", "limit": 1, "data_source_url": "collection://<MEMORY>", "filter_properties": ["Name", "Description", "Entity", "Links", "Access", "External links", "Parent", "Sub-memories", "Origin", "Last session", "Last repo", "Created by", "Modified", "Modified by"]}}
+{"data": {"mode": "rows", "limit": 1, "data_source_url": "collection://<TASKS>", "filter_properties": ["Name", "Status", "Due", "Entity", "Access"]}}
 ```
 
 When all is there, say so; the repository, if the request is about one too, comes next.
 
 Otherwise, one message in the person's language, and end your turn there. Say what is there, what is missing and what differs, then ask for what the request does not say:
 
-- **where**: the page that holds the bases. An existing one, or a new page « abrain », at the root of a teamspace that everybody reads for a company (`get-teams`), private for a person;
+- **where**: the page that holds the bases. A new page « abrain », that holds abrain's own pages and nothing else, at the root of a teamspace that everybody reads for a company (`get-teams`), private for a person;
+- **who reads it**, in a company: everybody, or closed by default and opened card by card to those who work on it. The second takes a Business or Enterprise plan and some clicks of theirs in Notion, once: [the skill access](../../access/references/walls.md) says which, after the bases are made;
 - **which types**: a company's (organization, project, person, deal, repository) or a person's (organization, person, mission, project, finance, real_estate, admin, health, repository);
 - **their trade**, in a company: the currency of the amounts, as their country suggests it; their kinds of project; a link or a figure that each one has, kept in a field `<type or kind>.<field>` (`film.rushes`, a link). All may be added later;
 - **their own organization**: its name, and what it does in one sentence. In a personal workspace there may be none.
 
-Go on only with the person's yes.
+Go on only with the person's yes. The page for agents without abrain and the lines that lead to it are abrain's own: made and brought up to date without asking, even when nothing else is missing, and told at the end.
 
 ## 2. Make what is missing, in this order
 

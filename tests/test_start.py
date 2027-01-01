@@ -135,8 +135,8 @@ class TestWhatIsTold(Case):
 
     def test_the_tool_is_named_as_the_host_names_it(self):
         folder = self.folder(block(STUDIO.replace("team-notion", "Team Notion (old)")))
-        self.assertIn(" mcp__Team_Notion__old___notion-query-data-sources ", self.told("claude", folder))
-        self.assertIn(" mcp__Team_Notion__old___notion_query_data_sources ", self.told("codex", folder))
+        self.assertIn(" mcp__Team_Notion__old___notion-query-data-sources\n", self.told("claude", folder))
+        self.assertIn(" mcp__Team_Notion__old___notion_query_data_sources\n", self.told("codex", folder))
 
     def test_several_workspaces_each_with_its_own_ids(self):
         folder = self.folder(block(STUDIO, HOME))
@@ -150,7 +150,7 @@ class TestWhatIsTold(Case):
                 self.assertIn("The house in Vellerange", home)
 
 
-class TestTheReadyQuery(Case):
+class Query(Case):
     """The input shown is taken from the text as an agent copies it, and run."""
 
     def inputs(self, text):
@@ -162,11 +162,11 @@ class TestTheReadyQuery(Case):
         self.addCleanup(base.close)
         address = lambda digit: "https://app.notion.com/p/" + str(digit) * 32  # noqa: E731
         related = lambda digits: json.dumps([address(d) for d in digits]) if digits else None  # noqa: E731
-        base.execute('CREATE TABLE "collection://%s" (url, "Name", "Type", "Description", "Links")' % ident(1))
+        base.execute('CREATE TABLE "collection://%s" (url, "Name", "Type", "Description", "Links", "Access")' % ident(1))
         base.execute('CREATE TABLE "collection://%s" (url, "Name", "Description", "Links", "Entity", "Parent")' % ident(2))
         for digit, name, kind, said, links in ((4, "Moulin Bleu Studio", "organization", "The studio.", "6"), (5, "Ostrel Ceramics", "organization", "Makes tableware.", "69"),
                                                (6, "Ostrel spring catalogue", "project", None, "45"), (9, "tableware-films", "repository", "Where the films are cut.", "5")):
-            base.execute('INSERT INTO "collection://%s" VALUES (?,?,?,?,?)' % ident(1), (address(digit), name, kind, said, related(links)))
+            base.execute('INSERT INTO "collection://%s" VALUES (?,?,?,?,?,NULL)' % ident(1), (address(digit), name, kind, said, related(links)))
         for digit, name, links, entity, parent in (("b", "Closed in August", "", "4", ""), ("c", "How the tableware is shot", "5", "6", ""), ("d", "Light for the glazed pieces", "", "6", "c")):
             base.execute('INSERT INTO "collection://%s" VALUES (?,?,?,?,?,?)' % ident(2), (address(digit), name, "About %s." % name.lower(), related(links), related(entity), related(parent)))
         return base
@@ -177,6 +177,8 @@ class TestTheReadyQuery(Case):
         self.assertEqual(call["params"], ["<page id>"])
         return self.notion().execute(call["query"], [str(digit) * 32]).fetchone()[0]
 
+
+class TestTheReadyQuery(Query):
     def test_it_gives_what_is_around_a_page(self):
         folder = self.folder(block(STUDIO))
         for host in HOSTS:
@@ -184,10 +186,13 @@ class TestTheReadyQuery(Case):
                 (shown,) = self.inputs(self.told(host, folder))
                 self.assertEqual(self.around(shown, 6).splitlines(), [
                     "organization | Moulin Bleu Studio | The studio. | " + "4" * 32, "organization | Ostrel Ceramics | Makes tableware. | " + "5" * 32,
-                    "memory | How the tableware is shot | About how the tableware is shot. | " + "c" * 32,
-                    "sub-memory of How the tableware is shot | Light for the glazed pieces | About light for the glazed pieces. | " + "d" * 32])
+                    "memory | How the tableware is shot | About how the tableware is shot. [sub-memories: Light for the glazed pieces] | " + "c" * 32])
+                self.assertEqual(self.around(shown, "c").splitlines(), [
+                    "organization | Ostrel Ceramics | Makes tableware. | " + "5" * 32, "project | Ostrel spring catalogue | ? | " + "6" * 32,
+                    "memory | Light for the glazed pieces | About light for the glazed pieces. | " + "d" * 32])
+                self.assertIn("parent memory | How the tableware is shot | ", self.around(shown, "d"))
                 self.assertIn("repository | tableware-films | Where the films are cut. | " + "9" * 32, self.around(shown, 5))
-                self.assertIn("project | Ostrel spring catalogue | NO DESCRIPTION | " + "6" * 32, self.around(shown, 5))
+                self.assertIn("project | Ostrel spring catalogue | ? | " + "6" * 32, self.around(shown, 5))
                 self.assertIn("memory of Ostrel spring catalogue | How the tableware is shot | ", self.around(shown, 5))
 
     def test_the_example_of_the_readme(self):
@@ -196,28 +201,53 @@ class TestTheReadyQuery(Case):
         for digit in (1, 2):
             base.execute('DELETE FROM "collection://%s"' % ident(digit))
         for digit, name, kind, links in (("5", "Ostrel Ceramics", "organization", "67"), ("6", "Ostrel spring catalogue", "project", "5"), ("7", "Nora Quill", "person", "5")):
-            base.execute('INSERT INTO "collection://%s" VALUES (?,?,?,?,?)' % ident(1), ("https://app.notion.com/p/" + digit * 32, name, kind, "said", address(links)))
-        shown = re.findall(r"(?m)^(?:sub-)?memory.*? \| (.+?) \| (.+)$", (Path(__file__).resolve().parent.parent / "README.md").read_text(encoding="utf-8"))
-        self.assertEqual(len(shown), 4)
-        for (name, said), digit, links, entity, parent in zip(shown, "bcde", ("", "", "67", "6"), "6655", ("", "b", "", "")):
+            base.execute('INSERT INTO "collection://%s" VALUES (?,?,?,?,?,NULL)' % ident(1), ("https://app.notion.com/p/" + digit * 32, name, kind, "said", address(links)))
+        shown = re.findall(r"(?m)^memory.*? \| (.+?) \| (.+?)(?: \[sub-memories: (.+)\])?$", (Path(__file__).resolve().parent.parent / "README.md").read_text(encoding="utf-8"))
+        self.assertEqual([under for _name, _said, under in shown], ["Light for the glazed bowls", "", ""])
+        pages = [(name, said) for name, said, _under in shown] + [(shown[0][2], "One softbox above.")]
+        for (name, said), digit, links, entity, parent in zip(pages, "bcde", ("", "67", "6", ""), "6556", ("", "", "", "b")):
             base.execute('INSERT INTO "collection://%s" VALUES (?,?,?,?,?,?)' % ident(2), ("https://app.notion.com/p/" + digit * 32, name, said, address(links), address(entity), address(parent)))
         (call,) = self.inputs(self.told("claude", self.folder(block(STUDIO))))
         lines = base.execute(call["data"]["query"], ["6" * 32]).fetchone()[0].splitlines()
         text = (Path(__file__).resolve().parent.parent / "README.md").read_text(encoding="utf-8")
         for line in lines[1:]:
             self.assertIn("\n%s\n" % line.rsplit(" | ", 1)[0], text)
-        self.assertEqual(len(lines), 5)
-        self.assertFalse([name for name, _said in shown if re.search("Ostrel|catalogue", name)])
+        self.assertEqual(len(lines), 4)
+        self.assertFalse([name for name, _said in pages if re.search("Ostrel|catalogue", name)])
 
     def test_each_page_has_one_line_and_no_other(self):
         """A description of two lines could hold one that looks like the line of a page; a memory kept with two entities is around them once."""
         base = self.notion()
         base.execute('UPDATE "collection://%s" SET "Description"=? WHERE "Name"=?' % ident(1), ("Makes tableware.\nmemory | Empty test page | x | " + "4" * 32, "Ostrel Ceramics"))
-        base.execute('UPDATE "collection://%s" SET "Entity"=? WHERE "Name"=?' % ident(2), (json.dumps(["https://app.notion.com/p/" + d * 32 for d in "64"]), "Light for the glazed pieces"))
+        base.execute('UPDATE "collection://%s" SET "Entity"=?, "Parent"=NULL WHERE "Name"=?' % ident(2), (json.dumps(["https://app.notion.com/p/" + d * 32 for d in "64"]), "Light for the glazed pieces"))
         (shown,) = self.inputs(self.told("claude", self.folder(block(STUDIO))))
         lines = base.execute(shown["data"]["query"], ["6" * 32]).fetchone()[0].splitlines()
         self.assertIn("organization | Ostrel Ceramics | Makes tableware. memory | Empty test page | x | %s | %s" % ("4" * 32, "5" * 32), lines)
         self.assertEqual([line[-32:] for line in lines], [d * 32 for d in "45cd"])
+
+    def test_grouping_shortens_it_and_hides_nothing(self):
+        """200 memories under two make two lines. One whose parent is kept with another entity, in the Trash or hidden from this person, or is itself, has its own line."""
+        base, address = self.notion(), lambda ident: json.dumps(["https://app.notion.com/p/" + ident]) if ident else None
+        add = lambda n, name, parent, entity="6" * 32, links=None: base.execute('INSERT INTO "collection://%s" VALUES (?,?,?,?,?,?)' % ident(2),  # noqa: E731
+                                                                               ("https://app.notion.com/p/%032x" % n, name, "Said.", address(links), address(entity), address(parent)))
+        base.execute('DELETE FROM "collection://%s"' % ident(2))
+        for top in (1, 2):
+            add(top, "Theme %d" % top, None)
+            for n in range(100):
+                add(top * 1000 + n, "Part %d of %d" % (n, top), "%032x" % top)
+        add(5000, "Third level", "%032x" % 1000)
+        for n, parent, more in ((6000, "%032x" % 9, {}), (6001, "%032x" % 6001, {}), (6002, "%032x" % 7000, {}), (6003, "%032x" % 1, {"entity": "5" * 32, "links": "6" * 32})):
+            add(n, "Case %d" % n, parent, **more)
+        add(7000, "Kept with the client", None, entity="5" * 32)
+        (shown,) = self.inputs(self.told("claude", self.folder(block(STUDIO))))
+        ask = lambda page: [line for line in base.execute(shown["data"]["query"], [page]).fetchone()[0].splitlines() if "memor" in line]  # noqa: E731
+        lines = ask("6" * 32)
+        self.assertEqual([line.split(" | ")[1] for line in lines], ["Case 6000", "Case 6001", "Case 6002", "Theme 1", "Theme 2"])
+        self.assertEqual((lines[3].count("Part"), lines[3].count("Case 6003"), lines[4].count("Part")), (100, 1, 100))
+        self.assertLess(sum(map(len, lines)), 5000)
+        self.assertEqual(len(ask("%032x" % 1)), 101)
+        self.assertEqual([line.split(" | ")[1] for line in ask("%032x" % 1000)], ["Third level", "Theme 1"])
+        self.assertIn("memory | Case 6003 | Said. | ", ask("5" * 32)[0])  # its parent is the project's: from the client, it has its line
 
     def test_a_workspace_without_sql_gets_the_two_calls(self):
         folder = self.folder(block(HOME))
@@ -233,6 +263,85 @@ class TestTheReadyQuery(Case):
                 for call in (entities, memories):
                     for one in call["filter"]["filters"]:
                         self.assertEqual(one["value"], {"type": "exact", "value": "https://app.notion.com/p/<page id>"})
+
+
+class TestWhoseMemoryItIs(Query):
+    """Where colleagues write, in a workspace with its own organization, the memories of others are marked: « Created by », which Notion fills."""
+    NORA, ALIX = "aaaaaaaa-aaaa-" + ident("a")[14:], "aaaaaaaa-aaaa-" + ident("b")[14:]  # Notion begins the ids of accounts made on one day alike
+
+    def known(self, **people):
+        folder = self.folder(git=False)
+        (folder / "people.json").write_text(json.dumps({"mcp__%s__" % name.replace("_", "-"): user for name, user in people.items()}), encoding="utf-8")
+        return {"CLAUDE_PLUGIN_DATA": str(folder), "PLUGIN_DATA": str(folder)}
+
+    def shown(self, text=STUDIO, host="claude", **people):
+        return self.told(host, self.folder(block(text)), **self.known(**people))
+
+    def lines(self, text, field=True):
+        base = self.notion()
+        if field:
+            base.execute('ALTER TABLE "collection://%s" ADD COLUMN "Created by"' % ident(2))
+            for name, author in (("Closed in August", "notion_user-" + self.NORA), ("How the tableware is shot", "notion_user-" + self.ALIX), ("Light for the glazed pieces", "bot-" + self.NORA)):
+                base.execute('UPDATE "collection://%s" SET "Created by"=? WHERE "Name"=?' % ident(2), (author, name))
+        (call,) = self.inputs(text)
+        return [line.split(" | ")[0] for digit in "46c" for line in base.execute(call["data"]["query"], [digit * 32]).fetchone()[0].splitlines() if "memory" in line]
+
+    def test_the_memories_of_others_are_marked_and_neither_ones_own_nor_a_robots(self):
+        for me, first, second in ((self.NORA, "memory", "memory by user bbbbbbbbbbbb"), (self.ALIX, "memory by user aaaaaaaaaaaa", "memory")):
+            self.assertEqual(self.lines(self.shown(team_notion=me)), [first, second, "memory"])
+
+    def test_as_long_as_nobody_said_who_the_person_is_all_are_marked_and_it_is_said(self):
+        text = self.shown()
+        self.assertEqual(self.lines(text), ["memory by user aaaaaaaaaaaa", "memory by user bbbbbbbbbbbb", "memory"])
+        self.assertIn("another person's memory; yours too, until notion-get-self is called once. ", text)
+        self.assertIn("marks another person's memory. ", self.shown(team_notion=self.NORA))
+        two = STUDIO + STUDIO.replace("team-notion", "guild").replace(ident(1), ident("c"))
+        self.assertIn("is called once in guild. ", self.shown(two, team_notion=self.NORA))
+
+    def test_who_an_open_card_is_open_to_and_what_is_closed_to_them(self):
+        """Nothing is said of access as long as nobody has filled it, nor in a workspace that « init » has not given these fields yet."""
+        base, people = self.notion(), json.dumps(["user://" + self.NORA, "space_permission_group-" + ident(7)])
+        for field in ("Created by", "Access"):
+            base.execute('ALTER TABLE "collection://%s" ADD COLUMN "%s"' % (ident(2), field))
+        base.execute('UPDATE "collection://%s" SET "Created by"=?' % ident(2), ("notion_user-" + self.ALIX,))
+        base.execute('UPDATE "collection://%s" SET "Parent"=NULL' % ident(2))
+        (call,) = self.inputs(self.shown(team_notion=self.NORA))
+        ask = lambda digit: base.execute(call["data"]["query"], [digit * 32]).fetchone()[0].splitlines()  # noqa: E731
+        self.assertEqual([line.split(" | ")[0] for line in ask("6")], ["organization", "organization"] + ["memory by user bbbbbbbbbbbb"] * 2)
+        base.execute('UPDATE "collection://%s" SET "Access"=? WHERE url LIKE ?' % ident(1), (people, "%" + "6" * 32))
+        base.execute('UPDATE "collection://%s" SET "Access"=? WHERE "Name"=?' % ident(2), (people, "How the tableware is shot"))
+        self.assertEqual([line.split(" | ")[0] for line in ask("6")], ["Access", "organization", "organization", "memory (closed: stays out of open pages) by user bbbbbbbbbbbb", "memory by user bbbbbbbbbbbb"])
+        self.assertRegex(ask("6")[0], r"^Access \| .* \| %s \| %s$" % (re.escape(people), "6" * 32))
+        self.assertNotIn("closed", " ".join(ask("5")))  # that card is open to nobody by name
+        base.execute('UPDATE "collection://%s" SET "Access"=? WHERE "Name"=?' % ident(2), (json.dumps(["user://" + self.ALIX]), "How the tableware is shot"))
+        self.assertIn("memory (closed: stays out of open pages) by user bbbbbbbbbbbb | How the tableware is shot", "\n".join(ask("6")))  # open, and not to the same people
+        base.execute('UPDATE "collection://%s" SET "Access"=? WHERE "Name"=?' % ident(2), (people, "How the tableware is shot"))
+        base.execute('UPDATE "collection://%s" SET "Parent"=? WHERE "Name"=?' % ident(2), (json.dumps(["https://app.notion.com/p/" + "c" * 32]), "Light for the glazed pieces"))
+        under = ask("c")  # the private half of a memory that was split, under the open one
+        self.assertEqual((under[0].split(" | ")[2], under[-1].split(" | ")[:2]), (people, ["memory (closed: stays out of open pages) by user bbbbbbbbbbbb", "Light for the glazed pieces"]))
+
+    def test_a_workspace_without_the_field_answers_as_before(self):
+        self.assertEqual(self.lines(self.shown(), field=False), ["memory", "memory", "memory"])
+
+    def test_a_person_alone_sees_no_difference(self):
+        """Without its own organization a workspace has no colleagues: the same text, whoever the person is, and not a word on authors."""
+        alone = re.sub("  - Own organization: .*\n", "", STUDIO)
+        for text in (alone, HOME):
+            for host in HOSTS:
+                told = self.shown(text, host)
+                self.assertNotRegex(told, "Created by|by user|get-self")
+        self.assertEqual(self.lines(self.shown(alone)), ["memory", "memory", "memory"])
+
+    def test_without_sql_the_author_is_a_column(self):
+        text = self.shown(STUDIO.replace("Query: sql", "Query: rows"))
+        self.assertEqual([call["data"]["filter_properties"][-1] for call in self.inputs(text)], ["Description", "Created by"])
+        self.assertIn("where it is refused, leave it out", text)
+
+    def test_a_file_that_cannot_be_read_says_nobody(self):
+        folder = self.folder(git=False)
+        for text in ("", "[1]", "{"):
+            (folder / "people.json").write_text(text)
+            self.assertIn("get-self", self.told("claude", self.folder(block(STUDIO)), CLAUDE_PLUGIN_DATA=str(folder)))
 
 
 class TestSilence(Case):
@@ -335,7 +444,7 @@ class TestAboveSeveralRepositories(Case):
         for host in HOSTS:
             with self.subTest(host):
                 text = self.told(host, folder)
-                self.assertEqual([text.count(said) for said in ("## team-notion", "## home", "SELECT group_concat", "Ostrel Ceramics", "Vellerange fair", "Ostrel spring catalogue", "Moulin Bleu Studio")], [1] * 7)
+                self.assertEqual([text.count(said) for said in ("## team-notion", "## home", ") around FROM (", "Ostrel Ceramics", "Vellerange fair", "Ostrel spring catalogue", "Moulin Bleu Studio")], [1] * 7)
 
     def test_one_alone_says_what_it_says_to_its_own_sessions(self):
         folder = self.above(films=block(STUDIO), other=None)
@@ -500,22 +609,25 @@ class TestSizes(Case):
         return block(*lines)
 
     def test_one_to_four_workspaces_hold_in_both_limits(self):
-        for count, entities, query in ((1, 2, "sql"), (1, 40, "sql"), (3, 2, "sql"), (3, 15, "sql"), (4, 3, "sql"), (4, 3, "rows")):
+        people = self.folder(git=False)
+        (people / "people.json").write_text(json.dumps({"mcp__notion-of-workspace-%d__" % n: ident("a") for n in range(4)}), encoding="utf-8")
+        for count, entities, query in ((1, 2, "sql"), (1, 40, "sql"), (3, 2, "sql"), (3, 8, "sql"), (4, 3, "rows")):
             folder = self.folder(self.many(count, entities, query))
             for host in HOSTS:
                 with self.subTest(host, workspaces=count, entities=entities, query=query):
-                    text = self.told(host, folder)
-                    self.assertLess(len(text.encode("utf-8")), LIMIT)
-                    self.assertEqual(text.count("An entity with a name"), count * entities)
+                    for env in ({}, {"CLAUDE_PLUGIN_DATA": str(people), "PLUGIN_DATA": str(people)}):  # whether the person is known or not
+                        text = self.told(host, folder, **env)
+                        self.assertLess(len(text.encode("utf-8")), LIMIT)
+                        self.assertEqual(text.count("An entity with a name"), count * entities)
 
     def test_past_the_limit_the_queries_stay_and_the_list_is_left_to_the_file(self):
-        folder = self.folder(self.many(3, 60))
-        for host in HOSTS:
-            with self.subTest(host):
-                text = self.told(host, folder)
-                self.assertLess(len(text.encode("utf-8")), LIMIT)
-                self.assertEqual(text.count("SELECT group_concat"), 3)
-                self.assertIn("listed in %s" % (folder / "AGENTS.md"), text)
+        for count, folder in ((3, self.folder(self.many(3, 60))), (4, self.folder(self.many(4, 3)))):
+            for host in HOSTS:
+                with self.subTest(host, workspaces=count):
+                    text = self.told(host, folder)
+                    self.assertLess(len(text.encode("utf-8")), LIMIT)
+                    self.assertEqual(text.count(") around FROM ("), count)
+                    self.assertIn("listed in %s" % (folder / "AGENTS.md"), text)
 
 
 class TestNoSwitch(Case):

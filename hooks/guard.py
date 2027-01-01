@@ -1,18 +1,21 @@
 #!/usr/bin/env python3
-"""The guard of what is written to Notion. Four refusals, each with its fix in one sentence, and nothing else:
+"""The guard of what is written to Notion. Six refusals, each with its fix in one sentence, and nothing else:
 
 1. a secret, in anything a tool of Notion writes;
 2. the text of a page replaced, or a relation written whole, when this session has not read the page in the last minutes;
 3. an entity or a memory without a description;
-4. a deletion without a person's yes: asked in Claude Code, in every permission mode; refused in Codex, where a hook cannot ask.
+4. a deletion without a person's yes: asked in Claude Code, in every permission mode; refused in Codex, where a hook cannot ask;
+5. a change to the memory of another person, whose author is the « Created by » that Notion fills, but for « Access » alone;
+6. a memory kept with a page that is open to some people, which does not say whether it is open to them, and a page opened to somebody that this session has not read.
 
     guard.py <host> write    before a tool known to write: when the guard cannot run, the host stops the call
     guard.py <host> other    before any other tool of Notion, so that a new one that writes is judged too
-    guard.py <host> read     after a read or a creation: the ids of the pages now known, all that 2 needs
+    guard.py <host> read     after a read or a creation: the ids of the pages now known and whose they are, all that 2, 5 and 6 need
 
 In a repository without an abrain block, it holds the first alone. When it fails or is late, it refuses: Codex lets the call of a late hook through. What it cannot
 know passes: in 2, without a folder of its own, a session or room on the disk, since a read would change nothing; in 3, a page made in a base that the conversation never showed,
-while a Description emptied on a page it never showed is refused; in 4, options it never showed. It asks Notion nothing. Standard library only.
+while a Description emptied on a page it never showed is refused; in 4, options it never showed; in 5, a page whose author no answer showed, that a robot
+made, or whose author Notion no longer finds, and, where nobody has said who the person is, a workspace without its own organization, since a person is alone there. It asks Notion nothing. Standard library only.
 https://code.claude.com/docs/en/hooks#pretooluse-decision-control, https://learn.chatgpt.com/docs/hooks#pretooluse"""
 
 import contextlib
@@ -34,6 +37,7 @@ SECONDS = 15  # then it refuses by itself, before the host's own limit (``hosts.
 # within a minute of its reading, and two are merged, ten sub-memories one by one, within three.
 SHOWN_MINUTES = 5
 RELATIONS = ("links", "entity", "parent", "sub-memories")
+CHANGES = "notion-(?:update-page|move-pages|delete-pages|restore-version|resolve-suggested-edit)"  # what changes or takes away a page that is there
 BUILT = ("pages", "parent", "properties", "content_updates", "page_ids", "database_ids", "data", "rich_text")  # small models send these as text
 NOT_WRITTEN = ("old_str", "old_text", "anchor", "selection_with_ellipsis", "source_url", "upload_token")  # already on the page, or for Notion's own use
 
@@ -85,6 +89,13 @@ def answers(value):
     if isinstance(value, dict) and (value.get("type") == "text" or "content" in value):  # as a server sends it
         return answers(value.get("content") or value.get("text"))
     return list(parts(value))
+
+
+def worded(value):
+    """The words of an answer that is no JSON, such as « the result is too long, it is in this file »: one the host keeps for the agent to read there."""
+    if isinstance(value, dict):
+        return worded(value.get("content") or value.get("text"))
+    return "".join(map(worded, value)) if isinstance(value, list) else str(value or "")
 
 
 SIGN = " (x): "  # sets a value apart from its name, as the shapes read it with all their exceptions: « Password: 1Password », with « : » alone, is refused
@@ -178,8 +189,8 @@ def secret(given):
 # ---------------------------------------------------------------- 2. an overwrite
 
 def reads(host, payload):
-    """The file of the pages this session was shown, made if need be: one line for each time, « <id> page <when> » (its text and fields) or « <id> links
-    <when> » (that relation alone). None when none can be kept, on a full disk as well: a line is added to know it. Subagents share it, and it outlives a
+    """The file of the pages this session was shown, made if need be: one line for each time, « <id> page <when> » (its text and fields), « <id> links
+    <when> » (that relation alone), « <id> by:<user id> <when> » (a memory's author), « <id> open <when> » (its « Access » is filled) or « <user id> gone:<connection> <when> ». None when none can be kept, on a full disk as well: a line is added to know it. Subagents share it, and it outlives a
     compaction: both hosts give their hooks the same « session_id »."""
     folder, session = hosts.data_folder(host), re.sub(r"[^\w-]", "_", str(payload.get("session_id") or ""))[:100]
     if not folder or not session:
@@ -190,7 +201,7 @@ def reads(host, payload):
             file.parent.mkdir(parents=True, exist_ok=True)
             for old in file.parent.iterdir():
                 with contextlib.suppress(OSError):  # cleared by another session at the same moment, or it cannot be: this one can still keep its own
-                    if old.is_file() and old.stat().st_mtime < time.time() - SHOWN_MINUTES * 60:
+                    if old.is_file() and old.stat().st_mtime < time.time() - 24 * 3600:  # a page keeps its author, however long the session waits
                         old.unlink()
         with open(file, "a", encoding="utf-8") as lines:
             lines.write("\n")
@@ -231,16 +242,20 @@ def remember(host, tool, given, payload, found):
         return
     known, shown = [], answers(payload.get("tool_response"))
     if tool == "notion-fetch":
+        if not (shown[0].get("text") if shown else re.search(r"\w \w", worded(payload.get("tool_response")))):  # an answer with nothing in it shows no page
+            return
         cut = any(on(one.get("truncated")) or one.get("unknown_block_count") for one in shown)  # Notion says so itself: its fields are there, not all its text
         known = [(page, what) for named in [given.get("id")] + [one.get("url") for one in shown[:1]] for page in page_ids(named)[-1:] for what in (RELATIONS if cut else ("page",))]
     elif tool == "notion-query-data-sources":
+        # The ready query shows no page's links whole: it leaves out those that this person cannot open.
         known = [(page, name.lower()) for row in shown for name, value in row.items() if relation(name, value) for page in page_ids(row.get("url"))]
-        asked = given.get("data") if isinstance(given.get("data"), dict) else {}
-        ready = [start.query(workspace)[0]["query"] for workspace in repo_map.workspaces(found) if workspace.sql]
-        if " ".join(str(asked.get("query")).split()) in ready and any(row.get("around") for row in shown):  # its lines are all that the page is tied to
-            known += [(page, name) for page in page_ids(asked.get("params"))[:1] for name in RELATIONS]
+        known += [(repo_map.notion_id(page), "open") for row in shown for page in re.findall(r"(?m)^Access \| .* \| ([0-9a-f]{32})$", str(row.get("around") or ""))]
+    elif tool == "notion-get-users":  # one person asked for by their whole id, whom Notion does not find: they are in this workspace no more
+        gone = repo_map.notion_ids(str(given.get("user_id")))[:1] if shown and shown[0].get("results") == [] and not on(shown[0].get("has_more")) else []
+        known = [(who, "gone:" + hosts.connection(payload["tool_name"])) for who in gone]
     else:  # pages made; those of a background task are read first, since its answer may be asked for long after
         known = [(page, "page") for done in shown if isinstance(done.get("pages"), list) for one in parts(done["pages"]) for page in page_ids([one.get("id"), one.get("url")])]
+    known += authors(tool, given, shown, found)
     file = reads(host, payload) if known else None
     if file:
         try:
@@ -248,6 +263,79 @@ def remember(host, tool, given, payload, found):
                 lines.write("".join("\n%s %s %d" % (*one, time.time()) for one in dict.fromkeys(known)) + "\n")
         except OSError:
             pass
+
+
+# ---------------------------------------------------------------- 5. another person's memory
+
+def authors(tool, given, shown, found):
+    """[(page, « by:<user id> »)] for the memories of our bases that this answer shows with their author; the end of the id in the ready query. Of a robot,
+    a fetch and rows show nothing, and the ready query leaves it out."""
+    bases, by = {workspace.memory for workspace in repo_map.workspaces(found)}, []
+    if tool == "notion-fetch":
+        for one in shown[:1]:
+            head = re.search(r'<parent-data-source url="collection://([^"]+)"(?s:.*?)<properties>\n\{.*?"Created by":"user://([0-9a-f-]{36})"', str(one.get("text") or ""))
+            by = [(page, head.group(2)) for page in page_ids(one.get("url"))[-1:]] if head and repo_map.notion_id(head.group(1)) in bases else []
+    elif tool == "notion-query-data-sources":
+        asked = given.get("data") if isinstance(given.get("data"), dict) else {}
+        for row in shown:
+            by += re.findall(r"(?m)^[^|\n]* by user ([0-9a-f]{12}) \| .* \| ([0-9a-f]{32})$", str(row.get("around") or ""))
+        by = [(repo_map.notion_id(page), user) for user, page in by]
+        if repo_map.notion_id(str(asked.get("data_source_url"))) in bases:
+            by += [(page, user) for row in shown for user in re.findall(r"^user://([0-9a-f-]{36})", str(row.get("Created by") or "")) for page in page_ids(row.get("url"))]
+    return [(page, "by:" + user) for page, user in by]
+
+
+def signed_in(host, payload):
+    """Keep who the person is, for good: whoever is signed in to this connection. The hooks ask Notion nothing, and a person alone is not made to ask."""
+    folder, ids = hosts.data_folder(host), [one["user"].get("id") for one in answers(payload.get("tool_response")) if isinstance(one.get("user"), dict) and one["user"].get("type") == "person"]
+    known = start.people(host)
+    if folder and ids and known.get(hosts.connection(payload["tool_name"])) != ids[0]:
+        with contextlib.suppress(OSError):
+            Path(folder).mkdir(parents=True, exist_ok=True)
+            Path(folder, "people.json").write_text(json.dumps(dict(known, **{hosts.connection(payload["tool_name"]): ids[0]})), encoding="utf-8")
+
+
+def theirs(host, tool, given, payload, found):
+    file = reads(host, payload) if re.fullmatch(CHANGES, tool) else None
+    if not file:
+        return None
+    fields, seen, here = given.get("properties"), file.read_text(encoding="utf-8", errors="replace"), hosts.connection(payload["tool_name"])
+    if tool == "notion-update-page" and given.get("command") == "update_properties" and isinstance(fields, dict) and [name.lower() for name in fields] == ["access"]:
+        return None  # who may open it is no word of its author's; Notion says who may decide it
+    known, gone = dict(re.findall(r"(?m)^(\S{36}) by:(\S+) ", seen)), [who for who, where in re.findall(r"(?m)^(\S{36}) gone:(\S+) ", seen) if where == here]
+    pages = page_ids([given.get(name) for name in ("page_id", "page_ids", "page_or_database_ids", "page", "suggested_edit_url")])
+    me, by = start.people(host).get(here, ""), [known[page] for page in pages if page in known and not any(who.endswith(known[page]) for who in gone)]
+    shared = {hosts.tool_name(host, w.connection, ""): bool(w.own) for w in repo_map.workspaces(found)}
+    if not me and by and shared.get(here, any(shared.values())):  # a connection that the block does not name, as a colleague may call theirs, is taken for a shared one
+        return "colleagues write here too, and whose memory this is cannot be told yet: call notion-get-self, once on this machine, then send this again."
+    other = next((user for user in by if me and not me.endswith(user)), None)
+    return other and ("this is the memory of another person (user %s; notion-get-users names them), and its author alone changes it. Leave it as it is, and say what would change and why "
+                      "in a comment on it that mentions them (notion-create-comment). They have left if notion-get-users, asked for their whole user_id, finds nobody: then send this again." % other)
+
+
+# ---------------------------------------------------------------- 6. an open card
+
+def opened(host, tool, given, payload, found):
+    """A page that would be open to more people: read before, whatever its description says, since nobody forgets what they have read."""
+    fields = given.get("properties") if tool == "notion-update-page" and isinstance(given.get("properties"), dict) else {}
+    people = next((str(value or "") for name, value in fields.items() if name.lower() == "access"), "")
+    file = reads(host, payload) if repo_map.notion_ids(people) else None
+    if file and not re.findall(r"(?m)^%s page " % (page_ids(given.get("page_id")) or ["?"])[-1], file.read_text(encoding="utf-8", errors="replace")):
+        return "this would open to somebody a page that this session has not read whole: its text may say what its description does not. Fetch it, and leave it closed, or split it, if something there is not for them. Then send this again."
+    return None
+
+
+def unsaid(host, tool, given, payload, found):
+    file = reads(host, payload) if tool == "notion-create-pages" and {w.memory for w in repo_map.workspaces(found)}.intersection(page_ids(given.get("parent"))) else None
+    if not file:
+        return None
+    cards = set(re.findall(r"(?m)^(\S{36}) open ", file.read_text(encoding="utf-8", errors="replace")))
+    for page in given.get("pages") or []:
+        fields = page.get("properties") if isinstance(page, dict) and isinstance(page.get("properties"), dict) else {}
+        if cards.intersection(page_ids(fields.get("Entity"))) and not any(name.lower() == "access" for name in fields):
+            return ("%s is kept with a page that is open to some people: say in « Access » whether they may read it. [] keeps it closed: for a price, a margin or a contract, for the pay, the health or the private life of somebody, "
+                    "for what was told in confidence or is the client's to announce, and in doubt. Otherwise the list that the ready query gives. Then send this again." % (quoted(fields["Name"]) if fields.get("Name") else "a page"))
+    return None
 
 
 # ---------------------------------------------------------------- 3. a description
@@ -398,6 +486,8 @@ def main():
         if not tool or part == "other" and re.fullmatch(hosts.WRITES + "|" + hosts.READS, tool):
             return
         found = repo_map.maps(hosts.session_folder(host, payload))
+        if part == "read" and tool == "notion-get-self":
+            return signed_in(host, payload)
         if not found and part == "read":
             return
         given = payload.get("tool_input")
@@ -406,7 +496,7 @@ def main():
             given = {"input": given}
         if part == "read":
             return remember(host, tool, given, payload, found)
-        reason = secret(given) or found and (undescribed(tool, given, payload, found) or overwrite(host, tool, given, payload))
+        reason = secret(given) or found and (theirs(host, tool, given, payload, found) or opened(host, tool, given, payload, found) or unsaid(host, tool, given, payload, found) or undescribed(tool, given, payload, found) or overwrite(host, tool, given, payload))
         if reason:
             return answer(reason)
         reason = found and deletion(host, tool, given, payload)

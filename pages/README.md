@@ -19,11 +19,12 @@ AGENTS WITHOUT ABRAIN: READ THIS FIRST, before you answer from these bases or wr
 `index.md` holds placeholders. This fills them and prints the page, with the ready query as the start text of the plugin has it, which is the one copy (`prepare.py` is `skills/init/scripts/prepare.py`, run as the skill « init » says):
 
 ```bash
-prepare.py guide --entities <ENTITIES> --memory <MEMORY> --tasks <TASKS> --template <TEMPLATE> \
-  --types "<the options of Type, read from the workspace>" --own "<name>" <id> --sentence "<sentence>"
+prepare.py guide --entities <ENTITIES> <address of its database> --memory <MEMORY> <address of its database> \
+  --tasks <address of its database> --template <TEMPLATE> --types "<the options of Type, read from the workspace>" \
+  --own "<name>" <address> --sentence "<sentence>"
 ```
 
-`--own` is the organization whose `organization.relation` holds `us`: leave it out where there is none. The sentence is « For any agent that does not have abrain: read this first. » in the person's language. `PAGE_ID` in the calls is for the agent that reads: it stays.
+The `fetch` of the container shows each database with its address and its data source. In the page, what a person or an agent opens is a link; an id stays in the calls alone. `--own` is the organization whose `organization.relation` holds `us`: leave it out where there is none. The sentence is « For any agent that does not have abrain: read this first. » in the person's language. `PAGE_ID` in the calls is for the agent that reads: it stays.
 
 ## Making them
 

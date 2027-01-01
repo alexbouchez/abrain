@@ -15,7 +15,7 @@ from typing import Any, Dict, Iterable, NamedTuple, Optional, Tuple
 ROOT = Path(__file__).resolve().parent.parent
 PLUGIN = {
     "name": "abrain",
-    "version": "1.0.2",
+    "version": "1.1.0",
     "description": "What you and your agents know, kept in Notion as a graph of short pages: entities, their memories, and the links between them.",
     "homepage": "https://github.com/alexbouchez/abrain",
     "repository": "https://github.com/alexbouchez/abrain",
@@ -44,7 +44,7 @@ HOOKS = (
     # Two lines before a call: only what is known to write is stopped when the guard fails, so that Notion can still be read without Python.
     Hook("PreToolUse", "guard.py", tools=(WRITES,), blocks=True, timeout=20, part="write"),
     Hook("PreToolUse", "guard.py", tools=("notion-.+",), timeout=20, part="other", but=(WRITES, READS)),
-    Hook("PostToolUse", "guard.py", tools=("notion-fetch", "notion-query-data-sources", "notion-create-pages"), part="read"),
+    Hook("PostToolUse", "guard.py", tools=("notion-fetch", "notion-query-data-sources", "notion-create-pages", "notion-get-self", "notion-get-users"), part="read"),
 )
 
 
@@ -89,6 +89,11 @@ def notion_tool(name: str) -> Optional[str]:
     Codex adds « _ » and 12 hexadecimal digits when two connections come to the same name."""
     found = re.match(r"mcp__.+__(notion[-_].+?)(?:_[0-9a-f]{12})?$", name or "")
     return found.group(1).replace("_", "-") if found else None
+
+
+def connection(name: str) -> str:
+    """What the names of a connection's tools begin with, from the name of one: « mcp__team-notion__ », the same as ``tool_name(host, "team-notion", "")``."""
+    return re.match(r"(?:mcp__.+__(?=notion[-_]))?", name or "").group(0)
 
 
 def session_folder(host: str, payload: Dict[str, Any]) -> str:

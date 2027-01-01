@@ -14,12 +14,13 @@ concurrency:
 
 jobs:
   tests:
-    name: Python ${{ matrix.python }}
-    runs-on: macos-latest
+    name: ${{ matrix.os }}, Python ${{ matrix.python }}
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 5
     strategy:
       fail-fast: false
       matrix:
+        os: [macos-latest, ubuntu-24.04]  # on ubuntu-latest, which is 26.04, there is no Python 3.9
         python: ["3.9", "3.14"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

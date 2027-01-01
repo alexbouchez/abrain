@@ -7,8 +7,8 @@ It is a plugin: a few pages of instructions and some Python. There is no server,
 | | |
 |---|---|
 | **What you get** | You stop repeating the same context. What you tell your agent today, a colleague's agent finds next week |
-| **It fits** | You use Notion, with Claude Code or Codex on your own Mac, alone or in a small team where everybody may read the whole memory |
-| **It does not fit** | You must hide some pages from some colleagues on a Free or Plus plan. You want your existing Notion pages sorted: abrain starts empty and imports nothing. You need a dated record of every past state |
+| **It fits** | You use Notion, with Claude Code or Codex on your own Mac, alone or in a small team |
+| **It does not fit** | You must hide some clients from some colleagues on a Free or Plus plan: [Notion does it](docs/guide.md#who-sees-what) from Business up. You want your existing Notion pages sorted: abrain starts empty and imports nothing. You need a dated record of every past state |
 | **What it costs** | abrain is free. You need a Claude or ChatGPT plan, and Notion, [whose plan matters](docs/limits.md#what-it-costs) |
 
 ## An example
@@ -29,13 +29,12 @@ In the repository of the catalogue, you ask: *"What do I put on the invoice?"* T
 
 ```text
 organization | Ostrel Ceramics | Maker of tableware, client of the studio.
-memory | How the tableware is shot | White background, daylight from the left, three views for each piece.
-sub-memory of How the tableware is shot | Light for the glazed bowls | One softbox above and a black card in front, against reflections.
+memory | How the tableware is shot | White background, daylight from the left, three views for each piece. [sub-memories: Light for the glazed bowls]
 memory of Ostrel Ceramics | Approval of the pictures | Nora Quill approves in writing, within five working days.
 memory of Ostrel Ceramics | Payment terms | 45 days after the invoice; the order number must be on it.
 ```
 
-It has the answer and gives you the link of "Payment terms". It opened no page: the description says what the page says.
+It has the answer and gives you the link of "Payment terms". It opened no page: the description says what the page says. For a glazed bowl, the same question asked of "How the tableware is shot" gives the memory under it.
 
 Later you mention: *"By the way, we close from 15 to 19 February."* The agent adds a memory to Moulin Bleu Studio, your own company, whose rules it reads whenever it plans something. If you move the dates, it edits that same page.
 
@@ -45,7 +44,7 @@ Later you mention: *"By the way, we close from 15 to 19 February."* The agent ad
 
 You need:
 
-- **A Mac** with Python 3.9 or later (`python3 --version`) and git. Linux and Windows were not tried.
+- **A Mac** with Python 3.9 or later (`python3 --version`) and git. On Linux abrain's own tests pass, but nobody has used it there; Windows was not tried.
 - **Claude Code 2.1.295 or later**, because older versions ignore [the setting that stops a write when the check itself fails](https://code.claude.com/docs/en/hooks#block-the-action-when-a-hook-fails). Or **Codex**, in its command line or in the ChatGPT desktop app: [its IDE extension has no plugins](https://learn.chatgpt.com/docs/plugins).
 - **A Notion workspace where you are a member.** [Guests cannot connect an agent](https://developers.notion.com/guides/mcp/get-started-with-mcp#faqs).
 
@@ -57,7 +56,7 @@ claude plugin marketplace add alexbouchez/abrain
 claude plugin install abrain@alexbouchez
 ```
 
-The first line connects Notion, as [Notion's own page](https://developers.notion.com/guides/mcp/get-started-with-mcp#manual-setup) says. If `claude mcp list` already shows such a connection, keep it: its name is the one abrain will use. Then start `claude`, type `/mcp` and sign in to Notion.
+The first line connects Notion, as [Notion's own page](https://developers.notion.com/guides/mcp/get-started-with-mcp#manual-setup) says. If `claude mcp list` already shows such a connection, keep it: its name is the one abrain will use, unless your colleagues already have abrain, since [the name is the same for all](docs/guide.md#in-a-team). Then start `claude`, type `/mcp` and sign in to Notion.
 
 **The install may print a warning**: two hooks "may approve or rewrite" calls to Notion. [Claude Code says so](https://code.claude.com/docs/en/plugins/security#permissions-warning-after-you-install) because it cannot check what a hook does. These two make [the refusals](#what-it-refuses), and hold no code that approves or rewrites a call: see [`hooks/guard.py`](hooks/guard.py).
 
@@ -110,15 +109,15 @@ In Codex, `codex plugin marketplace upgrade alexbouchez`, then `/hooks` to trust
 
 ## What it refuses
 
-abrain checks each write before it reaches Notion. It refuses **a secret**, **an overwrite** of what the session has not just read, **an entity or a memory without a description**, and **a deletion** you did not agree to: Claude Code [asks you](https://code.claude.com/docs/en/hooks#pretooluse-decision-control), [Codex cannot](https://learn.chatgpt.com/docs/hooks#pretooluse), so you do it yourself in Notion.
+abrain checks each write before it reaches Notion. It refuses **a secret**, **an overwrite** of what the session has not just read, **an entity or a memory without a description**, **a change to a colleague's memory**, **a page opened to somebody** without a word on it or without having been read, and **a deletion** you did not agree to: Claude Code [asks you](https://code.claude.com/docs/en/hooks#pretooluse-decision-control), [Codex cannot](https://learn.chatgpt.com/docs/hooks#pretooluse), so you do it yourself in Notion.
 
 It says each time what would pass. It stops an agent's mistakes; it is not access control, and [some things get past](docs/limits.md#what-the-refusals-do-not-cover).
 
 ## Before you share it
 
-- **Whoever can open the three databases reads all of them**, and so does their agent, which [acts with that person's rights in Notion](https://www.notion.com/help/notion-mcp). [Showing someone less](docs/guide.md#give-someone-less) is done by hand, in Notion.
+- **Whoever can open the three databases reads all of them**, and so does their agent, which [acts with that person's rights in Notion](https://www.notion.com/help/notion-mcp). You can close it by default and [open it card by card](docs/guide.md#who-sees-what): the agent sorts what opens, and Notion holds the door.
 - **The agent writes without asking first.** Its instructions keep secrets out, and in a company's workspace pay, health, opinions about people and what was told in confidence. Only secrets are also checked by code. Read what each reply says was kept.
-- **A memory steers every colleague's agent.** Whoever can edit one can change what they all do.
+- **A memory steers every colleague's agent, and belongs to whoever made it.** Your colleagues' agents read yours, and leave you a comment when it should change. [In a team](docs/guide.md#whose-memory-it-is) says how. In the Notion app, whoever can edit it still can.
 
 [In a team](docs/guide.md#in-a-team) says how colleagues join. [Every day](docs/guide.md#every-day) says how the skill `dreaming` goes back over your conversations and puts the memories right; the setup offers to run it daily, and nothing does until you say yes.
 

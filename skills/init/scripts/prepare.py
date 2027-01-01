@@ -3,7 +3,8 @@
 
     prepare.py write <folder> --private | --public   puts the block, whose lines are given on the standard input, in the repository's files
     prepare.py query <Entities> <Memory>             the input of notion-query-data-sources that tries SQL
-    prepare.py guide --entities <id> …               the text of the page for agents without abrain
+    prepare.py guide --entities <id> <address> …     the text of the page for agents without abrain
+    prepare.py version                               the « Guide version » that this text bears
 
 Standard library only."""
 
@@ -27,7 +28,7 @@ import start  # noqa: E402
 
 BLOCK = r"%s\n.*?%s(?:\n|\Z)" % (repo_map.BEGIN, repo_map.END)
 OLD = r"^<!-- abrain setup v\d+ -->[ \t]*\n.*?^<!-- abrain setup end -->[ \t]*(?:\n|\Z)"  # the lines of 0.7.0
-OWN = ("**Our own organization** is %s, id %s. Its memories (closing days, rates, ways of working) apply to every project, linked or not: "
+OWN = ("**Our own organization** is [%s](%s). Its memories (closing days, rates, ways of working) apply to every project, linked or not: "
        "run the query on it too when you plan or quote.")
 IMPORT = re.compile(r"(?:^|\s)@(?:\./)?AGENTS\.md(?=\s|$)")
 
@@ -105,9 +106,10 @@ def write(folder, given, public):
         now[path] = without(OLD, now[path] if path == target else without(BLOCK, now[path]))
 
     if public:
-        if git("ls-files", "--", local.name).stdout:
+        kept_out = git("check-ignore", "-q", str(root / local.name)).returncode  # 0: git leaves it out; 1: git shows it, whatever .gitignore says of it before; else there is no git
+        if git("ls-files", "--", str(root / local.name)).stdout:
             sys.exit("%s is in git and this repository is public: it leaves git first (git rm --cached), on the person's yes." % local.name)
-        if git("check-ignore", "-q", local.name).returncode and local.name not in now[ignore].splitlines():
+        if kept_out == 1 or kept_out and local.name not in now[ignore].splitlines():  # as the last line, the one that git follows
             now[ignore] += ("\n" if now[ignore] and not now[ignore].endswith("\n") else "") + local.name + "\n"
         if was[agents] and not was[claude] and not was[nested] and not IMPORT.search(now[local]):
             now[local] = "@AGENTS.md\n\n" + now[local]  # beside a CLAUDE file, Claude Code reads AGENTS.md no more by itself: https://code.claude.com/docs/en/memory#agents-md
@@ -126,7 +128,7 @@ def write(folder, given, public):
             sys.exit("Nothing is written: %s is outside the repository, where others read it too. Make %s a file of the repository, then ask again." % (path, path.name))
         if "\0" in now[path]:
             sys.exit("Nothing is written: %s is not in UTF-8. Save it so, then ask again." % path.name)
-    for path in changed:
+    for path in sorted(changed, key=lambda path: path != ignore):  # stopped half-way, it leaves no file that git would show
         save(path, now[path])
     kept = {line for text in now.values() for line in text.splitlines()}
     gone = [line + "\n" for text in was.values() for line in text.splitlines() if line.strip() and line not in kept]
@@ -134,23 +136,36 @@ def write(folder, given, public):
     return "Written in %s:\n%s%s" % (", ".join(str(path.relative_to(root)) for path in changed), block, said) if changed else "Nothing to change."
 
 
-def query(entities, memory, sql=True):
+def query(entities, memory, sql=True, own=None):
     ids = [repo_map.notion_id(text) for text in (entities, memory)]
     if None in ids:
         sys.exit("One of the ids is not a Notion id.")
-    return [json.dumps({"data": call}, ensure_ascii=False) for call in start.query(repo_map.Workspace("", ids[0], ids[1], "", sql, None, []))]
+    return [json.dumps({"data": call}, ensure_ascii=False) for call in start.query(repo_map.Workspace("", ids[0], ids[1], "", sql, own, []))]
+
+
+def calls(entities, memory, own):
+    return [call.replace(start.PAGE, "PAGE_ID") for sql in (True, False) for call in query(entities, memory, sql, own)]
+
+
+def version():
+    """The plugin's, then the mark of the guide's own words, the same whatever fills them: a text changed without a new version is seen."""
+    page = (ROOT / "pages" / "index.md").read_text(encoding="utf-8")
+    return "%s-%s" % (hosts.PLUGIN["version"], hashlib.sha256("".join([page, OWN] + calls("0" * 32, "0" * 32, True)).encode("utf-8")).hexdigest()[:6])
 
 
 def guide(asked):
-    """pages/index.md with its placeholders filled. The ready query comes from the start text, which holds the one copy. After the version, the mark of our own
-    words, the same whatever fills them: a text changed without a new version is seen."""
-    def calls(entities, memory):
-        return [call.replace(start.PAGE, "PAGE_ID") for sql in (True, False) for call in query(entities, memory, sql)]
-    page, own = (ROOT / "pages" / "index.md").read_text(encoding="utf-8"), OWN % tuple(asked.own) if asked.own else ""
+    """pages/index.md with its placeholders filled. The ready query comes from the start text, which holds the one copy. What a person or an agent opens is a link,
+    which Notion shows by its title; an id stands in the calls alone."""
+    def address(given, source=""):
+        ident = repo_map.notion_id(re.sub(r"[?#].*", "", given))  # the view it opens is not the database
+        if not ident or ident == repo_map.notion_id(source):
+            sys.exit("« %s » is not the address of a page or of a database." % given)
+        return "https://app.notion.com/p/" + ident.replace("-", "")
+    page, own = (ROOT / "pages" / "index.md").read_text(encoding="utf-8"), OWN % (asked.own[0], address(asked.own[1])) if asked.own else ""
     types = asked.types if re.search(r"\brepository\b", asked.types) else asked.types + ", repository"  # every workspace has it, one that was prepared before it once « init » has run
-    mark = hashlib.sha256("".join([page, OWN] + calls("0" * 32, "0" * 32)).encode("utf-8")).hexdigest()[:6]
-    values = dict(zip(("QUERY", "ROWS_ENTITIES", "ROWS_MEMORY"), calls(asked.entities, asked.memory)), VERSION="%s-%s" % (hosts.PLUGIN["version"], mark), US_BLOCK=own,
-                  LOCAL_SENTENCE=asked.sentence, TYPES=types, TEMPLATE_ID=asked.template, ENTITIES_DS=asked.entities, MEMORY_DS=asked.memory, TASKS_DS=asked.tasks)
+    values = dict(zip(("QUERY", "ROWS_ENTITIES", "ROWS_MEMORY"), calls(asked.entities[0], asked.memory[0], asked.own)), VERSION=version(), US_BLOCK=own,
+                  LOCAL_SENTENCE=asked.sentence, TYPES=types, TEMPLATE_ID=asked.template, ENTITIES_DS=repo_map.notion_id(asked.entities[0]), MEMORY_DS=repo_map.notion_id(asked.memory[0]),
+                  ENTITIES=address(*reversed(asked.entities)), MEMORY=address(*reversed(asked.memory)), TASKS=address(asked.tasks))
     return re.sub(r"\{\{(\w+)\}\}", lambda found: values[found.group(1)], page)
 
 
@@ -165,14 +180,17 @@ def main():
     trying = commands.add_parser("query")
     trying.add_argument("entities")
     trying.add_argument("memory")
+    commands.add_parser("version")
     page = commands.add_parser("guide")
-    for name in ("entities", "memory", "tasks", "template", "types", "sentence"):
+    for name in ("entities", "memory"):
+        page.add_argument("--" + name, required=True, nargs=2, metavar=("<data source>", "<address of the database>"))
+    for name in ("tasks", "template", "types", "sentence"):
         page.add_argument("--" + name, required=True)
     page.add_argument("--own", nargs=2, metavar=("<name>", "<id>"))
     asked = parser.parse_args()
     for stream in (sys.stdin, sys.stdout):
         stream.reconfigure(encoding="utf-8")
-    print(write(asked.folder, sys.stdin.read(), asked.public) if asked.command == "write" else guide(asked) if asked.command == "guide" else query(asked.entities, asked.memory)[0])
+    print(write(asked.folder, sys.stdin.read(), asked.public) if asked.command == "write" else guide(asked) if asked.command == "guide" else version() if asked.command == "version" else query(asked.entities, asked.memory)[0])
 
 
 if __name__ == "__main__":

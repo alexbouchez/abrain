@@ -46,7 +46,7 @@
     ],
     "PostToolUse": [
       {
-        "matcher": "^mcp__.+__(notion_fetch|notion_query_data_sources|notion_create_pages)(_[0-9a-f]{12})?$",
+        "matcher": "^mcp__.+__(notion_fetch|notion_query_data_sources|notion_create_pages|notion_get_self|notion_get_users)(_[0-9a-f]{12})?$",
         "hooks": [
           {
             "type": "command",

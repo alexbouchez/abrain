@@ -1,6 +1,6 @@
 {
   "name": "abrain",
-  "version": "1.0.2",
+  "version": "1.1.0",
   "description": "What you and your agents know, kept in Notion as a graph of short pages: entities, their memories, and the links between them.",
   "homepage": "https://github.com/alexbouchez/abrain",
   "repository": "https://github.com/alexbouchez/abrain",

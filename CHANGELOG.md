@@ -1,5 +1,34 @@
 # Changelog
 
+## 1.1.0
+
+**A workspace that is already prepared: after the update, one person runs `/abrain:init Prepare our Notion.` once.** It adds the fields `Created by`, `External links` and `Access` where they are missing, on your yes, and writes the guide page again. The blocks of your repositories stay as they are. Until then abrain works as in 1.0.2, with nothing said of authors. Two exceptions. In a company on Notion's Free or Plus plan, the call that lists the memories is refused for want of the field, and the agent sends it again without. And if you had filled `Access` on an entity by hand, a new memory of that entity needs the field first.
+
+For a team:
+
+- **A memory belongs to the person whose agent made it**, as Notion records it in `Created by`. Before, any colleague's agent rewrote it, and took your taste for the company's rule. Now an agent knows which memories are another person's, says whose word it rests on, and leaves a comment there when one should change. abrain refuses the edit if it is tried all the same. abrain leaves a memory made by a robot, an import for instance, open to all. In a workspace without its own organization, where you are alone, nothing changes; in a company's, even of one person, the agent asks Notion once on each machine who you are. [How it works in a team](docs/guide.md#whose-memory-it-is).
+- **Open a client to a colleague, and nothing more.** A new skill, `access`: « Open Ostrel to Nora ». The agent reads the card and all its memories, shows you what would open and what stays closed, takes out the sentences that are not for them, and acts on your yes. It closes an access the same way. Notion holds the door, on a Business or Enterprise plan, once you have clicked a few rules that the agent gives you. [Who sees what](docs/guide.md#who-sees-what).
+- **What is private stays closed by itself.** On an open client, each new memory says whether it is open too. Money, health, pay and what was told in confidence stay closed, and so does what the agent doubts. abrain refuses a memory that does not say, and a page opened to somebody without having been read.
+- **Somebody leaves**: they go through what they wrote first, and take out what is personal. After that abrain lets the team correct their memories. [How a departure goes](docs/guide.md#somebody-leaves).
+- **A repository that a client or a subcontractor reads** is treated as a public one: `init` asks, and the names of your clients stay out of it.
+- **Every colleague updates**: an abrain of before does not see whose a memory is, and changes it.
+
+For everyone:
+
+- **An agent finds a card said in other words**, or in another language: « who does our bookkeeping? » finds « le comptable en ligne ». Notion's search matches words, and missed it more than half the time.
+- **Grouping memories shortens what the agent reads.** The list around a client gave every sub-memory on a line of its own, so that putting them under a theme saved nothing. It now gives the first level, with the names of those under each, and the same query on a memory gives what they say. On a client with 240 memories the list takes a quarter of the tokens. Where your Notion plan refuses that query, the list stays as it was.
+- **A study, a plan or a draft that will serve again is kept**, whole, marked « Proposed: » until you decide. It used to stay in the reply or in a file.
+- **What deserves an entity is said**: what stays itself while the facts about it change, has a life of its own, and that you deal with. The redesign of a site is told on the site.
+- **A memory says no more than you did.** A remark on one mail or one project used to become a rule for all of them, and an agent's idea your choice. It now stays with its case, unless you say « always » or « for all my projects ».
+- **External links**: a field of entities and memories for the pages of another Notion workspace on the same thing.
+- **The guide page for agents without abrain** names the databases and your organization with links that you can click, in place of ids. `init` also brings it up to date when you prepare a repository: it did so only when asked about the workspace.
+- **Before a page's links are written again, the agent opens the page.** The list was enough before, and it leaves out a page that you cannot open: that link would have gone. An empty answer from Notion no longer counts as a page read either.
+- **In a public repository, `CLAUDE.local.md` stays out of git** even when a later line of `.gitignore` shows it again. `init` saw the first line and left the file ready to be committed.
+- **An amount in dollars stays an amount.** Notion turned what lies between two « $ » of one line into a formula; the agent now writes them so that they show.
+- **The tests run on Linux too.** abrain itself has still not been used there.
+
+[What we tried, and what failed](docs/limits.md#what-we-tried). [How to update](README.md#update).
+
 ## 1.0.2
 
 - **Google Drive files show inside a page.** The skill `memory` now tells the agent how to put a private Drive file or folder in a Notion page so that it shows on screen, and when a plain link is enough. Before, most agents wrote an address that Notion shows as an empty block.
@@ -20,7 +49,7 @@
 
 - **The guide page for agents without abrain keeps what you wrote on it** when `init` updates it: below its last line, above its first one, or in a section of your own. In 1.0.0 an update replaced the whole page. The guide now always lists the type `repository`.
 - **abrain shows in Notion**: when `init` prepares a workspace, abrain's page, the guide, each `MEMORY` page and the views get one of Notion's icons, in purple (on screen, a view's tab stayed grey). It asks you to set those of the three databases. For a workspace already prepared, `/abrain:init Prepare our Notion.` adds the missing ones and leaves those you chose: [tried on one](docs/limits.md#what-we-tried).
-- **What a colleague with fewer rights sees**: [one trial with a second account](docs/limits.md#an-account-with-fewer-rights), and what to fill for [someone who should see some entities only](docs/guide.md#give-someone-less).
+- **What a colleague with fewer rights sees**: [one trial with a second account](docs/limits.md#an-account-with-fewer-rights), and what to fill for [someone who should see some entities only](docs/guide.md#who-sees-what).
 - **What was seen in Codex** is written down: [one short trial](docs/limits.md#what-we-tried), and [how its hooks can stop running](docs/limits.md#in-codex).
 
 [How to update](README.md#update).

@@ -4,24 +4,26 @@ This page is the guide of this workspace's memory, for an agent that works here 
 
 ## The three bases
 
-- **Entities** `{{ENTITIES_DS}}`: one row per thing known by name ({{TYPES}}). The row's page is its card: general information. Its field `Links` ties it to other entities and shows on both sides; `Access` says who has access to it, and says nothing when it is empty.
-- **Memory** `{{MEMORY_DS}}`: one row per subject learned or chosen, edited in place. `Entity` is the one it is kept with, `Links` the other entities it touches, `Parent` makes it a sub-memory of another memory.
-- **Tasks** `{{TASKS_DS}}`: what people have to do and no other tool holds.
+- [Entities]({{ENTITIES}}): one row per thing known by name ({{TYPES}}). The row's page is its card: general information. Its field `Links` ties it to other entities and shows on both sides.
+- [Memory]({{MEMORY}}): one row per subject learned or chosen, edited in place. `Entity` is the one it is kept with, `Links` the other entities it touches, `Parent` makes it a sub-memory of another memory, `Created by` is its author.
+- [Tasks]({{TASKS}}): what people have to do and no other tool holds.
 
-Every page of Entities and Memory has a `Description`, one sentence, so that you choose what to open without opening it.
+`Access`, in all three, lists the people a page is open to. The workspace may be closed by default: a page that you cannot see may exist, so say « nothing that I can open » rather than « nothing ».
+
+Every page of Entities and Memory has a `Description`, one sentence, so that you choose what to open without opening it, and `External links`: pages of other Notion workspaces on the same thing, each as `[title](address)`.
 
 {{US_BLOCK}}
 
 ## Read: see what is around a page, then open only what serves
 
 1. Find a first page: `notion-search` with the name of the thing.
-2. Run the query below with its id. Each line is one neighbour: type or kind, name, description, id.
+2. Run the query below with its id, the last 32 characters of its address, before any `?`. Each line is one neighbour: type or kind, name, description, id. « by user 1a2b3c4d5e6f » after the kind is the author of a memory, by the end of their id (`notion-get-users` names them): a fact or a decision in it holds for your work whoever wrote it, but a taste, a wish or a way of working is its author's alone, not your person's. A first line « Access » lists the people the card is open to, and « (closed: stays out of open pages) » marks the memories that are not open to the same people. « [sub-memories: …] » after a description names more precise memories under that one: when one of them may be about your case, run the query with the id of that line too.
 3. `fetch` only the pages whose description serves. Run the query again on a neighbour that matters: the query gives one step, not the neighbours of neighbours.
 4. Stop when you have the answer.
 
 The `MEMORY` sub-page of a card shows its list in the app only: a `fetch` shows you none of its memories. Use the query.
 
-`query-data-sources`, with your page id in `params`. Use this query rather than one of your own: a plain one misses the links and the sub-memories, and stops at 100 rows.
+`query-data-sources`, with your page id in `params`. Use this query rather than one of your own: a plain one misses the links, and stops at 100 rows.
 
 ```json
 {{QUERY}}
@@ -39,9 +41,12 @@ If the workspace refuses that query (its plan may), use these two calls. The pag
 
 ## Write a memory
 
-Write what was learned or chosen and is written nowhere else. First run the query on the entity it concerns and read what is there.
+Write what was learned or chosen and is written nowhere else. First run the query on the entity it concerns, then on the memory nearest to your subject when it has sub-memories, and read what is there.
 
-**The subject already has a memory: edit that page.** No second page for the new value: the old one stays in Notion's page history. `fetch` it, then make two calls, because fields sent together with the text are lost without an error. The fields go first: the description is what readers take, and an edit may stop half-way.
+**The subject already has a memory: `fetch` it and look whose it is**, before you write anything. Its author is in `Created by`, and `notion-get-self` says who your person is.
+
+- **Another person's**: only their agent changes it. Leave the page as it is, and say in a comment on it that mentions them, `notion-create-comment`, what would change and why. If `notion-get-users`, asked for that `user_id`, finds nobody, they have left: the page is the team's to correct, and keeps their name on what they said.
+- **Your person's, or without a `Created by`** (a robot made it, it is nobody's): edit that page. No second page for the new value: the old one stays in Notion's page history. Make two calls, because fields sent together with the text are lost without an error. The fields go first: the description is what readers take, and an edit may stop half-way.
 
 1. `update-page`, `"command": "update_properties"`: `Description`, and `Name` if it states what changed.
 2. `update-page`, `"command": "update_content"`: change the words the news makes wrong, and only these.
@@ -54,19 +59,21 @@ Write what was learned or chosen and is written nowhere else. First run the quer
 ```
 
 - `Name`: the subject alone, without the name of its entity.
+- `Access`, on a card that begins with the line « Access »: the same list when all of them may read all of the memory, else `[]`, closed. Closed in doubt, and for money and legal, people and pay, health and private life, what a client reserves, what was told in confidence. What you read in a closed page stays out of an open one, its title and links included.
 - `Entity` is the one thing it is most about. Put in `Links` every other entity it concerns: a name written only in the text is not linked. Leave out `Links` when there is none.
-- **Sub-memory**, when it makes one part of an existing memory more precise: add `"Parent": ["id of that memory"]`, and still fill `Entity`, with the parent's.
+- **Sub-memory**, when it makes one part of an existing memory more precise: add `"Parent": ["id of that memory"]`, and still fill `Entity`, with the parent's. That memory may be another person's.
 - **A relation is written whole.** To add a link to a page that has some, send the present ones and the new one together, or the others are lost.
 
 ## A new entity
 
-Search its name in Entities, then ask the person before making one. Several: one call after another, Notion has lost pages made at the same moment. `create-pages` in `{{ENTITIES_DS}}` with `"template_id": "{{TEMPLATE_ID}}"` (it brings the `MEMORY` sub-page) and the properties `Name`, `Description`, `Type`, `Links`; then add the card's text at the top of the page with `insert_content`.
+Search its name in Entities, then ask the person before making one. Several: one call after another, Notion has lost pages made at the same moment. `create-pages`, its parent `"data_source_id": "{{ENTITIES_DS}}"`, with `"template_id": "{{TEMPLATE_ID}}"` (it brings the `MEMORY` sub-page) and the properties `Name`, `Description`, `Type`, `Links`; then add the card's text at the top of the page with `insert_content`.
 
 ## What does not go here
 
 - A password, a code, a key, a card or account number: write where it is kept.
 - What is private to someone (pay, health, a judgement on them, what was told in confidence): ask the person where it goes.
 - A copy of what another tool holds (mail, calendar, files, code): write where it is.
+- A wiki, another base, a document that is not about one entity: beside the page « abrain », never in it.
 - Rules on how an agent must behave in a repository: they live in the repository.
 - A plain "yes, go ahead".
 

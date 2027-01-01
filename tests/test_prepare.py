@@ -5,11 +5,13 @@ import os
 import re
 import resource
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
@@ -218,6 +220,32 @@ class TestAPublicRepository(Repository):
         self.assertEqual((self.text("AGENTS.md"), self.text("CLAUDE.md"), self.text(".gitignore")), (RULES, "@AGENTS.md\n", "*.log\nCLAUDE.local.md\n"))
         self.assertNotIn("CLAUDE.local.md", subprocess.run(["git", "-C", str(self.root), "status", "--porcelain", "-uall"], capture_output=True, text=True, check=True).stdout)
 
+    def test_a_line_that_shows_it_to_git_again_is_answered(self):
+        """« ! » after the line that leaves it out: git followed the last one, and the file could be committed."""
+        for ignored in ("CLAUDE.local.md\n!CLAUDE.local.md\n", "*.md\n!CLAUDE*.md\n"):
+            with self.subTest(ignored):
+                self.setUp()
+                self.put(".gitignore", ignored)
+                self.written(public=True)
+                self.assertEqual(self.text(".gitignore"), ignored + "CLAUDE.local.md\n")
+                self.assertNotIn("CLAUDE.local.md", subprocess.run(["git", "-C", str(self.root), "status", "--porcelain", "-uall"], capture_output=True, text=True, check=True).stdout)
+
+    def test_from_a_folder_of_the_repository(self):
+        self.put("sub/notes.txt", "x\n")
+        self.put("sub/.gitignore", "CLAUDE.local.md\n")
+        self.assertEqual(prepare("write", str(self.root / "sub"), "--public", given=STUDIO, HOME=str(self.root), XDG_CONFIG_HOME=str(self.root), GIT_CONFIG_NOSYSTEM="1").returncode, 0)
+        self.assertEqual(self.text(".gitignore"), "CLAUDE.local.md\n")
+
+    def test_stopped_half_way_it_leaves_no_file_that_git_shows(self):
+        order = []
+        sys.path.insert(0, str(ROOT / "skills" / "init" / "scripts"))
+        self.addCleanup(sys.path.pop, 0)
+        import prepare as script
+        alone = dict(HOME=str(self.root), XDG_CONFIG_HOME=str(self.root), GIT_CONFIG_NOSYSTEM="1")  # a person's own git may ignore it already
+        with mock.patch.object(script, "save", lambda path, text: order.append(path.name)), mock.patch.dict(os.environ, alone):
+            script.write(str(self.root), STUDIO, True)
+        self.assertEqual(order, [".gitignore", "CLAUDE.local.md"])
+
     def test_an_agents_md_alone_is_still_read_by_claude_code(self):
         self.put("AGENTS.md", RULES)
         self.put(".gitignore", "*.local.md\n")
@@ -295,35 +323,53 @@ class TestAPublicRepository(Repository):
 class TestTheReadyQuery(unittest.TestCase):
     """One copy, in the start text; the others are made from it."""
 
-    CALLS = [json.loads(json.dumps(start.query(repo_map.Workspace("", ident(1), ident(2), "", sql, None, [])))) for sql in (True, False)]
+    CALLS, SHARED = ([json.loads(json.dumps(start.query(repo_map.Workspace("", ident(1), ident(2), "", sql, own, [])))) for sql in (True, False)] for own in (None, True))
+    IDS = ["--entities", ident(1), "https://app.notion.com/p/" + "7" * 32, "--memory", ident(2), "https://app.notion.com/p/%s?v=%s" % ("8" * 32, "0" * 32), "--tasks", "https://app.notion.com/p/" + "9" * 32]
 
     @unittest.skipUnless((ROOT / ".git").exists(), "git says which files are of the repository")
     def test_it_stands_in_one_file(self):
         listed = subprocess.run(["git", "ls-files", "--cached", "--others", "--exclude-standard"], cwd=str(ROOT), capture_output=True, text=True, check=True).stdout.splitlines()
-        self.assertEqual([name for name in listed if (ROOT / name).is_file() and "group_concat(" + "coalesce" in (ROOT / name).read_text(encoding="utf-8")], ["hooks/start.py"])
+        self.assertEqual([name for name in listed if (ROOT / name).is_file() and "[sub-memories: " + "'||" in (ROOT / name).read_text(encoding="utf-8")], ["hooks/start.py"])
 
     def test_the_one_that_tries_sql(self):
         self.assertEqual([json.loads(prepare("query", ident(1), "collection://" + ident(2)).stdout)["data"]], self.CALLS[0])
 
     def test_the_page_for_agents_without_abrain(self):
-        ids = ["--entities", ident(1), "--memory", ident(2), "--tasks", ident(3), "--template", ident(6), "--types", "organization, person", "--sentence", "Read this first."]
-        page = prepare("guide", *ids, "--own", "Moulin Bleu Studio", ident(4)).stdout
+        ids = self.IDS + ["--template", ident(6), "--types", "organization, person", "--sentence", "Read this first."]
+        calls = lambda page: [json.loads(call)["data"] for call in re.findall(r"```json\n(\{\"data\".*?)\n```", page, re.DOTALL)]  # noqa: E731
+        as_told = lambda given: json.loads(json.dumps(given[0] + given[1]).replace(start.PAGE, "PAGE_ID"))  # noqa: E731
+        page, alone = prepare("guide", *ids, "--own", "Moulin Bleu Studio", ident(4)).stdout, prepare("guide", *ids).stdout
         self.assertNotIn("{{", page)
-        calls = [json.loads(call)["data"] for call in re.findall(r"```json\n(\{\"data\".*?)\n```", page, re.DOTALL)]
-        self.assertEqual(calls, json.loads(json.dumps(self.CALLS[0] + self.CALLS[1]).replace(start.PAGE, "PAGE_ID")))
-        self.assertIn("**Our own organization** is Moulin Bleu Studio, id %s." % ident(4), page)
-        self.assertNotIn("Our own organization", prepare("guide", *ids).stdout)
-        self.assertIn("not a Notion id", prepare("guide", *(["--entities", "none"] + ids[2:])).stderr)
+        self.assertEqual((calls(page), calls(alone)), (as_told(self.SHARED), as_told(self.CALLS)))
+        self.assertNotIn("Our own organization", alone)
+        self.assertIn("not a Notion id", prepare("guide", *(["--entities", "none", "8" * 32] + ids[3:])).stderr)
+
+    def test_the_guide_page_names_what_it_speaks_of_with_links(self):
+        """For a person to click and an agent to follow; an id stands in the calls alone."""
+        page = prepare("guide", *self.IDS, "--template", ident(6), "--types", "person", "--sentence", "Read.", "--own", "Moulin Bleu Studio", "https://app.notion.com/p/" + "4" * 32).stdout
+        for name, digit in (("Entities", 7), ("Memory", 8), ("Tasks", 9), ("Moulin Bleu Studio", 4)):
+            self.assertIn("[%s](https://app.notion.com/p/%s)" % (name, str(digit) * 32), page)
+        prose = re.sub(r"(?s)```.*?```|`\"(?:template|data_source)_id\": \"[^\"]*\"`|\]\(.*?\)", "", page)
+        self.assertEqual(repo_map.notion_ids(prose), [])
+        for wrong in ("no address", "collection://" + ident(1)):
+            done = prepare("guide", "--entities", ident(1), wrong, *(self.IDS[3:] + ["--template", ident(6), "--types", "person", "--sentence", "Read."]))
+            self.assertEqual((done.returncode, done.stdout), (1, ""))
+            self.assertIn("is not the address", done.stderr)
+
+    def test_the_version_is_that_of_the_page(self):
+        """What init compares with the page there is, before it makes one."""
+        said = prepare("version").stdout.strip()
+        self.assertIn("Guide version %s.*" % said, prepare("guide", *self.IDS, "--template", ident(6), "--types", "person", "--sentence", "Read.").stdout)
 
     def test_the_guide_page_lists_the_repositories_whatever_the_types_given(self):
         """A workspace prepared before that type had it added later: the page went on without it."""
-        ids = ["--entities", ident(1), "--memory", ident(2), "--tasks", ident(3), "--template", ident(4), "--sentence", "Read this first."]
+        ids = self.IDS + ["--template", ident(4), "--sentence", "Read this first."]
         for given, listed in (("organization, person, mission", "(organization, person, mission, repository)"), ("organization, repository, deal", "(organization, repository, deal)")):
             self.assertIn(listed, prepare("guide", *ids, "--types", given).stdout)
 
     def test_the_guide_page_says_where_it_begins_and_ends(self):
         """An update writes again what is between the two lines, and leaves what people wrote around them."""
-        lines = prepare("guide", "--entities", ident(1), "--memory", ident(2), "--tasks", ident(3), "--template", ident(4), "--types", "organization", "--sentence", "Read this first.").stdout.strip().split("\n")
+        lines = prepare("guide", *self.IDS, "--template", ident(4), "--types", "organization", "--sentence", "Read this first.").stdout.strip().split("\n")
         self.assertRegex(lines[0], r"^\*Read this first\. .*Guide version \d+\.\d+\.\d+-[0-9a-f]{6}.*\*$")
         self.assertRegex(lines[-1], r"^\*End of abrain's guide.*\*$")
         self.assertEqual(sum("Guide version" in line for line in lines), 1)
@@ -334,15 +380,15 @@ class TestTheReadyQuery(unittest.TestCase):
     def test_the_guide_page_says_when_its_text_has_changed(self):
         """The same words filled otherwise are the same guide; other words are another, though the plugin keeps its number."""
         def version(*more, of=ROOT):
-            words = [part for pair in dict({"--entities": ident(1), "--memory": ident(2), "--tasks": ident(3), "--template": ident(6), "--types": "person", "--sentence": "Read this."}, **dict(more)).items() for part in pair]
+            words = self.IDS + [part for pair in dict({"--template": ident(6), "--types": "person", "--sentence": "Read this."}, **dict(more)).items() for part in pair]
             done = subprocess.run([sys.executable, "-I", "-B", str(of / "skills/init/scripts/prepare.py"), "guide"] + words, capture_output=True, text=True)
             return re.search(r"Guide version (\S+)\.", done.stdout).group(1)
-        self.assertEqual(version(), version(("--entities", ident(7)), ("--types", "organization, person"), ("--sentence", "À lire d'abord.")))
+        self.assertEqual(version(), version(("--template", ident(7)), ("--types", "organization, person"), ("--sentence", "À lire d'abord.")))
         with tempfile.TemporaryDirectory() as folder:
             copy = Path(folder) / "plugin"
             shutil.copytree(ROOT, copy, ignore=shutil.ignore_patterns(".git", "tests", "docs"))
             self.assertEqual(version(of=copy), version())
-            for name, old, new in (("pages/index.md", "Stop when", "End when"), ("hooks/start.py", "'NO TYPE'", "'NONE'"), ("skills/init/scripts/prepare.py", "ways of working", "habits")):
+            for name, old, new in (("pages/index.md", "Stop when", "End when"), ("hooks/start.py", "'parent memory'", "'above'"), ("skills/init/scripts/prepare.py", "ways of working", "habits")):
                 with self.subTest(name):
                     text = (copy / name).read_text(encoding="utf-8")
                     (copy / name).write_text(text.replace(old, new), encoding="utf-8")
@@ -362,7 +408,7 @@ class TestTheTexts(unittest.TestCase):
         for line in re.findall(r"(?m)^\{\"data\".*$", (ROOT / "skills/init/references/workspace.md").read_text(encoding="utf-8")):
             asked = json.loads(line)["data"]
             looked[re.search(r"<(\w+)>", asked["data_source_url"]).group(1)] = set(asked["filter_properties"])
-        self.assertEqual({base: len(names) for base, names in looked.items()}, {"ENTITIES": 24, "MEMORY": 11, "TASKS": 4})
+        self.assertEqual({base: len(names) for base, names in looked.items()}, {"ENTITIES": 25, "MEMORY": 14, "TASKS": 5})
         self.assertEqual({base: names for base, names in made.items() if names}, looked)
 
     def test_the_query_of_the_dreaming_asks_for_fields_that_exist(self):
@@ -373,6 +419,27 @@ class TestTheTexts(unittest.TestCase):
             filtered = [one["property"] for one in call["filter"]["filters"]]
             self.assertEqual(filtered, ["Modified by", "Modified"])  # this person's pages alone, since the last run
             self.assertLessEqual(set(call["filter_properties"] + filtered), set(checked[base]["filter_properties"]))
+
+    def test_the_queries_of_the_skills_run(self):
+        """Those an agent copies, on a base with the fields that the calls of « init » make: a card said in other words, a card's memories, all that names a person, what a person wrote."""
+        base, seen = sqlite3.connect(":memory:"), []
+        self.addCleanup(base.close)
+        rows = {"Entities": ("Dorvane", "Le comptable en ligne, à Évry.", "organization", None), "Memory": ("Terms", None, None, '["user://%s"]' % ident("b"))}
+        for path in sorted((ROOT / "skills").rglob("*.md")):
+            for line in re.findall(r"(?m)^\{\"data\": \{\"mode\": \"sql\".*$", path.read_text(encoding="utf-8")):
+                call = json.loads(line)["data"]
+                named, = re.findall(r"FROM \[collection://<(\w+)>\]", call["query"])
+                self.assertEqual(call["data_source_urls"], ["collection://<%s>" % named])
+                name = "Memory" if named == "base" else named
+                base.execute('DROP TABLE IF EXISTS "collection://<%s>"' % named)
+                base.execute('CREATE TABLE "collection://<%s>" (url, Name, Description, Type, Access, Entity, "Created by")' % named)
+                base.execute('INSERT INTO "collection://<%s>" VALUES (?,?,?,?,?,?,?)' % named, ("https://app.notion.com/p/" + "7" * 32,) + rows[name] + ('["https://app.notion.com/p/%s"]' % ("5" * 32), "notion_user-" + ident("b")))
+                for param in call.get("params") and ("5" * 32, ident("b")) or ("",):
+                    seen.append((path.parent.parent.name if path.parent.name == "references" else path.parent.name, base.execute(call["query"], (param,) if call.get("params") else ()).fetchone()))
+        found = [(skill, count, pages) for skill, (count, pages) in seen if count]
+        self.assertEqual([(skill, count) for skill, count, _pages in found], [("access", 1), ("access", 1), ("access", 1), ("memory", 1)])
+        self.assertEqual(found[-1][2], "organization | Dorvane | Le comptable en ligne, à Évry. | " + "7" * 32)
+        self.assertTrue(all("7" * 32 in pages for _skill, _count, pages in found))
 
     def test_every_type_is_offered_and_has_its_view(self):
         calls, offered, entity = ((ROOT / "skills" / name).read_text(encoding="utf-8") for name in ("init/references/notion-calls.md", "init/references/workspace.md", "memory/references/entity.md"))

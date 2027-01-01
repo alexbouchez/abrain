@@ -73,7 +73,7 @@
     ],
     "PostToolUse": [
       {
-        "matcher": "^mcp__.+__(notion-fetch|notion-query-data-sources|notion-create-pages)$",
+        "matcher": "^mcp__.+__(notion-fetch|notion-query-data-sources|notion-create-pages|notion-get-self|notion-get-users)$",
         "hooks": [
           {
             "type": "command",

@@ -15,9 +15,13 @@ The `Origin` of a memory that you make is the conversation it comes from, not yo
 
 How far the conversations were read, and each question asked, with its answer once it is given. One without an answer still waits in the run that asked it: do not ask it again. Your caller says where it is kept; otherwise it is `~/.local/state/abrain/dreaming.md`.
 
+## The entities of the day
+
+Put to the test of `entity.md` in `abrain:memory` those made since the last run, and any that has no memory and no tie. In the one that received the most memories, look for a subject that passes it by itself. Ask at most one question a run, as « Starting it » words it. A no is kept with the other answers.
+
 ## Merging two memories
 
-In this order, a stop half-way loses nothing:
+Both are this person's, or nobody's, and open to the same people: two authors keep a memory each, and a comment on the other's says what does not agree. In this order, a stop half-way loses nothing:
 
 1. Fetch both again. Leave them if one has changed since you compared them, or if a description begins with « Merged into ».
 2. Bring into the page kept every fact, reason and link that only the other holds, its `Entity` among the links when it differs. The sub-memories of the other get the page kept as `Parent`; if the page kept is one of them, it first takes the other's own `Parent`, or none.

@@ -156,6 +156,7 @@ class TestTheRecipePasses(Case):
         yield "notion-update-page", {"page_id": ident("f"), "command": "update_content", "allow_async": False, "content_updates": [{"old_str": "a polariser", "new_str": "a polariser and a blue bowl"}]}, {"page_id": ident("f")}
         yield "notion-update-page", fields(ident("f"), Name="How the tableware is shot", Description="On a white table, light from the right.", Last_session="0b0b2c3e", Last_repo="spring-films"), {"page_id": ident("f")}
         yield "notion-query-data-sources", ready, {"results": [{"around": "project | Ostrel spring catalogue | The films of spring. | " + "6" * 32}], "has_more": False}
+        yield "notion-fetch", {"id": CLIENT}, fetched(CLIENT)
         yield "notion-update-page", fields(CLIENT, Links=[PROJECT, STUDIO_PAGE]), {"page_id": CLIENT}
         for call in start.query(start.repo_map.read(str(self.folder)).workspaces[0]._replace(sql=False)):
             yield "notion-query-data-sources", {"data": call}, {"results": []}
@@ -439,12 +440,11 @@ class TestAnOverwrite(Case):
         self.passes("notion-update-page", self.REPLACE)
 
     def test_a_relation_shown_long_ago(self):
-        for shown in (lambda: self.reads(CLIENT), lambda: self.asked(CLIENT, self.AROUND)):
-            shown()
-            self.later(3600)
-            self.refused("notion-update-page", fields(Links=[PROJECT]), "« Links »", "etch", "its present links")
-            shown()
-            self.passes("notion-update-page", fields(Links=[PROJECT]))
+        self.reads(CLIENT)
+        self.later(3600)
+        self.refused("notion-update-page", fields(Links=[PROJECT]), "« Links »", "etch", "its present links")
+        self.reads(CLIENT)
+        self.passes("notion-update-page", fields(Links=[PROJECT]))
 
     def test_a_reading_counts_for_a_few_minutes_and_only_with_its_time(self):
         self.reads(CLIENT)
@@ -489,26 +489,22 @@ class TestAnOverwrite(Case):
                     self.assertTrue(self.before("claude", "notion-update-page", {"page_id": MADE, "command": "update_properties", "properties": {name: value}})[0] == "refused")
         self.refused("notion-update-page", fields(Links=[PROJECT]), "« Links »", "etch", "its present links")
 
-    def asked(self, page, answer, sql=True, base=0, **more):
+    def asked(self, page, answer, sql=True, base=0, me="", **more):
         """The ready query sent for this page, and this answer."""
-        call = start.query(start.repo_map.read(str(self.folder)).workspaces[base]._replace(sql=sql))
+        call = start.query(start.repo_map.read(str(self.folder)).workspaces[base]._replace(sql=sql), me)
         for host in HOSTS:
             for one in call:
                 self.after(host, "notion-query-data-sources", json.loads(json.dumps({"data": dict(one, **more)}).replace(start.PAGE, page.replace("-", ""))), answer)
 
     AROUND = {"results": [{"around": "project | Ostrel spring catalogue | The films of spring. | " + "6" * 32}], "has_more": False}
 
-    def test_the_ready_query_is_enough_for_a_relation_and_not_for_a_text(self):
-        self.asked(MADE, self.AROUND)
-        for name in ("Links", "Entity", "Parent", "Sub-memories"):
-            self.passes("notion-update-page", fields(MADE, **{name: [CLIENT]}))
-        self.refused("notion-update-page", dict(self.REPLACE, page_id=MADE), "has not been read")
-
-    def test_an_answer_with_nothing_in_it_shows_nothing(self):
-        """It says « no such page » as well: one asked in the base of another workspace."""
-        self.asked(CLIENT, {"results": [{"around": None}], "has_more": False})
-        self.asked(CLIENT, "Error: result (57,182 characters) exceeds maximum allowed tokens. Output has been saved to /tmp/x.txt.")
-        self.refused("notion-update-page", fields(CLIENT, Links=[PROJECT]), "« Links »", "etch")
+    def test_the_ready_query_shows_no_link_whole(self):
+        """It leaves out a linked page that this person cannot open, or that is in the Trash: links written from its lines would take that one away."""
+        for me in ("", ident("a")):
+            self.asked(CLIENT, self.AROUND, me=me)
+            for name in ("Links", "Entity", "Parent", "Sub-memories"):
+                self.refused("notion-update-page", fields(CLIENT, **{name: [PROJECT]}), "« %s »" % name, "etch")
+            self.refused("notion-update-page", self.REPLACE, "has not been read")
         self.reads(CLIENT)
         self.passes("notion-update-page", fields(CLIENT, Links=[PROJECT]))
 
@@ -533,7 +529,6 @@ class TestAnOverwrite(Case):
                              (listing % ", \"Description\"", dict(row, Description=json.dumps({"url": address(CLIENT), "Links": []})))):
             for host in HOSTS:
                 self.after(host, "notion-query-data-sources", {"data": {"mode": "sql", "data_source_urls": ["collection://" + MEMORY], "params": [CLIENT], "query": query}}, {"results": [shown]})
-        self.asked(CLIENT, self.AROUND, query=start.AROUND[:-9])  # not the ready query any more
         self.refused("notion-update-page", fields(CLIENT, Links=[PROJECT]), "« Links »")
         self.refused("notion-update-page", fields(MADE, Entity=[CLIENT]), "« Entity »")
 
@@ -592,6 +587,14 @@ class TestAnOverwrite(Case):
         for host in HOSTS:  # a long page the host kept in a file, for the agent to read there
             self.after(host, "notion-fetch", {"id": CLIENT}, "Error: result (57,182 characters) exceeds maximum allowed tokens. Output has been saved to /tmp/x.txt.")
         self.passes("notion-update-page", self.REPLACE)
+
+    def test_a_fetch_with_nothing_in_it(self):
+        for nothing in ({}, "", " ", [], None, {"title": "Ostrel Ceramics", "url": address(CLIENT)}, dict(fetched(CLIENT), text="")):
+            with self.subTest(nothing):
+                for host in HOSTS:
+                    self.after(host, "notion-fetch", {"id": CLIENT}, nothing)
+                self.refused("notion-update-page", self.REPLACE, "has not been read")
+                self.refused("notion-update-page", fields(Links=[PROJECT]), "« Links »")
 
     def test_a_fetch_that_says_it_left_something_out(self):
         """« Before relying on page content, check truncated, unknown_block_count », says Notion's tool: its fields are there, its text is not."""
@@ -992,9 +995,9 @@ class TestWhenItFails(Case):
     def test_the_old_files_go(self):
         old, recent = (Path(self.data) / "read" / name for name in ("old", "recent"))
         self.reads(CLIENT)
-        for file, minutes in ((old, guard.SHOWN_MINUTES + 1), (recent, guard.SHOWN_MINUTES - 1)):
+        for file, hours in ((old, 25), (recent, 23)):
             file.write_text("x")
-            os.utime(file, (time.time() - minutes * 60,) * 2)
+            os.utime(file, (time.time() - hours * 3600,) * 2)
         self.reads(CLIENT, session="another")
         self.assertEqual((old.exists(), recent.exists()), (False, True))
 
@@ -1003,6 +1006,192 @@ class TestWhenItFails(Case):
         for path in Path(self.data).rglob("*"):
             if path.is_file():
                 self.assertRegex(path.read_text(encoding="utf-8"), r"\A(\s*%s page \d+\s*)+\Z" % CLIENT)
+
+
+class TestAnotherPersonsMemory(Case):
+    """A memory belongs to whoever made it, as Notion says: only their agent changes it. The person is the one that notion-get-self named, once."""
+    ME, OTHER = "aaaaaaaa-aaaa-" + ident("a")[14:], "aaaaaaaa-aaaa-" + ident("b")[14:]  # Notion begins the ids of accounts made on one day alike
+    CHANGES = (("notion-update-page", {"command": "update_properties", "properties": {"Description": "60 days."}}), ("notion-update-page", {"command": "update_content", "content_updates": [{"old_str": "45", "new_str": "60"}]}),
+               ("notion-update-page", {"command": "replace_content", "new_str": "60 days."}), ("notion-move-pages", {"new_parent": {"type": "workspace"}}), ("notion-delete-pages", {"user_confirmed": True}), ("notion-restore-version", {"time": "2026-12-30T10:00:00Z"}),
+               ("notion-resolve-suggested-edit", {"action": "accept"}))
+
+    def of(self, author, base=MEMORY, discussions=""):
+        """What a fetch gives of a memory of theirs; Notion leaves a robot's « Created by » out."""
+        answer = fetched(MADE, "Payment terms", base)
+        said = json.dumps(dict({"Created by": "user://" + author} if author else {}, Description="45 days.", Name="Payment terms", url=address(MADE)), separators=(",", ":"))
+        return dict(answer, text=re.sub(r"\{.*\}", lambda _: said, answer["text"]).replace("<ancestor-path>", discussions + "<ancestor-path>"))
+
+    def signed_in(self, user=ME, host_asked=HOSTS, **more):
+        for host in host_asked:
+            self.after(host, "notion-get-self", {}, {"workspace": {"id": ELSEWHERE, "name": "Moulin Bleu Studio"}, "user": {"type": "person", "id": user, "name": "Nora Quill"}}, **more)
+
+    def shown(self, author, **more):
+        for host in HOSTS:
+            self.after(host, "notion-fetch", {"id": address(MADE)}, self.of(author, **more))
+
+    def changes(self):
+        named = {"notion-move-pages": "page_or_database_ids", "notion-delete-pages": "page_ids", "notion-restore-version": "page", "notion-resolve-suggested-edit": "suggested_edit_url"}
+        for tool, given in self.CHANGES:
+            field = named.get(tool, "page_id")
+            yield tool, dict(given, **{field: [MADE] if field.endswith("ids") else "discussion://%s/%s/%s" % (MADE, MADE, ELSEWHERE) if "suggested" in field else MADE})
+
+    def test_no_change_to_it_passes_and_the_way_is_said(self):
+        self.signed_in()
+        for discussions in ("", '<page-discussions discussion-count="1">\nIs it still 45 days?\n</page-discussions>\n\n'):
+            self.shown(self.OTHER, discussions=discussions)
+            for tool, given in self.changes():
+                self.refused(tool, given, "the memory of another person", self.OTHER, "notion-create-comment")
+
+    def test_a_comment_a_suggestion_and_a_memory_beside_it_pass(self):
+        self.signed_in()
+        self.shown(self.OTHER)
+        for tool, given in (("notion-create-comment", {"page_id": MADE, "markdown": "60 days now."}), ("notion-create-suggested-edit", {"page_id": MADE, "old_text": "45", "new_text": "60"}), ("notion-duplicate-page", {"page_id": MADE}),
+                            ("notion-create-pages", {"parent": {"data_source_id": MEMORY}, "pages": [{"properties": dict(DESCRIBED, Parent=[MADE])}]}), ("notion-update-page", {"page_id": CLIENT, "command": "update_properties", "properties": {"Description": "Tableware."}})):
+            self.passes(tool, given)
+
+    def test_ones_own_a_robots_and_what_is_no_memory_pass(self):
+        self.signed_in()
+        for author, base in ((self.ME, MEMORY), (None, MEMORY), (self.OTHER, ENTITIES), (self.OTHER, ELSEWHERE)):
+            with self.subTest(author, base=base):
+                self.shown(author, base=base)
+                for tool, given in list(self.changes())[:4]:
+                    self.passes(tool, given)
+                shutil.rmtree(Path(self.data, "read"))
+
+    def test_the_ready_query_and_rows_say_whose_it_is(self):
+        self.signed_in()
+        change = {"page_id": MADE, "command": "update_properties", "properties": {"Description": "60 days."}}
+        line = "memory of Ostrel Ceramics by user %s | Payment terms | 45 days, said | by user %s [sub-memories: Deposit | late; Reminders] | %s" % (self.OTHER[-12:], self.ME[-12:], MADE.replace("-", ""))
+        for answer, asked in (({"results": [{"around": "organization | Ostrel Ceramics | Tableware. | %s\n%s" % (CLIENT.replace("-", ""), line)}]}, {"mode": "sql", "query": "…"}),
+                              ({"results": [{"Name": "Payment terms", "Created by": "user://" + self.OTHER, "url": address(MADE)}]}, {"mode": "rows", "data_source_url": "collection://" + MEMORY})):
+            self.passes("notion-update-page", change)
+            for host in HOSTS:
+                self.after(host, "notion-query-data-sources", {"data": asked}, answer)
+            self.refused("notion-update-page", change, "another person", self.OTHER[-12:])
+            shutil.rmtree(Path(self.data, "read"))
+
+    def test_who_the_person_is_is_asked_once_where_colleagues_write(self):
+        self.shown(self.ME)
+        change = {"page_id": MADE, "command": "update_content", "content_updates": [{"old_str": "45", "new_str": "60"}]}
+        self.refused("notion-update-page", change, "notion-get-self, once on this machine")
+        self.signed_in()
+        self.passes("notion-update-page", change)
+        for host in HOSTS:  # another session, another day
+            self.after(host, "notion-fetch", {"id": MADE}, self.of(self.ME), session="s2")
+        self.passes("notion-update-page", change, session="s2")
+
+    def test_who_the_person_is_is_asked_under_another_name_of_the_connection_too(self):
+        """A colleague may have named the connection otherwise than the block: the memory is known by its base."""
+        change = {"page_id": MADE, "command": "update_content", "content_updates": [{"old_str": "45", "new_str": "60"}]}
+        for host in HOSTS:
+            self.after(host, "notion-fetch", {"id": address(MADE)}, self.of(self.OTHER), tool_name=hosts.tool_name(host, "notion-perso", "notion-fetch"))
+            with self.subTest(host):
+                self.assertIn("notion-get-self, once on this machine", json.dumps(self.before(host, "notion-update-page", change, tool_name=hosts.tool_name(host, "notion-perso", "notion-update-page"))))
+
+    def test_a_person_alone_is_asked_nothing(self):
+        """A workspace without its own organization has no colleagues; where the person is known, another's memory is refused all the same."""
+        (self.folder / "AGENTS.md").write_text(re.sub("  - Own organization: .*\n", "", self.text), encoding="utf-8")
+        change = {"page_id": MADE, "command": "update_content", "content_updates": [{"old_str": "45", "new_str": "60"}]}
+        self.shown(self.ME)
+        self.passes("notion-update-page", change)
+        self.signed_in(self.OTHER)
+        self.refused("notion-update-page", change, "another person")
+
+    def test_the_person_is_that_of_the_connection_and_the_last_one_counts(self):
+        self.shown(self.ME)
+        change = {"page_id": MADE, "command": "update_content", "content_updates": [{"old_str": "45", "new_str": "60"}]}
+        for host in HOSTS:
+            self.after(host, "notion-get-self", {}, {"user": {"type": "person", "id": self.OTHER}}, tool_name=hosts.tool_name(host, "guild", "notion-get-self"))
+        self.refused("notion-update-page", change, "cannot be told yet")
+        self.signed_in(self.OTHER)
+        self.refused("notion-update-page", change, "another person")
+        self.signed_in()
+        self.passes("notion-update-page", change)
+
+    def test_the_person_is_kept_from_a_folder_without_a_block(self):
+        """A workspace is prepared from any folder: it is there that « init » asks."""
+        self.shown(self.ME)
+        (self.folder / "AGENTS.md").write_text("# Agents\n", encoding="utf-8")
+        self.signed_in()
+        (self.folder / "AGENTS.md").write_text(self.text, encoding="utf-8")
+        self.passes("notion-update-page", {"page_id": MADE, "command": "update_content", "content_updates": [{"old_str": "45", "new_str": "60"}]})
+
+    def test_who_may_open_it_is_no_word_of_its_author(self):
+        """« Access » alone: whoever opens a card opens the memories of others that are kept with it."""
+        self.signed_in()
+        self.shown(self.OTHER)
+        self.passes("notion-update-page", fields(MADE, Access=["user://" + self.ME]))
+        self.refused("notion-update-page", fields(MADE, Access=[], Description="60 days."), "another person")
+
+    def test_the_memory_of_somebody_who_has_left_is_the_teams(self):
+        """Notion finds nobody under their whole id, in this workspace. An answer that is cut, empty or about somebody else proves nothing."""
+        change, nobody = fields(MADE, Description="60 days."), {"results": [], "has_more": False}
+        for asked, answer in (({"user_id": self.OTHER}, {"results": [{"type": "person", "id": self.OTHER, "name": "Alix"}], "has_more": False}), ({"user_id": self.OTHER[-12:]}, nobody), ({"query": "Alix"}, nobody),
+                              ({}, nobody), ({"user_id": self.ME}, nobody), ({"user_id": self.OTHER}, {"results": [], "has_more": True}), ({"user_id": self.OTHER}, {}), ({"user_id": self.OTHER}, "not found")):
+            with self.subTest(asked, answer=answer):
+                self.signed_in()
+                self.shown(self.OTHER)
+                for host in HOSTS:
+                    self.after(host, "notion-get-users", asked, answer)
+                self.refused("notion-update-page", change, "another person", "whole user_id")
+                shutil.rmtree(self.data)
+        self.signed_in()
+        self.shown(self.OTHER)
+        for host in HOSTS:
+            self.after(host, "notion-get-users", {"user_id": self.OTHER}, nobody)
+        self.passes("notion-update-page", change)
+
+    def test_what_a_page_holds_is_not_its_author(self):
+        """A text or a description that looks like the field names nobody."""
+        self.signed_in()
+        field = '"Created by":"user://%s"' % self.OTHER
+        for answer in (dict(self.of(None), text=self.of(None)["text"].replace("Text.", field)), dict(self.of(None), text=self.of(None)["text"].replace("45 days.", json.dumps(field)[1:-1]))):
+            for host in HOSTS:
+                self.after(host, "notion-fetch", {"id": MADE}, answer)
+            self.passes("notion-update-page", {"page_id": MADE, "command": "update_content", "content_updates": [{"old_str": "45", "new_str": "60"}]})
+
+
+class TestAnOpenCard(Case):
+    """A memory kept with a card that is open to some people says whether they may read it."""
+    PEOPLE = '["user://%s"]' % ident("b")
+
+    def opened(self, page=CLIENT):
+        line = "Access | a new memory here repeats this list, or says [] | %s | %s\nmemory | Access | who has access | %s" % (self.PEOPLE, page.replace("-", ""), PROJECT.replace("-", ""))
+        for host in HOSTS:
+            self.after(host, "notion-query-data-sources", {"data": {"mode": "sql", "query": "…"}}, {"results": [{"around": line}]})
+
+    def test_it_says_so(self):
+        kept = lambda **more: create({"properties": dict(DESCRIBED, Entity=[CLIENT], **more)})  # noqa: E731
+        self.passes("notion-create-pages", kept())  # nobody has filled « Access », or nobody has asked about this card
+        self.opened()
+        self.refused("notion-create-pages", kept(), "« Ostrel Ceramics »", "« Access »", "[]")
+        for said in ([], self.PEOPLE, json.loads(self.PEOPLE), None):
+            self.passes("notion-create-pages", kept(Access=said))
+        self.passes("notion-create-pages", create({"properties": dict(DESCRIBED, Entity=[PROJECT])}))  # another card
+        self.passes("notion-create-pages", create({"properties": dict(DESCRIBED, Entity=[CLIENT])}, base=TASKS))
+        self.refused("notion-create-pages", create({"properties": dict(DESCRIBED, Entity=[CLIENT], Access=[])}, {"properties": dict(DESCRIBED, Name="Second", Entity=[address(CLIENT)])}), "« Second »")
+
+
+class TestAPageOpenedToSomebody(Case):
+    """Nobody forgets what they have read: a page is read, text and fields, before « Access » names somebody on it."""
+
+    def test_it_was_read_in_this_session(self):
+        whom = (["user://" + ident("b")], json.dumps([ident("b")]), "space_permission_group-" + ident("b"))
+        for named in whom:
+            self.refused("notion-update-page", fields(MADE, Access=named), "has not read whole", "etch it")
+        self.asked(MADE)
+        self.refused("notion-update-page", fields(MADE, Access=whom[0]), "has not read whole")  # its line in the list is not its text
+        for nobody in ([], None, "", "[]"):
+            self.passes("notion-update-page", fields(MADE, Access=nobody))
+        self.passes("notion-update-page", fields(MADE, Description="60 days."))
+        self.reads(MADE)
+        self.later(3600)
+        for named in whom:
+            self.passes("notion-update-page", fields(MADE, Access=named))
+
+    def asked(self, page):
+        for host in HOSTS:
+            self.after(host, "notion-query-data-sources", {"data": {"mode": "sql", "query": "…"}}, {"results": [{"url": address(page), "Name": "Payment terms", "Links": None}]})
 
 
 class TestWithoutABlock(Case):
